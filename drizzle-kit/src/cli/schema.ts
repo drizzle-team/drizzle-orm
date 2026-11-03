@@ -9,11 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { dialects } from '../utils/schemaValidator';
 import '../@types/utils';
 import type { MigrationConfig, MigratorInitFailResponse } from 'drizzle-orm/migrator';
-import { readFolder } from '../dialects/postgres/folder';
+import type { CheckWarning } from '../folder/check-schema';
+import { deltaFormatDialects, deltaFormats, usesDeltaFormat } from '../folder/registry';
 import { assertUnreachable } from '../utils';
 import { assertV3OutFolder, prepareFilenames } from '../utils/utils-node';
 import { assertConflictOptions, checkHandler, checkSnapshots, conflictError } from './commands/check';
-import type { CheckWarning } from './commands/check-postgres';
 import type { Setup } from './commands/studio';
 import { upCockroachHandler } from './commands/up-cockroach';
 import { upMssqlHandler } from './commands/up-mssql';
@@ -113,10 +113,10 @@ export const runGenerate = async (
 	const dialect = config.dialect;
 	assertConflictOptions('generate', dialect, config);
 
-	// Postgres skips `checkHandler`, which throws on a conflict. The postgres `handle` checks the folder itself,
-	// because it can delete the conflicting migrations and then generate.
-	if (dialect === 'postgresql') {
-		const { handle } = await import('./commands/generate-postgres');
+	// A dialect with the delta format skips `checkHandler`, which throws on a conflict. Its handler checks the
+	// folder itself, because it can delete the conflicting migrations and then generate.
+	if (usesDeltaFormat(dialect)) {
+		const { handle } = await deltaFormats[dialect].generate();
 		return await handle(config as Parameters<typeof handle>[0]);
 	}
 
@@ -140,9 +140,6 @@ export const runGenerate = async (
 		return await handle(config);
 	} else if (dialect === 'mssql') {
 		const { handle } = await import('./commands/generate-mssql');
-		return await handle(config);
-	} else if (dialect === 'cockroach') {
-		const { handle } = await import('./commands/generate-cockroach');
 		return await handle(config);
 	} else if (dialect === 'duckdb') {
 		throw new UnsupportedCommandCliError(
@@ -344,7 +341,7 @@ const optionDriver = string()
 	.desc('Database driver');
 
 const optionIgnoreConflicts = boolean('ignore-conflicts').desc(
-	'Skip the conflict checks (not for postgresql)',
+	`Skip the conflict checks (not for ${deltaFormatDialects.join(' or ')})`,
 );
 const optionHints = string().desc('Inline JSON array of hints');
 const optionHintsFile = string('hints-file').desc('Path to a JSON file containing a hints array');
@@ -363,7 +360,9 @@ export const generateOptions = {
 		.default(false),
 	ignoreConflicts: optionIgnoreConflicts,
 	fixConflicts: boolean('fix-conflicts').desc(
-		'Delete the conflicting migrations and their children, then generate one new migration (postgresql only)',
+		`Delete the conflicting migrations and their children, then generate one new migration (${
+			deltaFormatDialects.join(' and ')
+		})`,
 	),
 	explain: boolean()
 		.desc('Print the planned SQL changes (dry run)')
@@ -613,20 +612,18 @@ export const runCheck = async (
 	const { out, dialect, schema, ignoreConflicts } = config;
 	assertConflictOptions('check', dialect, { ignoreConflicts });
 	let warnings: CheckWarning[] = [];
-	if (dialect === 'postgresql') {
-		// Postgres skips `checkHandler`, because `schemaWarnings` needs the `stored` folder that the check read.
-		const stored = readFolder(out);
+	if (usesDeltaFormat(dialect)) {
+		// A delta-format dialect skips `checkHandler`, because `schemaWarnings` needs the `stored` folder that
+		// the check read.
+		const format = deltaFormats[dialect];
+		const stored = format.readFolder(out);
 		const { report, fix } = await checkSnapshots(stored.files, dialect);
 		if (fix) throw conflictError(report, fix);
 
 		// `stored` passed the check here. A schema that differs from `stored` adds `warnings`, and `check` still
 		// succeeds.
 		if (schema) {
-			const { schemaWarnings } = await import('./commands/check-postgres');
-			const { SchemaSource } = await import('../dialects/postgres/drizzle');
-			warnings = await schemaWarnings(stored, {
-				load: async () => SchemaSource.fromFilenames(prepareFilenames(schema)).load(),
-			});
+			warnings = await format.schemaWarnings(stored, prepareFilenames(schema));
 		}
 	} else {
 		await checkHandler(out, dialect, ignoreConflicts);
@@ -681,7 +678,7 @@ export const runUp = async (
 	} else if (dialect === 'singlestore') {
 		upgraded = upSinglestoreHandler(out);
 	} else if (dialect === 'cockroach') {
-		upgraded = upCockroachHandler(out);
+		upgraded = await upCockroachHandler(out);
 	} else if (dialect === 'mssql') {
 		upgraded = upMssqlHandler(out);
 	} else if (dialect === 'duckdb') {

@@ -298,7 +298,8 @@ export const up = (it: Record<string, any>): { snapshot: PostgresSchemaState; hi
 // Reconstructs the schema state of snapshot `id`, or of the only leaf when `id` is not given. `files` maps each
 // migration folder name to the parsed JSON of its snapshot.json.
 export const reconstruct = async (files: Record<string, unknown>, id?: string): Promise<PostgresSchemaState> => {
-	const { assertHistory, leafFolders, loadFolder, stateOf, validFiles } = await import('../dialects/postgres/folder');
+	const { assertHistory, stateOf, validFiles } = await import('../dialects/postgres/folder');
+	const { leafFolders, loadFolder } = await import('../folder/history');
 
 	// `entries` are sorted by folder name, because a merge applies the rest of its history in that order.
 	const entries = Object.keys(files).sort().map((folder) => ({ folder, path: folder, raw: files[folder] }));

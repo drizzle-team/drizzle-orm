@@ -32,7 +32,6 @@ import {
 } from 'orm044/pg-core';
 import { configMigrations } from 'src/cli/validations/common';
 import type { Footprint } from 'src/commutativity/engine';
-import { normalizeDDL } from 'src/dialects/ddl-canonical';
 import type { Delta } from 'src/dialects/dialect';
 import {
 	createDDL,
@@ -49,7 +48,7 @@ import {
 	prepareFromSchemaFiles,
 	unwrapColumn,
 } from 'src/dialects/postgres/drizzle';
-import { applyDeltas } from 'src/dialects/postgres/reconstruct';
+import { applyDeltas } from 'src/folder/reconstruct';
 import { mockResolver } from 'src/utils/mocks';
 import '../../src/@types/utils';
 import { connect } from '@drizzle-team/postgres/pglite';
@@ -77,13 +76,13 @@ import { relationsToTypeScript } from 'src/cli/commands/pull-common';
 import { EntitiesFilter, EntitiesFilterConfig } from 'src/cli/validations/common';
 import { extractPostgresExisting } from 'src/dialects/drizzle';
 import { footprintsOf, postgresCommutativity } from 'src/dialects/postgres/commutativity';
-import { isFootprint } from 'src/dialects/postgres/snapshot';
 import { upToV8 } from 'src/dialects/postgres/versions';
 import { prepareEntityFilter } from 'src/dialects/pull-utils';
+import { isFootprint } from 'src/folder/delta-format';
 import { diff as legacyDiff } from 'src/legacy/postgres-v7/pgDiff';
 import { serializePg } from 'src/legacy/postgres-v7/serializer';
 import { loadModule } from 'src/utils/utils-node';
-import { tsc } from 'tests/utils';
+import { expectDeltasRebuildState, tsc } from 'tests/utils';
 import { expect } from 'vitest';
 
 const tmpDir = 'tests/postgres/tmp';
@@ -163,13 +162,6 @@ export const drizzleToDDL = (
 };
 
 export const apply = (base: PostgresDDL, deltas: Delta[]) => applyDeltas(base.clone(), deltas);
-
-// Checks that the deltas from ddlDiff turn `parent` into `next`. ddlDiff mutates both of its states, so
-// `parent` must be a copy taken before the call.
-const expectDeltasRebuildState = (parent: PostgresDDL, deltas: Delta[], next: PostgresDDL) => {
-	expect(normalizeDDL(apply(parent, deltas).entities.list()), 'the deltas from ddlDiff rebuild the new state')
-		.toStrictEqual(normalizeDDL(next.entities.list()));
-};
 
 // Checks the footprints in the form that a snapshot file holds, after a JSON round trip. Each one must pass the
 // snapshot validator.

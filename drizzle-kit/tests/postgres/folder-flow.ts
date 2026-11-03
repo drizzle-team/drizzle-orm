@@ -26,13 +26,15 @@ import { preparePostgresDB } from 'src/cli/connections';
 import { type CliContext, runWithCliContext } from 'src/cli/context';
 import { CheckCliError } from 'src/cli/errors';
 import { type Hint, HintsHandler, type RenameCreateHintKind } from 'src/cli/hints';
+import type { Footprint } from 'src/commutativity/engine';
 import { normalizeDDL } from 'src/dialects/ddl-canonical';
 import type { Delta } from 'src/dialects/dialect';
 import { interimToDDL } from 'src/dialects/postgres/ddl';
 import { fromDrizzleSchema, fromExports, SchemaSource } from 'src/dialects/postgres/drizzle';
-import { combinedState as folderCombinedState, readFolder, withoutMigrations } from 'src/dialects/postgres/folder';
+import { combinedState as folderCombinedState, readFolder } from 'src/dialects/postgres/folder';
 import { reconstruct, startingState } from 'src/dialects/postgres/reconstruct';
 import type { PostgresSnapshot } from 'src/dialects/postgres/snapshot';
+import { withoutMigrations } from 'src/folder/history';
 import { expect, onTestFinished, vi } from 'vitest';
 import { writeSnapshot } from '../other/check-fixtures';
 import { type PostgresSchema, push } from './mocks';
@@ -106,9 +108,13 @@ export const malformedEnvelope = (folder: string) => ({
 export const reconstructFix = (folder: string) =>
 	`Restore the migration folder from git, or delete ${folder} and every later migration, then run generate again.`;
 
-// Runs the CLI commands on the migration folders of several git branches. A branch is a folder that holds
-// only the migration folders of that branch, like a git checkout of it.
-export const createFolderFlow = () => {
+// Runs the dialect-independent CLI commands on the migration folders of several git branches. A branch is a
+// folder that holds only the migration folders of that branch, like a git checkout of it. `createFolderFlow`
+// and the cockroach flow add the commands that read a schema.
+export const createFolderBranches = <TSnapshot extends { id: string; prevIds: string[]; footprints: Footprint[] }>(
+	dialect: 'postgresql' | 'cockroach',
+	upHandler: (out: string) => Promise<string[]>,
+) => {
 	const root = tempDir('dk-folder-flow-');
 	const branches = new Map<string, string>();
 	let clock = Date.UTC(2026, 0, 1, 12, 0, 0);
@@ -138,7 +144,7 @@ export const createFolderFlow = () => {
 			.sort()
 			.map((path) => [relative(dirOf(branch), path), readFileSync(path, 'utf8')]);
 
-	const snapshot = (branch: string, folder: string): PostgresSnapshot =>
+	const snapshot = (branch: string, folder: string): TSnapshot =>
 		JSON.parse(readFileSync(join(dirOf(branch), folder, 'snapshot.json'), 'utf8'));
 
 	const sql = (branch: string, folder: string) => readFileSync(join(dirOf(branch), folder, 'migration.sql'), 'utf8');
@@ -150,6 +156,91 @@ export const createFolderFlow = () => {
 		const parents = new Set(snapshots.flatMap((it) => it.prevIds));
 		return snapshots.filter((it) => !parents.has(it.id)).map((it) => it.folder);
 	};
+
+	// Runs `fn` with a fake clock, one second after the last run by default. Generate and pull name each folder
+	// from the current time in seconds, so each run gets a new folder name that sorts last.
+	const atTime = async <T>(at: number | undefined, fn: () => Promise<T>, output: CliContext['output'] = 'json') => {
+		const time = at ?? clock + 1000;
+		clock = Math.max(clock, time);
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(time);
+		try {
+			return await runWithCliContext({ output, interactive: false }, fn);
+		} finally {
+			vi.useRealTimers();
+		}
+	};
+
+	const check = async (branch: string): Promise<CheckResult> => {
+		try {
+			await quietly(() => checkHandler(dirOf(branch), dialect));
+			return { status: 'passed' };
+		} catch (e) {
+			if (!(e instanceof CheckCliError) || e.meta?.kind !== 'conflicts') throw e;
+			const details = e.meta.details as { branches: { leafPath: string | null }[] }[];
+			const folders = details.flatMap((it) => it.branches.flatMap((b) => (b.leafPath ? [basename(b.leafPath)] : [])));
+			const fix = e.meta.fix as { migrations: string[]; customMigrations: string[] };
+			return {
+				status: 'conflicts',
+				folders: [...new Set(folders)].sort(),
+				message: e.humanMessage,
+				fix: {
+					migrations: fix.migrations.map((it) => basename(it)),
+					customMigrations: fix.customMigrations.map((it) => basename(it)),
+				},
+			};
+		}
+	};
+
+	const up = (branch: string) => quietly(async () => upHandler(dirOf(branch)));
+
+	const merge = (target: string, ...sources: string[]) => {
+		for (const source of sources) {
+			for (const folder of folders(source)) {
+				const dst = join(dirOf(target), folder);
+				if (!existsSync(dst)) cpSync(join(dirOf(source), folder), dst, { recursive: true });
+			}
+		}
+	};
+
+	const seed = (branch: string, from: string) => cpSync(from, dirOf(branch), { recursive: true });
+
+	// Deletes `path` as a hand edit does. `path` is a migration folder or one file inside the branch.
+	const deleteFolder = (branch: string, path: string) => rmSync(join(dirOf(branch), path), { recursive: true });
+
+	const overwriteFile = (branch: string, path: string, text: string) => writeFileSync(join(dirOf(branch), path), text);
+
+	const renameFolder = (branch: string, from: string, to: string) =>
+		renameSync(join(dirOf(branch), from), join(dirOf(branch), to));
+
+	const overwriteSnapshot = (branch: string, folder: string, text: string) =>
+		writeFileSync(join(dirOf(branch), folder, 'snapshot.json'), text);
+
+	return {
+		dirOf,
+		branch,
+		folders,
+		files,
+		snapshot,
+		sql,
+		footprints,
+		leaves,
+		atTime,
+		check,
+		up,
+		merge,
+		seed,
+		deleteFolder,
+		overwriteFile,
+		renameFolder,
+		overwriteSnapshot,
+	};
+};
+
+// Runs the postgres CLI commands on the migration folders of several git branches.
+export const createFolderFlow = () => {
+	const flow = createFolderBranches<PostgresSnapshot>('postgresql', upPgHandler);
+	const { dirOf, folders, snapshot, atTime } = flow;
 
 	const history = (branch: string) =>
 		new Map(folders(branch).map((it) => snapshot(branch, it)).map((it) => [it.id, it]));
@@ -175,20 +266,6 @@ export const createFolderFlow = () => {
 		return it.deltas;
 	};
 
-	// Runs `fn` with a fake clock, one second after the last run by default. Generate and pull name each folder
-	// from the current time in seconds, so each run gets a new folder name that sorts last.
-	const atTime = async <T>(at: number | undefined, fn: () => Promise<T>, output: CliContext['output'] = 'json') => {
-		const time = at ?? clock + 1000;
-		clock = Math.max(clock, time);
-		vi.useFakeTimers({ toFake: ['Date'] });
-		vi.setSystemTime(time);
-		try {
-			return await runWithCliContext({ output, interactive: false }, fn);
-		} finally {
-			vi.useRealTimers();
-		}
-	};
-
 	// Returns the result of generate as it is. A test calls it when it expects that generate writes no migration.
 	const tryGenerate = (branch: string, schema: PostgresSchema, options: GenerateOptions = {}) =>
 		atTime(options.at?.getTime(), () =>
@@ -208,18 +285,8 @@ export const createFolderFlow = () => {
 
 	// Runs generate and throws when it writes no migration. `folder` is the folder of the new migration, and
 	// `deleted` lists the folders that `fixConflicts` deleted.
-	const generate = async (branch: string, schema: PostgresSchema, options: GenerateOptions = {}) => {
-		const result = await tryGenerate(branch, schema, options);
-		if (!('migration_path' in result)) {
-			throw new Error(
-				`generate wrote no migration on branch ${branch}, and its status is ${result.status}. `
-					+ 'Call tryGenerate when the test expects no migration.',
-			);
-		}
-		const folder = basename(dirname(result.migration_path));
-		const deleted = (result.deleted_migrations ?? []).map((it) => basename(it));
-		return { ...result, folder, deleted };
-	};
+	const generate = async (branch: string, schema: PostgresSchema, options: GenerateOptions = {}) =>
+		generatedFolder(branch, await tryGenerate(branch, schema, options));
 
 	const pull = async (branch: string, client: PGlite) => {
 		const db = await preparePostgresDB({ driver: 'pglite', client });
@@ -232,60 +299,15 @@ export const createFolderFlow = () => {
 		);
 	};
 
-	const check = async (branch: string): Promise<CheckResult> => {
-		try {
-			await quietly(() => checkHandler(dirOf(branch), 'postgresql'));
-			return { status: 'passed' };
-		} catch (e) {
-			if (!(e instanceof CheckCliError) || e.meta?.kind !== 'conflicts') throw e;
-			const details = e.meta.details as { branches: { leafPath: string | null }[] }[];
-			const folders = details.flatMap((it) => it.branches.flatMap((b) => (b.leafPath ? [basename(b.leafPath)] : [])));
-			const fix = e.meta.fix as { migrations: string[]; customMigrations: string[] };
-			return {
-				status: 'conflicts',
-				folders: [...new Set(folders)].sort(),
-				message: e.humanMessage,
-				fix: {
-					migrations: fix.migrations.map((it) => basename(it)),
-					customMigrations: fix.customMigrations.map((it) => basename(it)),
-				},
-			};
-		}
-	};
-
 	// Returns the warnings that check gives when it compares `schema` with the migrations of the branch. The folder
 	// must pass check first.
 	const schemaWarnings = (branch: string, schema: PostgresSchema) =>
 		quietly(() => checkSchema(readFolder(dirOf(branch)), SchemaSource.fromSchema(fromExports(schema))));
 
-	const up = (branch: string) => quietly(async () => upPgHandler(dirOf(branch)));
-
-	const merge = (target: string, ...sources: string[]) => {
-		for (const source of sources) {
-			for (const folder of folders(source)) {
-				const dst = join(dirOf(target), folder);
-				if (!existsSync(dst)) cpSync(join(dirOf(source), folder), dst, { recursive: true });
-			}
-		}
-	};
-
-	const seed = (branch: string, from: string) => cpSync(from, dirOf(branch), { recursive: true });
-
-	// Deletes `path` as a hand edit does. `path` is a migration folder or one file inside the branch.
-	const deleteFolder = (branch: string, path: string) => rmSync(join(dirOf(branch), path), { recursive: true });
-
-	const overwriteFile = (branch: string, path: string, text: string) => writeFileSync(join(dirOf(branch), path), text);
-
-	const renameFolder = (branch: string, from: string, to: string) =>
-		renameSync(join(dirOf(branch), from), join(dirOf(branch), to));
-
-	const overwriteSnapshot = (branch: string, folder: string, text: string) =>
-		writeFileSync(join(dirOf(branch), folder, 'snapshot.json'), text);
-
 	// Adds deltas to the end of a diff snapshot, as a hand edit of the file does.
 	const appendDeltas = (branch: string, folder: string, ...added: Delta[]) => {
 		const edited = { ...snapshot(branch, folder), deltas: [...deltas(branch, folder), ...added] };
-		overwriteSnapshot(branch, folder, JSON.stringify(edited, null, 2));
+		flow.overwriteSnapshot(branch, folder, JSON.stringify(edited, null, 2));
 	};
 
 	// Returns the statements that push still needs after migrate. An empty list means the database matches
@@ -306,13 +328,7 @@ export const createFolderFlow = () => {
 	};
 
 	return {
-		branch,
-		folders,
-		files,
-		snapshot,
-		sql,
-		footprints,
-		leaves,
+		...flow,
 		history,
 		state,
 		combinedState,
@@ -321,18 +337,28 @@ export const createFolderFlow = () => {
 		tryGenerate,
 		generate,
 		pull,
-		check,
 		schemaWarnings,
-		up,
-		merge,
-		seed,
-		deleteFolder,
-		overwriteFile,
-		renameFolder,
-		overwriteSnapshot,
 		appendDeltas,
 		migrate,
 	};
+};
+
+// Gives the folder of the migration that a generate wrote, and the folders that `fixConflicts` deleted. It throws
+// when generate wrote no migration.
+export const generatedFolder = <T extends { status: string }>(branch: string, result: T) => {
+	if (!('migration_path' in result)) {
+		throw new Error(
+			`generate wrote no migration on branch ${branch}, and its status is ${result.status}. `
+				+ 'Call tryGenerate when the test expects no migration.',
+		);
+	}
+	const { migration_path, deleted_migrations } = result as T & {
+		migration_path: string;
+		deleted_migrations?: string[];
+	};
+	const folder = basename(dirname(migration_path));
+	const deleted = (deleted_migrations ?? []).map((it) => basename(it));
+	return { ...result, folder, deleted };
 };
 
 export type FolderFlow = ReturnType<typeof createFolderFlow>;

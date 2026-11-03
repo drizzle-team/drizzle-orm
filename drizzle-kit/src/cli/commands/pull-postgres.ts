@@ -21,13 +21,14 @@ import type {
 } from '../../dialects/postgres/ddl';
 import { createDDL, interimToDDL, postgresToRelationsPull } from '../../dialects/postgres/ddl';
 import { ddlDiff } from '../../dialects/postgres/diff';
-import { assertHistory, readEntries } from '../../dialects/postgres/folder';
+import { assertHistory } from '../../dialects/postgres/folder';
 import { fromDatabaseForDrizzle } from '../../dialects/postgres/introspect';
 import { splitPulledProcedures } from '../../dialects/postgres/procedures/model';
 import { toJsonBaseSnapshot } from '../../dialects/postgres/snapshot';
 import { ddlToTypeScript as postgresSchemaToTypeScript } from '../../dialects/postgres/typescript';
 import type { EntityFilter } from '../../dialects/pull-utils';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
+import { readEntries } from '../../folder/history';
 import { originUUID } from '../../utils';
 import type { DB } from '../../utils';
 import type { preparePostgresDB } from '../connections';
