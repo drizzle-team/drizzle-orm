@@ -5,7 +5,12 @@ import { is } from '~/entity.ts';
 import { TransactionRollbackError } from '~/errors.ts';
 import { DrizzleQueryError } from '~/errors.ts';
 import type { Logger } from '~/logger.ts';
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
+import {
+	type MigrationConfig,
+	type MigrationMeta,
+	type MigratorInitFailResponse,
+	readMigrationFiles,
+} from '~/migrator.ts';
 import { getMigrationsToRun } from '~/migrator.utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { fillPlaceholders, type Query, type SQL, sql } from '~/sql/sql.ts';
@@ -337,11 +342,19 @@ export abstract class PgAsyncTransaction<
 	): Promise<T>;
 }
 
-export async function migrate(
-	migrations: MigrationMeta[],
+export async function migrateLogic(
 	db: PgAsyncDatabase<PgQueryResultHKT, any>,
-	config: string | MigrationConfig,
-): Promise<void | MigratorInitFailResponse> {
+	config: MigrationConfig,
+): Promise<
+	{
+		localMigrations: MigrationMeta[];
+		dbMigrations: { id: number; hash: string; created_at: string; name: string }[];
+		migrationsTable: string;
+		migrationsSchema: string;
+	}
+> {
+	const localMigrations = readMigrationFiles(config);
+
 	const migrationsTable = typeof config === 'string'
 		? '__drizzle_migrations'
 		: config.migrationsTable ?? '__drizzle_migrations';
@@ -350,7 +363,7 @@ export async function migrate(
 	await db.execute(sql`CREATE SCHEMA IF NOT EXISTS ${sql.identifier(migrationsSchema)}`);
 
 	// Detect DB version and upgrade table schema if needed
-	const { newDb } = await upgradeIfNeeded(migrationsSchema, migrationsTable, db, migrations);
+	const { newDb } = await upgradeIfNeeded(migrationsSchema, migrationsTable, db, localMigrations);
 
 	// Create table with latest schema (version 1) if this is a new database
 	if (newDb) {
@@ -370,42 +383,57 @@ export async function migrate(
 		sql`select id, hash, created_at, name from ${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)}`,
 	);
 
-	if (typeof config === 'object' && config.init) {
-		if (dbMigrations.length) {
-			return { exitCode: 'databaseMigrations' as const };
+	return { localMigrations, dbMigrations, migrationsTable, migrationsSchema };
+}
+export async function applyMigrations(
+	db: PgAsyncDatabase<PgQueryResultHKT, any>,
+	migration: MigrationMeta,
+	migrationsSchema: string,
+	migrationsTable: string,
+) {
+	await db.transaction(async (tx) => {
+		for (const stmt of migration.sql) {
+			await tx.execute(sql.raw(stmt));
 		}
-
-		if (migrations.length > 1) {
-			return { exitCode: 'localMigrations' as const };
-		}
-
-		const [migration] = migrations;
-
-		if (!migration) return;
-
-		await db.execute(
+		await tx.execute(
 			sql`insert into ${sql.identifier(migrationsSchema)}.${
 				sql.identifier(migrationsTable)
 			} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name ?? null})`,
 		);
+	});
+}
+export async function migrate(
+	db: PgAsyncDatabase<PgQueryResultHKT, any>,
+	config: MigrationConfig,
+): Promise<void | MigratorInitFailResponse> {
+	const { dbMigrations, localMigrations, migrationsSchema, migrationsTable } = await migrateLogic(db, config);
 
-		return;
-	}
+	// potentially move to kit. this is not the place for orm
+	// if (typeof config === 'object' && config.init) {
+	// 	if (dbMigrations.length) {
+	// 		return { exitCode: 'databaseMigrations' as const };
+	// 	}
 
-	const migrationsToRun = getMigrationsToRun({ localMigrations: migrations, dbMigrations });
+	// 	if (localMigrations.length > 1) {
+	// 		return { exitCode: 'localMigrations' as const };
+	// 	}
+
+	// 	const [migration] = localMigrations;
+
+	// 	if (!migration) return;
+
+	// 	await db.execute(
+	// 		sql`insert into ${sql.identifier(migrationsSchema)}.${
+	// 			sql.identifier(migrationsTable)
+	// 		} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name ?? null})`,
+	// 	);
+
+	// 	return;
+	// }
+
+	const migrationsToRun = getMigrationsToRun({ localMigrations, dbMigrations });
 	// run each folder in a separate transaction
 	for (const migration of migrationsToRun) {
-		await db.transaction(async (tx) => {
-			for (const stmt of migration.sql) {
-				await tx.execute(sql.raw(stmt));
-			}
-			await tx.execute(
-				sql`insert into ${sql.identifier(migrationsSchema)}.${
-					sql.identifier(migrationsTable)
-				} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${
-					migration.name ?? null
-				})`,
-			);
-		});
+		await applyMigrations(db, migration, migrationsSchema, migrationsTable);
 	}
 }

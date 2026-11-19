@@ -2,8 +2,9 @@
 import type { SQLiteCloudRowset } from '@sqlitecloud/drivers';
 import { DrizzleQueryError, is } from 'drizzle-orm';
 import type { AwsDataApiSessionOptions } from 'drizzle-orm/aws-data-api/pg';
-import type { MigrationConfig, MigratorInitFailResponse } from 'drizzle-orm/migrator';
+import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from 'drizzle-orm/migrator';
 import type { PreparedQueryConfig } from 'drizzle-orm/pg-core';
+import type { migrateLogic as pgMigrateLogic } from 'drizzle-orm/pg-core/async/session';
 import type { Decoder, Pool } from 'drizzle-orm/postgres';
 import type { SqliteProxyExecutors } from 'drizzle-orm/sqlite-proxy';
 import type { config } from 'mssql';
@@ -55,6 +56,15 @@ const normalisePGliteUrl = (it: string) => {
 	return it;
 };
 
+const pgMigrateSteps = async (db: Parameters<typeof pgMigrateLogic>[0]) => {
+	const { migrateLogic, applyMigrations } = await import('drizzle-orm/pg-core/async/session');
+	return {
+		prepare: (config: MigrationConfig) => migrateLogic(db, config),
+		apply: (migration: MigrationMeta, migrationsSchema: string, migrationsTable: string) =>
+			applyMigrations(db, migration, migrationsSchema, migrationsTable),
+	};
+};
+
 const prepareDrizzlePostgresDB = async (client: Pool) => {
 	const { drizzle } = await import('drizzle-orm/postgres');
 	const { migrate } = await import('drizzle-orm/postgres/migrator');
@@ -95,7 +105,14 @@ const prepareDrizzlePostgresDB = async (client: Pool) => {
 		return results;
 	};
 
-	return { packageName: '@drizzle-team/postgres' as const, query, proxy, transactionProxy, migrate: migrateFn };
+	return {
+		packageName: '@drizzle-team/postgres' as const,
+		query,
+		proxy,
+		transactionProxy,
+		migrate: migrateFn,
+		migrateSteps: await pgMigrateSteps(db),
+	};
 };
 
 export const preparePostgresDB = async (
@@ -117,6 +134,11 @@ export const preparePostgresDB = async (
 		transactionProxy: TransactionProxy;
 		benchmarkProxy?: BenchmarkProxy;
 		migrate: (config: string | MigrationConfig) => Promise<void | MigratorInitFailResponse>;
+		/**
+		 * drizzle-orm's pg migrator in its two steps, so `migrate` can show each folder as it runs it.
+		 * Missing for the DSQL connectors, which run drizzle-orm's DSQL migrator through `migrate` instead.
+		 */
+		migrateSteps?: Awaited<ReturnType<typeof pgMigrateSteps>>;
 	}
 > => {
 	if ('driver' in credentials) {
@@ -203,6 +225,7 @@ export const preparePostgresDB = async (
 					proxy,
 					transactionProxy,
 					migrate: migrateFn,
+					migrateSteps: await pgMigrateSteps(db),
 				};
 			}
 
@@ -273,6 +296,7 @@ export const preparePostgresDB = async (
 					proxy,
 					transactionProxy,
 					migrate: migrateFn,
+					migrateSteps: await pgMigrateSteps(db),
 				};
 			}
 
@@ -353,6 +377,7 @@ export const preparePostgresDB = async (
 				proxy,
 				transactionProxy,
 				migrate: migrateFn,
+				migrateSteps: await pgMigrateSteps(drzl),
 			};
 		}
 
@@ -585,7 +610,7 @@ export const preparePostgresDB = async (
 		humanLog(withStyle.info(`Using 'pg' driver for database querying`));
 		const { default: pg } = await import('pg');
 		const { drizzle } = await import('drizzle-orm/node-postgres');
-		const { migrate } = await import('drizzle-orm/node-postgres/migrator');
+		const { migrate } = await import('drizzle-orm/pg-core/async/session');
 
 		const ssl = 'ssl' in credentials
 			? credentials.ssl === 'prefer'
@@ -629,6 +654,7 @@ export const preparePostgresDB = async (
 		const migrateFn = async (config: MigrationConfig) => {
 			return migrate(db, config);
 		};
+		const migrateSteps = await pgMigrateSteps(db);
 
 		const query = async (sql: string, params?: any[]) => {
 			const result = await pool.query({
@@ -812,7 +838,7 @@ export const preparePostgresDB = async (
 			};
 		};
 
-		return { packageName: 'pg', query, proxy, transactionProxy, benchmarkProxy, migrate: migrateFn };
+		return { packageName: 'pg', query, proxy, transactionProxy, benchmarkProxy, migrate: migrateFn, migrateSteps };
 	}
 
 	if (await checkPackage('postgres')) {
@@ -882,6 +908,7 @@ export const preparePostgresDB = async (
 			proxy,
 			transactionProxy,
 			migrate: migrateFn,
+			migrateSteps: await pgMigrateSteps(db),
 		};
 	}
 
@@ -990,6 +1017,7 @@ export const preparePostgresDB = async (
 			proxy,
 			transactionProxy,
 			migrate: migrateFn,
+			migrateSteps: await pgMigrateSteps(db),
 		};
 	}
 
@@ -1104,6 +1132,7 @@ export const preparePostgresDB = async (
 			proxy,
 			transactionProxy,
 			migrate: migrateFn,
+			migrateSteps: await pgMigrateSteps(db),
 		};
 	}
 
@@ -1160,7 +1189,14 @@ export const preparePostgresDB = async (
 			return results;
 		};
 
-		return { packageName: 'bun', query, proxy, transactionProxy, migrate: migrateFn };
+		return {
+			packageName: 'bun',
+			query,
+			proxy,
+			transactionProxy,
+			migrate: migrateFn,
+			migrateSteps: await pgMigrateSteps(db),
+		};
 	}
 
 	if (await hasBundledClient()) {

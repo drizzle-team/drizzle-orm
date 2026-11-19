@@ -438,15 +438,17 @@ export const migrate = command({
 				}
 			}
 			const { preparePostgresDB } = await import('./connections');
-			const { migrate } = await preparePostgresDB(credentials);
-			await renderWithTask(
-				new MigrateProgress(),
-				migrate({
-					migrationsFolder: out,
-					migrationsTable: table,
-					migrationsSchema: schema,
-				}),
-			);
+			const { migrate, migrateSteps } = await preparePostgresDB(credentials);
+
+			const migrateConfig = { migrationsFolder: out, migrationsTable: table, migrationsSchema: schema };
+
+			if (migrateSteps) {
+				const { handle } = await import('./commands/migrate-postgres');
+				await handle(migrateSteps, migrateConfig);
+			} else {
+				// DSQL connectors: drizzle-orm's DSQL migrator has its own rules, so it runs as one call with the spinner
+				await renderWithTask(new MigrateProgress(), migrate(migrateConfig));
+			}
 		} else if (dialect === 'mysql') {
 			const { connectToMySQL } = await import('./connections');
 			const { migrate } = await connectToMySQL(credentials);
