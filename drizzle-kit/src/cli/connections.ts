@@ -4,7 +4,8 @@ import { DrizzleQueryError, is } from 'drizzle-orm';
 import type { AwsDataApiSessionOptions } from 'drizzle-orm/aws-data-api/pg';
 import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from 'drizzle-orm/migrator';
 import type { PreparedQueryConfig } from 'drizzle-orm/pg-core';
-import type { migrateLogic as pgMigrateLogic } from 'drizzle-orm/pg-core/async/session';
+import type { prepareMigrate as dsqlPrepareMigrate } from 'drizzle-orm/pg-core/async/dsql/migrator';
+import type { prepareMigrate as pgPrepareMigrate } from 'drizzle-orm/pg-core/async/session';
 import type { Decoder, Pool } from 'drizzle-orm/postgres';
 import type { SqliteProxyExecutors } from 'drizzle-orm/sqlite-proxy';
 import type { config } from 'mssql';
@@ -56,12 +57,28 @@ const normalisePGliteUrl = (it: string) => {
 	return it;
 };
 
-const pgMigrateSteps = async (db: Parameters<typeof pgMigrateLogic>[0]) => {
-	const { migrateLogic, applyMigrations } = await import('drizzle-orm/pg-core/async/session');
+const pgMigrateSteps = async (db: Parameters<typeof pgPrepareMigrate>[0]) => {
+	const { prepareMigrate, applyMigrations } = await import('drizzle-orm/pg-core/async/session');
 	return {
-		prepare: (config: MigrationConfig) => migrateLogic(db, config),
+		prepare: (config: MigrationConfig) => prepareMigrate(db, config),
 		apply: (migration: MigrationMeta, migrationsSchema: string, migrationsTable: string) =>
 			applyMigrations(db, migration, migrationsSchema, migrationsTable),
+	};
+};
+
+// drizzle-orm's DSQL migrator in the same two steps. DSQL has no `SERIAL` type, so the next id of the
+// migrations table is counted here: after the highest id read in `prepare`, plus one for each folder applied.
+const dsqlMigrateSteps = async (db: Parameters<typeof dsqlPrepareMigrate>[0]) => {
+	const { prepareMigrate, applyMigrations } = await import('drizzle-orm/pg-core/async/dsql/migrator');
+	let nextId = 1;
+	return {
+		prepare: async (config: MigrationConfig) => {
+			const prepared = await prepareMigrate(db, config);
+			nextId = prepared.dbMigrations.reduce((max, row) => Math.max(max, Number(row.id)), 0) + 1;
+			return prepared;
+		},
+		apply: (migration: MigrationMeta, migrationsSchema: string, migrationsTable: string) =>
+			applyMigrations(db, migration, migrationsSchema, migrationsTable, nextId++),
 	};
 };
 
@@ -133,12 +150,11 @@ export const preparePostgresDB = async (
 		proxy: Proxy;
 		transactionProxy: TransactionProxy;
 		benchmarkProxy?: BenchmarkProxy;
+		// TODO we still need it for pull --init
+		// when all other dialects are rewritten to migrationStep - remove
 		migrate: (config: string | MigrationConfig) => Promise<void | MigratorInitFailResponse>;
-		/**
-		 * drizzle-orm's pg migrator in its two steps, so `migrate` can show each folder as it runs it.
-		 * Missing for the DSQL connectors, which run drizzle-orm's DSQL migrator through `migrate` instead.
-		 */
-		migrateSteps?: Awaited<ReturnType<typeof pgMigrateSteps>>;
+		/** drizzle-orm's pg (or DSQL) migrator in its two steps, so `migrate` can show each folder as it runs it. */
+		migrateSteps: Awaited<ReturnType<typeof pgMigrateSteps>>;
 	}
 > => {
 	if ('driver' in credentials) {
@@ -489,6 +505,7 @@ export const preparePostgresDB = async (
 					proxy,
 					transactionProxy,
 					migrate: migrateFn,
+					migrateSteps: await dsqlMigrateSteps(drzl),
 				};
 			}
 
@@ -573,6 +590,7 @@ export const preparePostgresDB = async (
 					proxy,
 					transactionProxy,
 					migrate: migrateFn,
+					migrateSteps: await dsqlMigrateSteps(drzl),
 				};
 			}
 

@@ -342,7 +342,7 @@ export abstract class PgAsyncTransaction<
 	): Promise<T>;
 }
 
-export async function migrateLogic(
+export async function prepareMigrate(
 	db: PgAsyncDatabase<PgQueryResultHKT, any>,
 	config: MigrationConfig,
 ): Promise<
@@ -406,30 +406,30 @@ export async function migrate(
 	db: PgAsyncDatabase<PgQueryResultHKT, any>,
 	config: MigrationConfig,
 ): Promise<void | MigratorInitFailResponse> {
-	const { dbMigrations, localMigrations, migrationsSchema, migrationsTable } = await migrateLogic(db, config);
+	const { dbMigrations, localMigrations, migrationsSchema, migrationsTable } = await prepareMigrate(db, config);
 
-	// potentially move to kit. this is not the place for orm
-	// if (typeof config === 'object' && config.init) {
-	// 	if (dbMigrations.length) {
-	// 		return { exitCode: 'databaseMigrations' as const };
-	// 	}
+	// `drizzle-kit pull --init`: records the single local migration as applied without running it
+	if (typeof config === 'object' && config.init) {
+		if (dbMigrations.length) {
+			return { exitCode: 'databaseMigrations' as const };
+		}
 
-	// 	if (localMigrations.length > 1) {
-	// 		return { exitCode: 'localMigrations' as const };
-	// 	}
+		if (localMigrations.length > 1) {
+			return { exitCode: 'localMigrations' as const };
+		}
 
-	// 	const [migration] = localMigrations;
+		const [migration] = localMigrations;
 
-	// 	if (!migration) return;
+		if (!migration) return;
 
-	// 	await db.execute(
-	// 		sql`insert into ${sql.identifier(migrationsSchema)}.${
-	// 			sql.identifier(migrationsTable)
-	// 		} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name ?? null})`,
-	// 	);
+		await db.execute(
+			sql`insert into ${sql.identifier(migrationsSchema)}.${
+				sql.identifier(migrationsTable)
+			} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name ?? null})`,
+		);
 
-	// 	return;
-	// }
+		return;
+	}
 
 	const migrationsToRun = getMigrationsToRun({ localMigrations, dbMigrations });
 	// run each folder in a separate transaction
