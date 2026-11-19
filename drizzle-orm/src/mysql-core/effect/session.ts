@@ -279,9 +279,9 @@ export const migrate = Effect.fn('migrate')(function*<TEffectHKT extends QueryEf
 		dbMigrations,
 	});
 
-	yield* session.transaction((tx) =>
-		Effect.gen(function*() {
-			for (const migration of migrationsToRun) {
+	for (const migration of migrationsToRun) {
+		yield* session.transaction((tx) =>
+			Effect.gen(function*() {
 				for (const stmt of migration.sql) {
 					yield* tx.execute(sql.raw(stmt));
 				}
@@ -292,7 +292,7 @@ export const migrate = Effect.fn('migrate')(function*<TEffectHKT extends QueryEf
 						)
 					} (\`hash\`, \`created_at\`, \`name\`) values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
 				);
-			}
-		})
-	);
+			})
+		);
+	}
 });

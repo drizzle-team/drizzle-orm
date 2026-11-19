@@ -176,8 +176,8 @@ export class SingleStoreDialect {
 			localMigrations: migrations,
 			dbMigrations,
 		});
-		await session.transaction(async (tx) => {
-			for (const migration of migrationsToRun) {
+		for (const migration of migrationsToRun) {
+			await session.transaction(async (tx) => {
 				for (const stmt of migration.sql) {
 					await tx.execute(sql.raw(stmt));
 				}
@@ -188,8 +188,8 @@ export class SingleStoreDialect {
 						)
 					} (\`hash\`, \`created_at\`, \`name\`) values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
 				);
-			}
-		});
+			});
+		}
 	}
 
 	escapeName(name: string): string {

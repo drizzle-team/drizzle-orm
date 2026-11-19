@@ -65,32 +65,29 @@ export async function migrate<TRelations extends AnyRelations>(
 	}
 
 	const migrationsToRun = getMigrationsToRun({ localMigrations: migrations, dbMigrations });
-	await session.run(sql`BEGIN TRANSACTION`);
-	try {
-		const stmts = sql.join(
-			migrationsToRun.reduce(
-				(statements, migration) => {
-					statements.push(
-						sql.raw(migration.sql.join('')),
-						sql`INSERT INTO ${
-							sql.identifier(migrationsTable)
-						} ("hash", "created_at", "name", "applied_at") values(${migration.hash}, ${migration.folderMillis}, ${migration.name}, ${
-							new Date().toISOString()
-						});`
-							.inlineParams(),
-					);
 
-					return statements;
-				},
-				[] as SQL[],
-			),
-		);
+	for (const migration of migrationsToRun) {
+		const statementsToRun: SQL[] = [];
 
-		await session.run(stmts);
+		await session.run(sql`BEGIN TRANSACTION`);
 
-		await session.run(sql`COMMIT`);
-	} catch (error) {
-		await session.run(sql`ROLLBACK`).catch(() => {});
-		throw error;
+		try {
+			statementsToRun.push(
+				sql.raw(migration.sql.join('')),
+				sql`INSERT INTO ${
+					sql.identifier(migrationsTable)
+				} ("hash", "created_at", "name", "applied_at") values(${migration.hash}, ${migration.folderMillis}, ${migration.name}, ${
+					new Date().toISOString()
+				});`
+					.inlineParams(),
+			);
+
+			await session.run(sql.join(statementsToRun));
+
+			await session.run(sql`COMMIT`);
+		} catch (error) {
+			await session.run(sql`ROLLBACK`).catch(() => {});
+			throw error;
+		}
 	}
 }

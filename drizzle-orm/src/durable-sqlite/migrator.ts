@@ -96,8 +96,8 @@ export function migrate<TRelations extends AnyRelations>(
 	}
 
 	const migrationsToRun = getMigrationsToRun({ localMigrations: migrations, dbMigrations });
-	db.transaction((tx) => {
-		for (const migration of migrationsToRun) {
+	for (const migration of migrationsToRun) {
+		db.transaction((tx) => {
 			for (const stmt of migration.sql) {
 				tx.run(sql.raw(stmt));
 			}
@@ -108,6 +108,6 @@ export function migrate<TRelations extends AnyRelations>(
 					new Date().toISOString()
 				})`,
 			);
-		}
-	});
+		});
+	}
 }

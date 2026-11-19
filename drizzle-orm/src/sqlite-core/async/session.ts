@@ -431,10 +431,10 @@ export function migrateSync(
 		localMigrations: migrations,
 		dbMigrations,
 	});
-	session.run(sql`BEGIN`);
 
-	try {
-		for (const migration of migrationsToRun) {
+	for (const migration of migrationsToRun) {
+		session.run(sql`BEGIN`);
+		try {
 			for (const stmt of migration.sql) {
 				session.run(sql.raw(stmt));
 			}
@@ -445,16 +445,15 @@ export function migrateSync(
 					new Date().toISOString()
 				})`,
 			);
+			session.run(sql`COMMIT`);
+		} catch (e) {
+			try {
+				session.run(sql`ROLLBACK`);
+			} catch {
+				// original error takes priority
+			}
+			throw e;
 		}
-
-		session.run(sql`COMMIT`);
-	} catch (e) {
-		try {
-			session.run(sql`ROLLBACK`);
-		} catch {
-			// original error takes priority
-		}
-		throw e;
 	}
 }
 
@@ -526,8 +525,8 @@ export async function migrateAsync(
 		localMigrations: migrations,
 		dbMigrations,
 	});
-	await db.session.transaction(async (tx) => {
-		for (const migration of migrationsToRun) {
+	for (const migration of migrationsToRun) {
+		await db.session.transaction(async (tx) => {
 			for (const stmt of migration.sql) {
 				await tx.run(sql.raw(stmt));
 			}
@@ -538,6 +537,6 @@ export async function migrateAsync(
 					new Date().toISOString()
 				})`,
 			);
-		}
-	});
+		});
+	}
 }

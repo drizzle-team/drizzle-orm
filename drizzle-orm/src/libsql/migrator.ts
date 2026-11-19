@@ -57,8 +57,8 @@ export async function migrate<TRelations extends AnyRelations>(
 	}
 
 	const migrationsToRun = getMigrationsToRun({ localMigrations: migrations, dbMigrations });
-	const statementToBatch = [];
 	for (const migration of migrationsToRun) {
+		const statementToBatch = [];
 		for (const stmt of migration.sql) {
 			statementToBatch.push(db.run(sql.raw(stmt)));
 		}
@@ -72,9 +72,9 @@ export async function migrate<TRelations extends AnyRelations>(
 				})`,
 			),
 		);
-	}
 
-	await db.session.migrate(statementToBatch);
+		await db.session.migrate(statementToBatch);
+	}
 
 	return;
 }

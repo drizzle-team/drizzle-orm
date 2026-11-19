@@ -71,8 +71,8 @@ export async function migrate<TRelations extends AnyRelations>(
 	}
 
 	const migrationsToRun = getMigrationsToRun({ localMigrations: migrations, dbMigrations });
-	const queriesToRun: string[] = [];
 	for (const migration of migrationsToRun) {
+		const queriesToRun: string[] = [];
 		queriesToRun.push(
 			...migration.sql,
 			db.dialect.sqlToQuery(
@@ -82,7 +82,7 @@ export async function migrate<TRelations extends AnyRelations>(
 					.inlineParams(),
 			).sql,
 		);
-	}
 
-	await callback(queriesToRun);
+		await callback(queriesToRun);
+	}
 }

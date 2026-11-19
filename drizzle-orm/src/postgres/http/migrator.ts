@@ -68,8 +68,8 @@ export async function migrate<TRelations extends AnyRelations>(
 
 	const migrationsToRun = getMigrationsToRun({ localMigrations: migrations, dbMigrations });
 
-	const statements: BatchItem<'pg'>[] = [];
 	for (const migration of migrationsToRun) {
+		const statements: BatchItem<'pg'>[] = [];
 		for (const stmt of migration.sql) {
 			statements.push(db.execute(sql.raw(stmt)));
 		}
@@ -81,9 +81,9 @@ export async function migrate<TRelations extends AnyRelations>(
 				} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
 			),
 		);
-	}
 
-	if (statements.length) {
-		await db.batch(statements as [BatchItem<'pg'>, ...BatchItem<'pg'>[]]);
+		if (statements.length) {
+			await db.batch(statements as [BatchItem<'pg'>, ...BatchItem<'pg'>[]]);
+		}
 	}
 }

@@ -393,8 +393,9 @@ export async function migrate(
 	}
 
 	const migrationsToRun = getMigrationsToRun({ localMigrations: migrations, dbMigrations });
-	await db.transaction(async (tx) => {
-		for (const migration of migrationsToRun) {
+	// run each folder in a separate transaction
+	for (const migration of migrationsToRun) {
+		await db.transaction(async (tx) => {
 			for (const stmt of migration.sql) {
 				await tx.execute(sql.raw(stmt));
 			}
@@ -405,6 +406,6 @@ export async function migrate(
 					migration.name ?? null
 				})`,
 			);
-		}
-	});
+		});
+	}
 }
