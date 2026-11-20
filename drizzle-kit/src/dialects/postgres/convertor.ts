@@ -344,8 +344,8 @@ const recreateIndexConvertor = convertor('recreate_index', (st) => {
 	// AlterTableAlterColumnAlterGeneratedConvertor
 
 	const res: string[] = [];
-	res.push(dropIndexConvertor.convert({ index: st.index }) as string);
-	res.push(createIndexConvertor.convert({ index: st.index }) as string);
+	res.push(dropIndexConvertor.convert({ index: st.index, concurrently: st.concurrently }) as string);
+	res.push(createIndexConvertor.convert({ index: st.index, concurrently: st.concurrently }) as string);
 
 	return res;
 });
@@ -546,7 +546,8 @@ const createIndexConvertor = convertor('create_index', (st) => {
 	const withClause = w ? ` WITH (${w})` : '';
 	const whereClause = where ? ` WHERE ${where}` : '';
 	const using = method !== defaults.index.method ? ` USING ${method}` : '';
-	return `CREATE ${indexPart} "${name}" ON ${key}${using} (${value})${withClause}${whereClause};`;
+	const concurrently = st.concurrently ? 'CONCURRENTLY ' : '';
+	return `CREATE ${indexPart} ${concurrently}"${name}" ON ${key}${using} (${value})${withClause}${whereClause};`;
 });
 
 const dropIndexConvertor = convertor('drop_index', (st) => {
@@ -555,8 +556,9 @@ const dropIndexConvertor = convertor('drop_index', (st) => {
 	const key = schema !== 'public'
 		? `"${schema}".`
 		: '';
+	const concurrently = st.concurrently ? 'CONCURRENTLY ' : '';
 
-	return `DROP INDEX ${key}"${st.index.name}";`;
+	return `DROP INDEX ${concurrently}${key}"${st.index.name}";`;
 });
 
 const renameIndexConvertor = convertor('rename_index', (st) => {
@@ -1125,6 +1127,11 @@ const convertors = [
 export function fromJson(
 	statements: JsonStatement[],
 ) {
+	// CONCURRENTLY can't run inside a transaction block, so the index statements that marked as concurrent
+	// go to advance.sql and the rest stay in migration.sql, each list in its order
+	const noTransactionStatements: string[] = [];
+	const sqlStatements: string[] = [];
+
 	const grouped = statements
 		.map((statement) => {
 			const filtered = convertors.filter((it) => {
@@ -1134,15 +1141,20 @@ export function fromJson(
 			const convertor = filtered.length === 1 ? filtered[0] : undefined;
 			if (!convertor) throw new Error(`No convertor for: ${statement.type} statement`);
 
-			const sqlStatements = convertor.convert(statement as any);
-			const statements = typeof sqlStatements === 'string' ? [sqlStatements] : sqlStatements;
+			const convertedToSQL = convertor.convert(statement as any);
+			const statements = typeof convertedToSQL === 'string' ? [convertedToSQL] : convertedToSQL;
+
+			if ('concurrently' in statement && statement.concurrently) noTransactionStatements.push(...statements);
+			else sqlStatements.push(...statements);
+
 			return { jsonStatement: statement, sqlStatements: statements };
 		})
 		.filter((it) => it !== null);
 
 	const result = {
-		sqlStatements: grouped.map((it) => it.sqlStatements).flat(),
+		sqlStatements,
 		groupedStatements: grouped,
+		noTransactionStatements,
 	};
 	return result;
 }

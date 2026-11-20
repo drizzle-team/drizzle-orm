@@ -17,6 +17,8 @@ import { humanLog } from '../views';
 type WriteResultConfigBase = {
 	snapshot: SqliteSnapshot | PostgresSnapshot | MysqlSnapshot | MssqlSnapshot | CockroachSnapshot | SingleStoreSnapshot;
 	sqlStatements: string[];
+	// Postgres index statements that run CONCURRENTLY. They go to advance.sql, next to migration.sql
+	noTransactionStatements?: string[];
 	outFolder: string;
 	breakpoints: boolean;
 	name?: string;
@@ -35,7 +37,7 @@ export function writeResult(
 	config: WriteResultConfigBase & { type?: 'custom' | 'none' },
 ):
 	| { status: 'no_changes'; dialect: string | undefined }
-	| { status: 'ok'; dialect: string | undefined; migration_path: string };
+	| { status: 'ok'; dialect: string | undefined; migration_path: string; advance_path?: string };
 export function writeResult(
 	config:
 		& WriteResultConfigBase
@@ -47,6 +49,7 @@ export function writeResult(
 	const {
 		snapshot,
 		sqlStatements,
+		noTransactionStatements = [],
 		outFolder,
 		breakpoints,
 		name,
@@ -62,7 +65,7 @@ export function writeResult(
 	const json = outputFormat() === 'json';
 
 	if (type === 'none') {
-		if (sqlStatements.length === 0) {
+		if (sqlStatements.length === 0 && noTransactionStatements.length === 0) {
 			humanLog('No schema changes, nothing to migrate 😴');
 			return { status: 'no_changes' as const, dialect };
 		}
@@ -94,6 +97,10 @@ export function writeResult(
 	fs.writeFileSync(join(outFolder, `${tag}/migration.sql`), sql);
 	const migrationPath = path.join(`${outFolder}/${tag}/migration.sql`);
 
+	// CONCURRENTLY can't run inside a transaction block, so these statements get their own file
+	const advancePath = noTransactionStatements.length > 0 ? path.join(`${outFolder}/${tag}/advance.sql`) : undefined;
+	if (advancePath) fs.writeFileSync(advancePath, noTransactionStatements.join(sqlDelimiter));
+
 	// js file with .sql imports for React Native / Expo and Durable Sqlite Objects
 	if (bundle) {
 		// adding new migration to the list of all migrations
@@ -102,16 +109,13 @@ export function writeResult(
 	}
 
 	if (!json) {
+		let resultMessage = `[${chalk.green('✓')}] Your SQL`;
+		resultMessage += (advancePath ? ' migrations:\n' : ' migration ➜ ') + chalk.bold.underline.blue(migrationPath)
+			+ ' 🚀';
+		if (advancePath) resultMessage += '\n' + chalk.bold.underline.blue(advancePath) + ' 🚀';
+
 		render(
-			`[${
-				chalk.green(
-					'✓',
-				)
-			}] Your SQL migration ➜ ${
-				chalk.bold.underline.blue(
-					migrationPath,
-				)
-			} 🚀`,
+			resultMessage,
 		);
 	}
 
@@ -119,7 +123,12 @@ export function writeResult(
 		return { snapshotPath: join(outFolder, `${tag}/snapshot.json`), migrationPath };
 	}
 
-	return { status: 'ok' as const, dialect, migration_path: migrationPath };
+	return {
+		status: 'ok' as const,
+		dialect,
+		migration_path: migrationPath,
+		advance_path: advancePath,
+	};
 }
 
 export const embeddedMigrations = (snapshots: string[], driver?: Driver) => {

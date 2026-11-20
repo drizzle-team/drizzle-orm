@@ -186,4 +186,20 @@ describe('formatMissingHintsText', () => {
 		expect(item2Idx).toBeGreaterThan(item1Idx);
 		expect(footerIdx).toBeGreaterThan(item2Idx);
 	});
+
+	test('concurrently offers a true and a false hint for the index statement', () => {
+		const out = formatMissingHintsText(
+			responseOf({ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_email_idx'] }),
+		);
+		const stripped = strip(out);
+
+		expect(stripped).toMatch(/1\. Run concurrently\s+—\s+create index\s+public\.users\.users_email_idx/);
+		expect(stripped).toContain(
+			`{ "type": "concurrently", "kind": "create_index", "entity": ["public", "users", "users_email_idx"], "value": true }`,
+		);
+		expect(stripped).toContain('OR');
+		expect(stripped).toContain(
+			`{ "type": "concurrently", "kind": "create_index", "entity": ["public", "users", "users_email_idx"], "value": false }`,
+		);
+	});
 });

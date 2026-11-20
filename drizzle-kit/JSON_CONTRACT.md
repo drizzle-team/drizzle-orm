@@ -100,6 +100,17 @@ Examples:
 }
 ```
 
+For postgresql, when a `concurrently` hint (or the user, in a TTY) moved index statements to run `CONCURRENTLY`, the envelope also has `advance_path`: the `advance.sql` next to `migration.sql` that holds them. Without such statements, there is no `advance.sql` and no `advance_path`. See [HINTS.md](./HINTS.md#concurrently).
+
+```json
+{
+  "status": "ok",
+  "dialect": "postgresql",
+  "migration_path": "drizzle/20260427153000_name/migration.sql",
+  "advance_path": "drizzle/20260427153000_name/advance.sql"
+}
+```
+
 When `generate --fix-conflicts` (postgresql only) deletes migrations, the `ok` or `no_changes` envelope also has `deleted_migrations`: the migration folders that the fix deleted. `no_changes` then means that the remaining migrations already matched the schema, so the fix wrote no new migration. If some of them were custom migrations, `deleted_custom_migrations` lists those folders too. If the folder has no conflict, the fix deletes nothing, and the envelope has no `deleted_migrations`. With `--explain`, the fix deletes nothing. If the folder has conflicts, the envelope has `fix` in place of `deleted_migrations`. See [`--explain` in JSON mode](#--explain-in-json-mode) and [`check` conflicts](#check-conflicts).
 
 `generate --output json --explain` and `push --output json --explain` success (non-empty diff):
@@ -162,6 +173,11 @@ Example response (one item of each `MissingHint.type`):
       "kind": "table",
       "entity": ["public", "users"],
       "reason": "non_empty"
+    },
+    {
+      "type": "concurrently",
+      "kind": "create_index",
+      "entity": ["public", "users", "users_email_idx"]
     }
   ]
 }

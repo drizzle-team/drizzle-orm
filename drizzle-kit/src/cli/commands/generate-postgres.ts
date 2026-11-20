@@ -29,7 +29,7 @@ import type { PostgresSnapshot } from '../../dialects/postgres/snapshot';
 import { originUUID } from '../../utils';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
-import { resolver } from '../prompts';
+import { concurrentlyResolver, resolver } from '../prompts';
 import { explain, explainJsonOutput, humanLog, postgresSchemaError, postgresSchemaWarning } from '../views';
 import { checkSnapshots, conflictError } from './check';
 import { applyConflictFix, describeAppliedFix, describeConflictFix } from './fix-conflicts';
@@ -90,7 +90,7 @@ export const handle = async (config: GenerateConfig<SchemaSource>) => {
 
 	// `ddlDiff` changes `ddlPrev` and `ddlCur`. `snapshotOf` stores the changed `ddlCur`, because its auto-named
 	// constraints then have the names that the SQL leaves in the database.
-	const { sqlStatements, groupedStatements, statements, deltas } = await ddlDiff(
+	const { sqlStatements, noTransactionStatements, groupedStatements, statements, deltas } = await ddlDiff(
 		ddlPrev,
 		ddlCur,
 		resolver<Schema>('schema', config.hints),
@@ -108,6 +108,9 @@ export const handle = async (config: GenerateConfig<SchemaSource>) => {
 		resolver<ForeignKey>('foreign key', config.hints),
 		'default',
 		metadata,
+		// true is the def value in ddlDiff
+		true,
+		concurrentlyResolver(config.hints),
 	);
 
 	if (config.hints.hasMissingHints()) {
@@ -119,6 +122,7 @@ export const handle = async (config: GenerateConfig<SchemaSource>) => {
 			...writeResult({
 				snapshot: snapshotOf(ddlCur, deltas, footprintsOf(groupedStatements)),
 				sqlStatements,
+				noTransactionStatements,
 				outFolder,
 				name: config.name,
 				breakpoints: config.breakpoints,
