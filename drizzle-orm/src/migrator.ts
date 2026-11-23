@@ -3,6 +3,8 @@ import fs, { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { formatToMillis } from './migrator.utils.ts';
 
+export const NO_TRANSACTION_DIRECTIVE = "-- drizzle:no-transaction'";
+
 export interface KitConfig {
 	out: string;
 	schema: string;
@@ -19,6 +21,7 @@ export interface MigrationConfig {
 export interface MigrationMeta {
 	sql: string[];
 	folderMillis: number;
+	noTransaction?: boolean;
 	hash: string;
 	bps: boolean;
 	name: string;
@@ -75,9 +78,12 @@ export function readMigrationFiles(config: MigrationConfig): MigrationMeta[] {
 
 		const millis = formatToMillis(migrationDate);
 
+		const firstLine = query.split(/\r?\n/, 1)[0];
+
 		migrationQueries.push({
 			sql: result,
 			bps: true,
+			noTransaction: firstLine ? firstLine.trim() === NO_TRANSACTION_DIRECTIVE : undefined,
 			folderMillis: millis,
 			hash: crypto.createHash('sha256').update(query).digest('hex'),
 			name: migration.name,

@@ -391,6 +391,18 @@ export async function applyMigrations(
 	migrationsSchema: string,
 	migrationsTable: string,
 ) {
+	if (migration.noTransaction === true) {
+		for (const stmt of migration.sql) {
+			await db.execute(sql.raw(stmt));
+		}
+		await db.execute(
+			sql`insert into ${sql.identifier(migrationsSchema)}.${
+				sql.identifier(migrationsTable)
+			} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name ?? null})`,
+		);
+		return;
+	}
+
 	await db.transaction(async (tx) => {
 		for (const stmt of migration.sql) {
 			await tx.execute(sql.raw(stmt));
@@ -401,6 +413,8 @@ export async function applyMigrations(
 			} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name ?? null})`,
 		);
 	});
+
+	return;
 }
 export async function migrate(
 	db: PgAsyncDatabase<PgQueryResultHKT, any>,
