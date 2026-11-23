@@ -152,10 +152,13 @@ Formal hint shapes are declared via the [`Hint` type](./src/cli/hints.ts).
 
 `postgresql` `generate` only. `generate` asks about each index statement of a migration: a `create_index`, a
 `drop_index`, or a `recreate_index`, which is the drop and create of a changed index. With `value: true` the statement
-runs `CONCURRENTLY`. `CONCURRENTLY` can't run inside a transaction block, so `generate` writes those statements to
-`advance.sql` next to `migration.sql`, and reports its path as `advance_path`. With `value: false` the statement stays
-in `migration.sql`, as before. A `recreate_index` is one decision for its drop and its create, so the create never
-runs before the drop.
+runs `CONCURRENTLY`, and with `value: false` it runs as usual. A `recreate_index` is one decision for its drop and its
+create.
+
+`CONCURRENTLY` can't run inside a transaction block. So when a migration has at least one `CONCURRENTLY` statement,
+`generate` writes `-- drizzle:no-transaction` as the first line of its `migration.sql`, always with breakpoints between
+the statements. The migrator then runs that file's statements one by one without a transaction, so a failure leaves
+the statements before it applied. A custom migration can start with the same line.
 
 `push` and `export` never ask: they run every index statement in the usual way.
 

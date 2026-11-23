@@ -31,7 +31,8 @@ import type { JsonAlterCheck, JsonAlterPrimaryKey, JsonRecreateIndex, JsonStatem
 import { prepareStatement } from './statements';
 
 // Decides whether an index statement runs CONCURRENTLY. CONCURRENTLY can't run inside a transaction block, so
-// generate writes such a statement to advance.sql. A recreated index is one decision for its drop and create.
+// generate marks a migration with such a statement to run without one. A recreated index is one decision for its
+// drop and create.
 export type ConcurrentlyResolver = (it: {
 	kind: 'create_index' | 'drop_index' | 'recreate_index';
 	index: Index;
@@ -91,9 +92,10 @@ export const ddlDiff = async (
 ): Promise<{
 	statements: JsonStatement[];
 	sqlStatements: string[];
-	noTransactionStatements: string[];
 	groupedStatements: { jsonStatement: JsonStatement; sqlStatements: string[] }[];
 	deltas: Delta[];
+	// The statements can't run inside a transaction
+	noTransaction: boolean;
 }> => {
 	const ddl1Copy = createDDL();
 	for (const entity of ddl1.entities.list()) {
@@ -1151,21 +1153,23 @@ export const ddlDiff = async (
 	jsonStatements.push(...dropSchemas);
 
 	// Asked in the order of the migration, once each statement is final
+	let noTransaction = false;
 	for (const statement of jsonStatements) {
 		if (statement.type === 'create_index' || statement.type === 'drop_index' || statement.type === 'recreate_index') {
 			if (await concurrentlyResolver({ kind: statement.type, index: statement.index })) {
 				statement.concurrently = true;
+				noTransaction = true;
 			}
 		}
 	}
 
-	const { groupedStatements, sqlStatements, noTransactionStatements } = fromJson(jsonStatements);
+	const { groupedStatements, sqlStatements } = fromJson(jsonStatements);
 
 	return {
 		statements: jsonStatements,
 		sqlStatements,
-		noTransactionStatements,
 		groupedStatements: groupedStatements,
 		deltas,
+		noTransaction,
 	};
 };

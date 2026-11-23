@@ -38,8 +38,8 @@ const confirmEntitySchemas = [
 
 export type ConfirmEntityKind = typeof confirmEntitySchemas[number]['kind'];
 
-// Postgres index statements that `generate` can run CONCURRENTLY. Such a statement goes to advance.sql next to
-// migration.sql, because CONCURRENTLY can't run inside a transaction block.
+// Postgres index statements that `generate` can run CONCURRENTLY. CONCURRENTLY can't run inside a transaction
+// block, so a migration with such a statement starts with `-- drizzle:no-transaction` and runs without one.
 const concurrentlyKinds = ['create_index', 'drop_index', 'recreate_index'] as const;
 
 export type ConcurrentlyKind = typeof concurrentlyKinds[number];
@@ -80,7 +80,7 @@ export type ConfirmDataLossHint = {
 	[K in ConfirmEntityKind]: { type: 'confirm_data_loss'; kind: K; entity: ConfirmIdFor<K> };
 }[ConfirmEntityKind];
 
-/** `value: true` runs the index statement CONCURRENTLY from advance.sql, `false` keeps it in migration.sql. */
+/** `value: true` runs the index statement CONCURRENTLY, `false` runs it as usual. */
 export type ConcurrentlyHint = { type: 'concurrently'; kind: ConcurrentlyKind; entity: ConcurrentlyId; value: boolean };
 
 export type Hint = RenameHint | CreateHint | ConfirmDataLossHint | ConcurrentlyHint;

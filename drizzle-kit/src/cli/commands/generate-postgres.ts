@@ -90,7 +90,7 @@ export const handle = async (config: GenerateConfig<SchemaSource>) => {
 
 	// `ddlDiff` changes `ddlPrev` and `ddlCur`. `snapshotOf` stores the changed `ddlCur`, because its auto-named
 	// constraints then have the names that the SQL leaves in the database.
-	const { sqlStatements, noTransactionStatements, groupedStatements, statements, deltas } = await ddlDiff(
+	const { sqlStatements, groupedStatements, statements, deltas, noTransaction } = await ddlDiff(
 		ddlPrev,
 		ddlCur,
 		resolver<Schema>('schema', config.hints),
@@ -122,7 +122,7 @@ export const handle = async (config: GenerateConfig<SchemaSource>) => {
 			...writeResult({
 				snapshot: snapshotOf(ddlCur, deltas, footprintsOf(groupedStatements)),
 				sqlStatements,
-				noTransactionStatements,
+				noTransaction,
 				outFolder,
 				name: config.name,
 				breakpoints: config.breakpoints,

@@ -1127,11 +1127,6 @@ const convertors = [
 export function fromJson(
 	statements: JsonStatement[],
 ) {
-	// CONCURRENTLY can't run inside a transaction block, so the index statements that marked as concurrent
-	// go to advance.sql and the rest stay in migration.sql, each list in its order
-	const noTransactionStatements: string[] = [];
-	const sqlStatements: string[] = [];
-
 	const grouped = statements
 		.map((statement) => {
 			const filtered = convertors.filter((it) => {
@@ -1141,20 +1136,15 @@ export function fromJson(
 			const convertor = filtered.length === 1 ? filtered[0] : undefined;
 			if (!convertor) throw new Error(`No convertor for: ${statement.type} statement`);
 
-			const convertedToSQL = convertor.convert(statement as any);
-			const statements = typeof convertedToSQL === 'string' ? [convertedToSQL] : convertedToSQL;
-
-			if ('concurrently' in statement && statement.concurrently) noTransactionStatements.push(...statements);
-			else sqlStatements.push(...statements);
-
+			const sqlStatements = convertor.convert(statement as any);
+			const statements = typeof sqlStatements === 'string' ? [sqlStatements] : sqlStatements;
 			return { jsonStatement: statement, sqlStatements: statements };
 		})
 		.filter((it) => it !== null);
 
 	const result = {
-		sqlStatements,
+		sqlStatements: grouped.map((it) => it.sqlStatements).flat(),
 		groupedStatements: grouped,
-		noTransactionStatements,
 	};
 	return result;
 }
