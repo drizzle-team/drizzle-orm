@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/migrator.utils';
 import { latestVersion } from 'src/dialects/postgres/versions';
 import type { Footprint } from '../../commutativity/engine';
 import type { Delta } from '../../dialects/dialect';
@@ -122,7 +123,7 @@ export const handle = async (config: GenerateConfig<SchemaSource>) => {
 			...writeResult({
 				snapshot: snapshotOf(ddlCur, deltas, footprintsOf(groupedStatements)),
 				sqlStatements,
-				noTransaction,
+				noTransactionDirective: noTransaction ? NO_TRANSACTION_DIRECTIVE : undefined,
 				outFolder,
 				name: config.name,
 				breakpoints: config.breakpoints,

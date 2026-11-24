@@ -1,9 +1,7 @@
 import crypto from 'node:crypto';
 import fs, { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { formatToMillis } from './migrator.utils.ts';
-
-export const NO_TRANSACTION_DIRECTIVE = "-- drizzle:no-transaction'";
+import { formatToMillis, NO_TRANSACTION_DIRECTIVE } from './migrator.utils.ts';
 
 export interface KitConfig {
 	out: string;
@@ -46,6 +44,19 @@ export interface MigratorInitFailResponse {
 /** Only gets returned if migrator failed with `init: true` used by `drizzle-kit pull --init`*/
 export interface MigratorInitFailResponse {
 	exitCode: 'databaseMigrations' | 'localMigrations';
+}
+
+/**
+ * Hashes of the migration's statements in their order, as `st<num>:<sha256>`. The migrations table stores them for the
+ * applied statements of a migration that runs without a transaction.
+ *
+ * The directive isn't part of the first statement, so adding or removing it doesn't change the hash.
+ */
+export function hashStatements(migration: MigrationMeta): string[] {
+	return migration.sql.map((stmt, i) => {
+		const text = stmt.replace(NO_TRANSACTION_DIRECTIVE, '').trim();
+		return `st${i + 1}:${crypto.createHash('sha256').update(text).digest('hex')}`;
+	});
 }
 
 export function readMigrationFiles(config: MigrationConfig): MigrationMeta[] {

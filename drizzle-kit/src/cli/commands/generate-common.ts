@@ -1,5 +1,4 @@
 import chalk from 'chalk';
-import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/migrator';
 import fs from 'fs';
 import { render } from 'hanji';
 import path, { join } from 'path';
@@ -18,9 +17,9 @@ import { humanLog } from '../views';
 type WriteResultConfigBase = {
 	snapshot: SqliteSnapshot | PostgresSnapshot | MysqlSnapshot | MssqlSnapshot | CockroachSnapshot | SingleStoreSnapshot;
 	sqlStatements: string[];
-	// The migration has statements that can't run inside a transaction block, such as postgres CONCURRENTLY.
-	// Its file then starts with NO_TRANSACTION_DIRECTIVE, and the migrator runs its statements without one.
-	noTransaction?: boolean;
+	// Set when the migration has statements that can't run inside a transaction block, such as postgres CONCURRENTLY.
+	// Its file then starts with this line, and the migrator runs its statements without a transaction.
+	noTransactionDirective?: string;
 	outFolder: string;
 	breakpoints: boolean;
 	name?: string;
@@ -51,7 +50,7 @@ export function writeResult(
 	const {
 		snapshot,
 		sqlStatements,
-		noTransaction = false,
+		noTransactionDirective,
 		outFolder,
 		breakpoints,
 		name,
@@ -86,7 +85,7 @@ export function writeResult(
 	// TODO Without a transaction, each statement has to run on its own, so the file always has breakpoints
 	const sqlDelimiter = breakpoints ? BREAKPOINT : '\n';
 	let sql = sqlStatements.join(sqlDelimiter);
-	if (noTransaction) sql = `${NO_TRANSACTION_DIRECTIVE}\n${sql}`;
+	if (noTransactionDirective) sql = `${noTransactionDirective}\n${sql}`;
 
 	if (type === 'introspect' && !init) {
 		sql =
@@ -110,7 +109,7 @@ export function writeResult(
 
 	if (!json) {
 		render(`[${chalk.green('✓')}] Your SQL migration ➜ ${chalk.bold.underline.blue(migrationPath)} 🚀`);
-		if (noTransaction) {
+		if (noTransactionDirective) {
 			render(
 				`[${chalk.yellow('i')}] This migration runs without a transaction, because some of its statements can't `
 					+ 'run inside one. If a statement fails, the statements before it stay applied.',

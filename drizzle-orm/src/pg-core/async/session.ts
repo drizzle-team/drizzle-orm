@@ -6,6 +6,7 @@ import { TransactionRollbackError } from '~/errors.ts';
 import { DrizzleQueryError } from '~/errors.ts';
 import type { Logger } from '~/logger.ts';
 import {
+	hashStatements,
 	type MigrationConfig,
 	type MigrationMeta,
 	type MigratorInitFailResponse,
@@ -348,7 +349,7 @@ export async function prepareMigrate(
 ): Promise<
 	{
 		localMigrations: MigrationMeta[];
-		dbMigrations: { id: number; hash: string; created_at: string; name: string }[];
+		dbMigrations: { id: number; hash: string; created_at: string; name: string; applied_statements: string[] | null }[];
 		migrationsTable: string;
 		migrationsSchema: string;
 	}
@@ -382,43 +383,112 @@ export async function prepareMigrate(
 		await db.execute(migrationTableCreate);
 	}
 
-	const dbMigrations = await db.session.objects<{ id: number; hash: string; created_at: string; name: string }>(
-		sql`select id, hash, created_at, name from ${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)}`,
+	const dbMigrations = await db.session.objects<
+		{ id: number; hash: string; created_at: string; name: string; applied_statements: string[] | null }
+	>(
+		sql`select id, hash, created_at, name, applied_statements from ${sql.identifier(migrationsSchema)}.${
+			sql.identifier(migrationsTable)
+		}`,
 	);
+
+	const partial = dbMigrations.filter((m) => m.applied_statements && m.applied_statements.length > 0);
+	if (partial.length > 1) {
+		throw new Error(
+			`Found ${partial.length} partially applied migrations: ${partial.map((m) => `"${m.name}"`).join(', ')}. `
+				+ `Only one migration can be partially applied at a time. Finish or revert all of them but one by hand, and update their rows in `
+				+ `"${migrationsSchema}"."${migrationsTable}": set "applied_statements" to null if you finished the migration, or delete the row if you reverted it`,
+		);
+	}
 
 	return { localMigrations, dbMigrations, migrationsTable, migrationsSchema };
 }
+
+/**
+ * Applies one migration in a transaction, or statement by statement when it's marked with `NO_TRANSACTION_DIRECTIVE`.
+ *
+ * Without a transaction a failure can't be rolled back. The migration's row is written before the first statement and
+ * stores the hash of every statement that was applied, so the next run continues after the last one. The run fails if
+ * an applied statement isn't at the same place in the file with the same text anymore.
+ */
 export async function applyMigrations(
 	db: PgAsyncDatabase<PgQueryResultHKT, any>,
 	migration: MigrationMeta,
+	dbMigrations: { id: number; name: string; applied_statements: string[] | null }[],
 	migrationsSchema: string,
 	migrationsTable: string,
 ) {
-	if (migration.noTransaction === true) {
-		for (const stmt of migration.sql) {
-			await db.execute(sql.raw(stmt));
-		}
-		await db.execute(
-			sql`insert into ${sql.identifier(migrationsSchema)}.${
-				sql.identifier(migrationsTable)
-			} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name ?? null})`,
-		);
+	const table = sql`${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)}`;
+
+	// run in transaction
+	// for transactions we do not check any of partial state and run everything in transaction block
+	if (!migration.noTransaction) {
+		await db.transaction(async (tx) => {
+			for (const stmt of migration.sql) {
+				await tx.execute(sql.raw(stmt));
+			}
+			// There is a started row if the directive was removed from the file after a failure
+			await tx.execute(
+				sql`insert into ${table} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${
+					migration.name ?? null
+				})`,
+			);
+		});
+
 		return;
 	}
 
-	await db.transaction(async (tx) => {
-		for (const stmt of migration.sql) {
-			await tx.execute(sql.raw(stmt));
-		}
-		await tx.execute(
-			sql`insert into ${sql.identifier(migrationsSchema)}.${
-				sql.identifier(migrationsTable)
-			} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name ?? null})`,
-		);
-	});
+	const hashes = hashStatements(migration);
 
-	return;
+	// `applied_statements` is null once a migration is fully applied
+	const partial = dbMigrations.find((it) => it.name === migration.name && it.applied_statements);
+	const applied = partial?.applied_statements ?? [];
+
+	const changed = applied.findIndex((hash, i) => hash !== hashes[i]);
+	if (changed !== -1) {
+		throw new Error(
+			`Migration "${migration.name}" is partially applied, and its statement ${
+				changed + 1
+			} has changed since it was applied. `
+				+ `The first ${applied.length} statement(s) of the file must stay as they were, so the migration can continue after them`,
+		);
+	}
+
+	const statements = migration.sql.slice(applied.length);
+
+	let id = partial?.id;
+	if (id === undefined) {
+		const [started] = await db.session.objects<{ id: number }>(
+			sql`insert into ${table} ("name", "created_at", "hash", "applied_at", "applied_statements") values(${migration.name}, ${migration.folderMillis}, ${migration.hash}, null, '{}') returning id`,
+		);
+		id = started!.id;
+	}
+
+	for (const [i, stmt] of statements.entries()) {
+		try {
+			await db.execute(sql.raw(stmt));
+		} catch (error) {
+			const reason = error instanceof DrizzleQueryError ? error.cause ?? error : error;
+			// If this fails too, the statement's own error is the one to show
+			await db.execute(
+				sql`update ${table} set error_statement = ${stmt}, error = ${
+					reason instanceof Error ? reason.message : String(reason)
+				} where id = ${id}`,
+			).catch(() => {});
+			throw error;
+		}
+
+		await db.execute(
+			sql`update ${table} set error_statement = null, error = null, applied_statements = array_append(applied_statements, ${
+				hashes[applied.length + i]
+			}::text) where id = ${id}`,
+		);
+	}
+
+	await db.execute(
+		sql`update ${table} set hash = ${migration.hash}, applied_at = now(), error_statement = null, error = null, applied_statements = null where id = ${id}`,
+	);
 }
+
 export async function migrate(
 	db: PgAsyncDatabase<PgQueryResultHKT, any>,
 	config: MigrationConfig,
@@ -449,8 +519,7 @@ export async function migrate(
 	}
 
 	const migrationsToRun = getMigrationsToRun({ localMigrations, dbMigrations });
-	// run each folder in a separate transaction
 	for (const migration of migrationsToRun) {
-		await applyMigrations(db, migration, migrationsSchema, migrationsTable);
+		await applyMigrations(db, migration, dbMigrations, migrationsSchema, migrationsTable);
 	}
 }

@@ -20,7 +20,7 @@ export const handle = async (steps: MigrateSteps, config: MigrationConfig) => {
 
 		for (const migration of pending) {
 			progress.start(migration.name);
-			await steps.apply(migration, migrationsSchema, migrationsTable);
+			await steps.apply(migration, dbMigrations, migrationsSchema, migrationsTable);
 			progress.finish();
 		}
 	};

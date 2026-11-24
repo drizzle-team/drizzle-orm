@@ -61,8 +61,12 @@ const pgMigrateSteps = async (db: Parameters<typeof pgPrepareMigrate>[0]) => {
 	const { prepareMigrate, applyMigrations } = await import('drizzle-orm/pg-core/async/session');
 	return {
 		prepare: (config: MigrationConfig) => prepareMigrate(db, config),
-		apply: (migration: MigrationMeta, migrationsSchema: string, migrationsTable: string) =>
-			applyMigrations(db, migration, migrationsSchema, migrationsTable),
+		apply: (
+			migration: MigrationMeta,
+			dbMigrations: Parameters<typeof applyMigrations>[2],
+			migrationsSchema: string,
+			migrationsTable: string,
+		) => applyMigrations(db, migration, dbMigrations, migrationsSchema, migrationsTable),
 	};
 };
 
@@ -75,9 +79,10 @@ const dsqlMigrateSteps = async (db: Parameters<typeof dsqlPrepareMigrate>[0]) =>
 		prepare: async (config: MigrationConfig) => {
 			const prepared = await prepareMigrate(db, config);
 			nextId = prepared.dbMigrations.reduce((max, row) => Math.max(max, Number(row.id)), 0) + 1;
-			return prepared;
+			// DSQL's table has no `applied_statements`: a row is written only once the whole migration is applied
+			return { ...prepared, dbMigrations: prepared.dbMigrations.map((row) => ({ ...row, applied_statements: null })) };
 		},
-		apply: (migration: MigrationMeta, migrationsSchema: string, migrationsTable: string) =>
+		apply: (migration: MigrationMeta, _dbMigrations: unknown, migrationsSchema: string, migrationsTable: string) =>
 			applyMigrations(db, migration, migrationsSchema, migrationsTable, nextId++),
 	};
 };
