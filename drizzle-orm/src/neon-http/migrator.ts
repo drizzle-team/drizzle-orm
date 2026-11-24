@@ -29,10 +29,13 @@ export async function migrate<TRelations extends AnyRelations>(
 		const migrationTableCreate = sql`
 		CREATE TABLE IF NOT EXISTS ${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)} (
 			id SERIAL PRIMARY KEY,
-			hash text NOT NULL,
-			created_at bigint,
 			name text,
-			applied_at timestamp with time zone DEFAULT now()
+			created_at bigint,
+			hash text NOT NULL,
+			applied_at timestamp with time zone DEFAULT now(),
+			error_statement text,
+			error text,
+			applied_statements text[]
 		)
 	`;
 

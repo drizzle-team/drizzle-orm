@@ -125,10 +125,35 @@ const upToV1 = async (
 };
 
 /**
+ * Upgrade from version 1 to version 2:
+ * Add the columns that store how far a migration got and where it failed
+ *
+ * Existing rows keep NULL in all of them. Version 1 recorded a migration only after its last statement,
+ * so such a row means that the whole migration is applied
+ */
+const upToV2 = async (
+	migrationsSchema: string,
+	migrationsTable: string,
+	db: PgAsyncDatabase<PgQueryResultHKT, any>,
+): Promise<void> => {
+	const table = sql`${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)}`;
+
+	// A single statement is atomic on its own, so it runs the same way on every driver, unlike upToV1
+	await db.session.execute(
+		sql`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${
+			sql.identifier('error_statement')
+		} text, ADD COLUMN IF NOT EXISTS ${sql.identifier('error')} text, ADD COLUMN IF NOT EXISTS ${
+			sql.identifier('applied_statements')
+		} text[]`,
+	);
+};
+
+/**
  * Detects the current version of the migrations table schema and upgrades it if needed.
  *
  * Version 0: Original schema (id, hash, created_at)
  * Version 1: Extended schema (id, hash, created_at, name, applied_at)
+ * Version 2: Progress schema (id, name, created_at, hash, applied_at, error_statement, error, applied_statements)
  */
 export async function upgradeIfNeeded(
 	migrationsSchema: string,
@@ -175,6 +200,7 @@ export async function upgradeIfNeeded(
 	const version = GET_VERSION_FOR.pg(rows.map((r) => r.column_name));
 
 	if (version < 1) await upToV1(migrationsSchema, migrationsTable, db, localMigrations, mode);
+	if (version < 2) await upToV2(migrationsSchema, migrationsTable, db);
 
 	return { newDb: false };
 }

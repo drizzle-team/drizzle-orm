@@ -365,15 +365,18 @@ export async function prepareMigrate(
 	// Detect DB version and upgrade table schema if needed
 	const { newDb } = await upgradeIfNeeded(migrationsSchema, migrationsTable, db, localMigrations);
 
-	// Create table with latest schema (version 1) if this is a new database
+	// Create table with latest schema (version 2) if this is a new database
 	if (newDb) {
 		const migrationTableCreate = sql`
 			CREATE TABLE IF NOT EXISTS ${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)} (
 				id SERIAL PRIMARY KEY,
-				hash text NOT NULL,
-				created_at bigint,
 				name text,
-				applied_at timestamp with time zone DEFAULT now()
+				created_at bigint,
+				hash text NOT NULL,
+				applied_at timestamp with time zone DEFAULT now(),
+				error_statement text,
+				error text,
+				applied_statements text[]
 			)
 		`;
 		await db.execute(migrationTableCreate);

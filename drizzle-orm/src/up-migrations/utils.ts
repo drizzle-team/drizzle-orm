@@ -8,6 +8,7 @@ export const GET_VERSION_FOR = {
 		return 0;
 	},
 	pg: (columns: string[]): number => {
+		if (columns.includes('applied_statements')) return 2;
 		if (columns.includes('name')) return 1;
 		return 0;
 	},
