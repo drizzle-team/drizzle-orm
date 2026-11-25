@@ -49,14 +49,9 @@ export interface MigratorInitFailResponse {
 /**
  * Hashes of the migration's statements in their order, as `st<num>:<sha256>`. The migrations table stores them for the
  * applied statements of a migration that runs without a transaction.
- *
- * The directive isn't part of the first statement, so adding or removing it doesn't change the hash.
  */
 export function hashStatements(migration: MigrationMeta): string[] {
-	return migration.sql.map((stmt, i) => {
-		const text = stmt.replace(NO_TRANSACTION_DIRECTIVE, '').trim();
-		return `st${i + 1}:${crypto.createHash('sha256').update(text).digest('hex')}`;
-	});
+	return migration.sql.map((stmt, i) => `st${i + 1}:${crypto.createHash('sha256').update(stmt.trim()).digest('hex')}`);
 }
 
 export function readMigrationFiles(config: MigrationConfig): MigrationMeta[] {
@@ -83,18 +78,19 @@ export function readMigrationFiles(config: MigrationConfig): MigrationMeta[] {
 		const migrationDate = migration.name.slice(0, 14);
 		const query = fs.readFileSync(migrationPath).toString();
 
-		const result = query.split('--> statement-breakpoint').map((it) => {
-			return it;
-		});
+		const [firstLine = ''] = query.split(/\r?\n/, 1);
+		const noTransaction = firstLine.trim() === NO_TRANSACTION_DIRECTIVE;
+
+		// The directive isn't part of the first statement, so it's not sent to the database
+		const statements = noTransaction ? query.slice(firstLine.length) : query;
+		const result = statements.split('--> statement-breakpoint');
 
 		const millis = formatToMillis(migrationDate);
-
-		const firstLine = query.split(/\r?\n/, 1)[0];
 
 		migrationQueries.push({
 			sql: result,
 			bps: true,
-			noTransaction: firstLine ? firstLine.trim() === NO_TRANSACTION_DIRECTIVE : undefined,
+			noTransaction,
 			folderMillis: millis,
 			hash: crypto.createHash('sha256').update(query).digest('hex'),
 			name: migration.name,
