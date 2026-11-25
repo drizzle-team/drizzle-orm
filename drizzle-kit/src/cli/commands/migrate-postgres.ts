@@ -1,4 +1,5 @@
 import type { MigrationConfig } from 'drizzle-orm/migrator';
+import { getMigrationsToRun } from 'drizzle-orm/migrator.utils';
 import { renderWithTask } from 'hanji';
 import type { preparePostgresDB } from '../connections';
 import { MigratePgProgress } from '../views';
@@ -10,17 +11,16 @@ type MigrateSteps = NonNullable<Awaited<ReturnType<typeof preparePostgresDB>>['m
  * and a failure names the folder that failed.
  */
 export const handle = async (steps: MigrateSteps, config: MigrationConfig) => {
-	const { getMigrationsToRun } = await import('drizzle-orm/migrator.utils');
 	const progress = new MigratePgProgress();
 
 	const run = async () => {
-		const { localMigrations, dbMigrations, migrationsSchema, migrationsTable } = await steps.prepare(config);
-		const pending = getMigrationsToRun({ localMigrations, dbMigrations });
+		const prepared = await steps.prepare(config);
+		const pending = getMigrationsToRun(prepared);
 		progress.setPending(pending.length);
 
 		for (const migration of pending) {
 			progress.start(migration.name);
-			await steps.apply(migration, dbMigrations, migrationsSchema, migrationsTable);
+			await steps.apply(migration, prepared);
 			progress.finish();
 		}
 	};

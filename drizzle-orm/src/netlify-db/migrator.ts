@@ -1,7 +1,8 @@
 import { is } from '~/entity.ts';
+import { migrate as coreMigrate } from '~/migrations-common/pg/index.ts';
+import { pgDriver } from '~/migrations-common/pg/pg-drivers.ts';
 import type { MigrationConfig } from '~/migrator.ts';
 import { migrate as nodePgMigrate } from '~/node-postgres/migrator.ts';
-import { migrate as coreMigrate } from '~/pg-core/async/session.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { NodePgDatabase } from '../node-postgres/driver.ts';
 import type { NetlifyDbDatabase } from './driver.ts';
@@ -14,5 +15,5 @@ export async function migrate<TRelations extends AnyRelations>(
 		return nodePgMigrate(db, config);
 	}
 
-	return coreMigrate(db, config);
+	return coreMigrate(pgDriver(db), config);
 }

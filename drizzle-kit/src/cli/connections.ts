@@ -2,10 +2,11 @@
 import type { SQLiteCloudRowset } from '@sqlitecloud/drivers';
 import { DrizzleQueryError, is } from 'drizzle-orm';
 import type { AwsDataApiSessionOptions } from 'drizzle-orm/aws-data-api/pg';
+import type { PreparedMigrations } from 'drizzle-orm/migrations-common/pg';
+import type { pgDriver } from 'drizzle-orm/migrations-common/pg/pg-drivers';
 import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from 'drizzle-orm/migrator';
 import type { PreparedQueryConfig } from 'drizzle-orm/pg-core';
 import type { prepareMigrate as dsqlPrepareMigrate } from 'drizzle-orm/pg-core/async/dsql/migrator';
-import type { prepareMigrate as pgPrepareMigrate } from 'drizzle-orm/pg-core/async/session';
 import type { Decoder, Pool } from 'drizzle-orm/postgres';
 import type { SqliteProxyExecutors } from 'drizzle-orm/sqlite-proxy';
 import type { config } from 'mssql';
@@ -57,33 +58,27 @@ const normalisePGliteUrl = (it: string) => {
 	return it;
 };
 
-const pgMigrateSteps = async (db: Parameters<typeof pgPrepareMigrate>[0]) => {
-	const { prepareMigrate, applyMigrations } = await import('drizzle-orm/pg-core/async/session');
+const pgMigrateSteps = async (db: Parameters<typeof pgDriver>[0]) => {
+	const { pgDriver } = await import('drizzle-orm/migrations-common/pg/pg-drivers');
+	const { prepareMigrate, applyMigration } = await import('drizzle-orm/migrations-common/pg');
+	const driver = pgDriver(db);
 	return {
-		prepare: (config: MigrationConfig) => prepareMigrate(db, config),
-		apply: (
-			migration: MigrationMeta,
-			dbMigrations: Parameters<typeof applyMigrations>[2],
-			migrationsSchema: string,
-			migrationsTable: string,
-		) => applyMigrations(db, migration, dbMigrations, migrationsSchema, migrationsTable),
+		prepare: (config: MigrationConfig) => prepareMigrate(driver, config),
+		apply: (migration: MigrationMeta, prepared: PreparedMigrations) => applyMigration(driver, migration, prepared),
 	};
 };
 
 // drizzle-orm's DSQL migrator in the same two steps. DSQL has no `SERIAL` type, so the next id of the
 // migrations table is counted here: after the highest id read in `prepare`, plus one for each folder applied.
 const dsqlMigrateSteps = async (db: Parameters<typeof dsqlPrepareMigrate>[0]) => {
-	const { prepareMigrate, applyMigrations } = await import('drizzle-orm/pg-core/async/dsql/migrator');
-	let nextId = 1;
+	const { dsqlDriver } = await import('drizzle-orm/migrations-common/pg/pg-drivers');
+	const { prepareMigrate, applyMigration } = await import('drizzle-orm/migrations-common/pg');
+
+	const driver = dsqlDriver(db);
+
 	return {
-		prepare: async (config: MigrationConfig) => {
-			const prepared = await prepareMigrate(db, config);
-			nextId = prepared.dbMigrations.reduce((max, row) => Math.max(max, Number(row.id)), 0) + 1;
-			// DSQL's table has no `applied_statements`: a row is written only once the whole migration is applied
-			return { ...prepared, dbMigrations: prepared.dbMigrations.map((row) => ({ ...row, applied_statements: null })) };
-		},
-		apply: (migration: MigrationMeta, _dbMigrations: unknown, migrationsSchema: string, migrationsTable: string) =>
-			applyMigrations(db, migration, migrationsSchema, migrationsTable, nextId++),
+		prepare: async (config: MigrationConfig) => prepareMigrate(driver, config),
+		apply: (migration: MigrationMeta, prepared: PreparedMigrations) => applyMigration(driver, migration, prepared),
 	};
 };
 
@@ -633,7 +628,7 @@ export const preparePostgresDB = async (
 		humanLog(withStyle.info(`Using 'pg' driver for database querying`));
 		const { default: pg } = await import('pg');
 		const { drizzle } = await import('drizzle-orm/node-postgres');
-		const { migrate } = await import('drizzle-orm/pg-core/async/session');
+		const { migrate } = await import('drizzle-orm/node-postgres/migrator');
 
 		const ssl = 'ssl' in credentials
 			? credentials.ssl === 'prefer'

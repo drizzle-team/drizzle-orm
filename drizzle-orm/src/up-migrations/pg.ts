@@ -21,7 +21,7 @@ const upToV1 = async (
 	migrationsTable: string,
 	db: PgAsyncDatabase<PgQueryResultHKT, any>,
 	localMigrations: MigrationMeta[],
-	mode: 'transaction' | 'batch' | 'execute',
+	mode: 'transaction' | 'batch',
 ): Promise<void> => {
 	const table = sql`${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)}`;
 
@@ -99,7 +99,6 @@ const upToV1 = async (
 	}
 
 	// batch - neon http
-	// execute - xata http
 	// transaction -> other
 	if (mode === 'transaction') {
 		await db.transaction(async (tx: PgAsyncTransaction<any, any>) => {
@@ -115,10 +114,6 @@ const upToV1 = async (
 		await database.batch(
 			sqls.map((s) => database.execute(s)) as unknown as [BatchItem<'pg'>, ...BatchItem<'pg'>[]],
 		);
-	} else if (mode === 'execute') {
-		for (const sql of sqls) {
-			await db.session.execute(sql);
-		}
 	} else {
 		assertUnreachable(mode);
 	}
@@ -161,9 +156,8 @@ export async function upgradeIfNeeded(
 	db: PgAsyncDatabase<PgQueryResultHKT, any>,
 	localMigrations: MigrationMeta[],
 	// batch - neon http
-	// execute - xata http
 	// transaction - all others
-	mode: 'transaction' | 'batch' | 'execute' = 'transaction',
+	mode: 'transaction' | 'batch' = 'transaction',
 ): Promise<UpgradeResult> {
 	// Check if the table exists at all
 	const result = await db.session.objects<{ '1': 1 }>(
