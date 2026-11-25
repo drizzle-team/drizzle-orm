@@ -17,7 +17,7 @@ const readMigrationRows = async (
 ): Promise<MigrationRow[] | 'old_format'> => {
 	const columns = await db.query<{ column_name: string }>(
 		`select 
-			column_name, 
+			column_name
 		from information_schema.columns 
 		where table_schema = ${literal(schema)} 
 			and table_name = ${literal(table)}`,

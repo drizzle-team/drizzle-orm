@@ -3,10 +3,9 @@ import type { SQLiteCloudRowset } from '@sqlitecloud/drivers';
 import { DrizzleQueryError, is } from 'drizzle-orm';
 import type { AwsDataApiSessionOptions } from 'drizzle-orm/aws-data-api/pg';
 import type { PreparedMigrations } from 'drizzle-orm/migrations-common/pg';
-import type { pgDriver } from 'drizzle-orm/migrations-common/pg/pg-drivers';
+import type { dsqlDriver, pgDriver } from 'drizzle-orm/migrations-common/pg/pg-drivers';
 import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from 'drizzle-orm/migrator';
 import type { PreparedQueryConfig } from 'drizzle-orm/pg-core';
-import type { prepareMigrate as dsqlPrepareMigrate } from 'drizzle-orm/pg-core/async/dsql/migrator';
 import type { Decoder, Pool } from 'drizzle-orm/postgres';
 import type { SqliteProxyExecutors } from 'drizzle-orm/sqlite-proxy';
 import type { config } from 'mssql';
@@ -68,9 +67,7 @@ const pgMigrateSteps = async (db: Parameters<typeof pgDriver>[0]) => {
 	};
 };
 
-// drizzle-orm's DSQL migrator in the same two steps. DSQL has no `SERIAL` type, so the next id of the
-// migrations table is counted here: after the highest id read in `prepare`, plus one for each folder applied.
-const dsqlMigrateSteps = async (db: Parameters<typeof dsqlPrepareMigrate>[0]) => {
+const dsqlMigrateSteps = async (db: Parameters<typeof dsqlDriver>[0]) => {
 	const { dsqlDriver } = await import('drizzle-orm/migrations-common/pg/pg-drivers');
 	const { prepareMigrate, applyMigration } = await import('drizzle-orm/migrations-common/pg');
 

@@ -1,10 +1,7 @@
-import type { BatchItem } from '~/batch.ts';
-import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import { readMigrationFiles } from '~/migrator.ts';
-import { getMigrationsToRun } from '~/migrator.utils.ts';
+import { migrate as coreMigrate } from '~/migrations-common/pg/index.ts';
+import { batchDriver } from '~/migrations-common/pg/pg-drivers.ts';
+import type { MigrationConfig } from '~/migrator.ts';
 import type { AnyRelations } from '~/relations.ts';
-import { sql } from '~/sql/sql.ts';
-import { upgradeIfNeeded } from '~/up-migrations/pg.ts';
 import type { NeonHttpDatabase } from './driver.ts';
 
 /**
@@ -16,75 +13,6 @@ import type { NeonHttpDatabase } from './driver.ts';
 export async function migrate<TRelations extends AnyRelations>(
 	db: NeonHttpDatabase<TRelations>,
 	config: MigrationConfig,
-): Promise<void | MigratorInitFailResponse> {
-	const migrations = readMigrationFiles(config);
-	const migrationsTable = config.migrationsTable ?? '__drizzle_migrations';
-	const migrationsSchema = config.migrationsSchema ?? 'drizzle';
-
-	await db.session.execute(sql`CREATE SCHEMA IF NOT EXISTS ${sql.identifier(migrationsSchema)}`);
-
-	const { newDb } = await upgradeIfNeeded(migrationsSchema, migrationsTable, db, migrations, 'batch');
-
-	if (newDb) {
-		const migrationTableCreate = sql`
-		CREATE TABLE IF NOT EXISTS ${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)} (
-			id SERIAL PRIMARY KEY,
-			name text,
-			created_at bigint,
-			hash text NOT NULL,
-			applied_at timestamp with time zone DEFAULT now(),
-			error_statement text,
-			error text,
-			applied_statements text[]
-		)
-	`;
-
-		await db.session.execute(migrationTableCreate);
-	}
-
-	const dbMigrations = await db.session.objects<{ id: number; hash: string; created_at: string; name: string | null }>(
-		sql`select id, hash, created_at, name from ${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)} `,
-	);
-
-	if (typeof config === 'object' && config.init) {
-		if (dbMigrations.length) {
-			return { exitCode: 'databaseMigrations' as const };
-		}
-
-		if (migrations.length > 1) {
-			return { exitCode: 'localMigrations' as const };
-		}
-
-		const [migration] = migrations;
-
-		if (!migration) return;
-
-		await db.session.execute(
-			sql`insert into ${sql.identifier(migrationsSchema)}.${
-				sql.identifier(migrationsTable)
-			} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
-		);
-
-		return;
-	}
-
-	const migrationsToRun = getMigrationsToRun({ localMigrations: migrations, dbMigrations });
-	for (const migration of migrationsToRun) {
-		const statements: BatchItem<'pg'>[] = [];
-		for (const stmt of migration.sql) {
-			statements.push(db.execute(sql.raw(stmt)));
-		}
-
-		statements.push(
-			db.execute(
-				sql`insert into ${sql.identifier(migrationsSchema)}.${
-					sql.identifier(migrationsTable)
-				} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
-			),
-		);
-
-		if (statements.length) {
-			await db.batch(statements as [BatchItem<'pg'>, ...BatchItem<'pg'>[]]);
-		}
-	}
+) {
+	return await coreMigrate(batchDriver(db), config);
 }

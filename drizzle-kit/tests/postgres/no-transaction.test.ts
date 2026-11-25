@@ -1,5 +1,5 @@
+import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/migrator.utils';
 import { index, integer, pgTable, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
-import { readFileSync } from 'fs';
 import { BREAKPOINT } from 'src/utils';
 import { expect, test } from 'vitest';
 import { createFolderFlow } from './folder-flow';
@@ -28,7 +28,7 @@ test('without a terminal, generate stops with a concurrently missing hint for ea
 	expect(flow.folders('main')).toHaveLength(1);
 });
 
-test('a true hint moves the index statement to advance.sql with CONCURRENTLY, and a false hint keeps it in migration.sql', async () => {
+test('a true hint writes the statement with CONCURRENTLY, and the migration starts with the no-transaction line', async () => {
 	const flow = createFolderFlow();
 	await flow.generate('main', v1);
 
@@ -39,13 +39,16 @@ test('a true hint moves the index statement to advance.sql with CONCURRENTLY, an
 		],
 	});
 
-	expect(flow.sql('main', second.folder)).toBe('CREATE INDEX "users_name_idx" ON "users" ("name");');
-	expect(readFileSync(second.advance_path!, 'utf8')).toBe(
+	const sql = flow.sql('main', second.folder);
+	expect(sql.startsWith(`${NO_TRANSACTION_DIRECTIVE}\n`)).toBe(true);
+	const statements = sql.slice(NO_TRANSACTION_DIRECTIVE.length + 1).split(BREAKPOINT).sort();
+	expect(statements).toStrictEqual([
+		'CREATE INDEX "users_name_idx" ON "users" ("name");',
 		'CREATE INDEX CONCURRENTLY "users_email_idx" ON "users" ("email");',
-	);
+	]);
 });
 
-test('only false hints write no advance.sql', async () => {
+test('only false hints write the migration without the no-transaction line', async () => {
 	const flow = createFolderFlow();
 	await flow.generate('main', v1);
 
@@ -56,11 +59,15 @@ test('only false hints write no advance.sql', async () => {
 		],
 	});
 
-	expect(second.advance_path).toBeUndefined();
-	expect(flow.files('main').map(([path]) => path)).not.toContain(`${second.folder}/advance.sql`);
+	const sql = flow.sql('main', second.folder);
+	expect(sql).not.toContain(NO_TRANSACTION_DIRECTIVE);
+	expect(sql.split(BREAKPOINT).sort()).toStrictEqual([
+		'CREATE INDEX "users_email_idx" ON "users" ("email");',
+		'CREATE INDEX "users_name_idx" ON "users" ("name");',
+	]);
 });
 
-test('a dropped index and a recreated index take one hint each, and a recreated index moves its drop and create together', async () => {
+test('a dropped index and a recreated index take one hint each, and a recreated index drops before it creates', async () => {
 	const flow = createFolderFlow();
 	await flow.generate('main', v1);
 	await flow.generate('main', v2, {
@@ -91,12 +98,13 @@ test('a dropped index and a recreated index take one hint each, and a recreated 
 		],
 	});
 
-	expect(flow.sql('main', third.folder)).toBe('');
-	const advance = readFileSync(third.advance_path!, 'utf8').split(BREAKPOINT);
-	expect(advance).toHaveLength(3);
-	expect(advance).toContain('DROP INDEX CONCURRENTLY "users_email_idx";');
-	const dropName = advance.indexOf('DROP INDEX CONCURRENTLY "users_name_idx";');
-	const createName = advance.indexOf('CREATE UNIQUE INDEX CONCURRENTLY "users_name_idx" ON "users" ("name");');
+	const sql = flow.sql('main', third.folder);
+	expect(sql.startsWith(`${NO_TRANSACTION_DIRECTIVE}\n`)).toBe(true);
+	const statements = sql.slice(NO_TRANSACTION_DIRECTIVE.length + 1).split(BREAKPOINT);
+	expect(statements).toHaveLength(3);
+	expect(statements).toContain('DROP INDEX CONCURRENTLY "users_email_idx";');
+	const dropName = statements.indexOf('DROP INDEX CONCURRENTLY "users_name_idx";');
+	const createName = statements.indexOf('CREATE UNIQUE INDEX CONCURRENTLY "users_name_idx" ON "users" ("name");');
 	expect(dropName).toBeGreaterThan(-1);
 	expect(createName).toBeGreaterThan(dropName);
 });
