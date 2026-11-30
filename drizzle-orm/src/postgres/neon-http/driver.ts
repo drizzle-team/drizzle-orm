@@ -39,7 +39,7 @@ export class PostgresNeonHttpDatabase<
 	// No `pipeline`: Neon's multi-statement endpoint always wraps the set in a transaction (that is `batch`)
 
 	/**
-	 * Runs queries concurrently, each as it's own request, without a transaction
+	 * Runs queries concurrently, each as its own request, without a transaction
 	 *
 	 * Never throws because of a failing query
 	 *

@@ -230,7 +230,7 @@ export interface CustomTypeParams<T extends CustomTypeValues> {
 	 *
 	 * Defaults to {@link fromDriver} function
 	 * @example
-	 * For example, when querying blob column via [RQB](https://orm.drizzle.team/docs/rqb-v2) or [JSON functions](https://orm.drizzle.team/docs/json-functions), the result field will be returned as it's hex string representation, as opposed to Buffer from regular query
+	 * For example, when querying blob column via [RQB](https://orm.drizzle.team/docs/rqb-v2) or [JSON functions](https://orm.drizzle.team/docs/json-functions), the result field will be returned as its hex string representation, as opposed to Buffer from regular query
 	 * To handle that, we need a separate function to handle such field's mapping:
 	 * ```
 	 * fromJson(value: string): Buffer {

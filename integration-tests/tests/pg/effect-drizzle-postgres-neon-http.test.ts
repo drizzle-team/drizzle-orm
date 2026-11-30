@@ -46,7 +46,7 @@ import { usersMigratorTable } from './schema';
 
 /**
  * The databases the tests take turns on, one test at a time each: `db10`-`db14` of `provideForNetlifyDb` (their
- * per-driver counterparts on the local proxy), five slots like every other Neon suite's. `test:neon` runs it's suites
+ * per-driver counterparts on the local proxy), five slots like every other Neon suite's. `test:neon` runs its suites
  * one file at a time and this file after `netlify-db.test.ts`, so no other suite uses them meanwhile
  */
 const DATABASES = neonPoolDatabases(['db10', 'db11', 'db12', 'db13', 'db14'], process.env['NEON_CONNECTION_STRING']);
@@ -65,7 +65,7 @@ const relations = defineRelations({ usersTable, postsTable }, (r) => ({
 	usersTable: { posts: r.many.postsTable() },
 	postsTable: { owner: r.one.usersTable({ from: r.postsTable.ownerId, to: r.usersTable.id }) },
 }));
-/** A post whose owner does not exist: fails it's foreign key */
+/** A post whose owner does not exist: fails its foreign key */
 const orphanPost = { id: 1, content: 'orphan', ownerId: 9999 };
 
 const createDB = <
@@ -138,7 +138,7 @@ const provideDatabase = () =>
 		return createProvider(prepared);
 	})();
 
-/** A database of the pool for the scope of a test, it's schemas recreated */
+/** A database of the pool for the scope of a test, its schemas recreated */
 const database = Effect.acquireRelease(
 	Effect.promise(async () => (await provideDatabase())()),
 	(taken) => Effect.sync(() => taken.release()),

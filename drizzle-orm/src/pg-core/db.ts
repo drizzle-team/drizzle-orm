@@ -52,8 +52,8 @@ export interface PgDatabaseBuilders {
 }
 
 /**
- * A database of either runtime. it's methods are written once, over the runtime's {@link PgDatabaseBuilders}: each
- * runtime's database narrows their types to it's own builders (`PgAsyncDatabase`, `PgEffectDatabase`)
+ * A database of either runtime. Its methods are written once, over the runtime's {@link PgDatabaseBuilders}: each
+ * runtime's database narrows their types to its own builders (`PgAsyncDatabase`, `PgEffectDatabase`)
  */
 export abstract class PgDatabase<
 	// oxlint-disable-next-line no-unused-vars

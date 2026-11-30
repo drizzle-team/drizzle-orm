@@ -51,7 +51,7 @@ export class PostgresHttpDatabase<
 	}
 
 	/**
-	 * Runs queries concurrently, each as it's own request, without a transaction
+	 * Runs queries concurrently, each as its own request, without a transaction
 	 *
 	 * Never throws because of a failing query
 	 *

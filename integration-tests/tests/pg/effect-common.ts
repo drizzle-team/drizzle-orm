@@ -213,14 +213,14 @@ const runDeepNullification = (db: PgEffectDatabase<any, any, any>) =>
 	});
 
 /**
- * How the tests get their services: one layer for the whole suite, or a provider handing each test it's own (a pool of
+ * How the tests get their services: one layer for the whole suite, or a provider handing each test its own (a pool of
  * databases, as the hosted suites take turns on) - the tests of a provider run concurrently
  */
 type CommonEffectPgTestsProvision<TClient> =
 	| { testLayer: Layer.Layer<DB | TClient, SqlError, never>; provideTest?: never }
 	| {
 		testLayer?: never;
-		/** Runs a test with it's services, scoped to the test */
+		/** Runs a test with its services, scoped to the test */
 		provideTest: <A, E>(test: Effect.Effect<A, E, DB | TClient>) => Effect.Effect<A, E, never>;
 	};
 

@@ -34,7 +34,7 @@ export class EffectPostgresHttpDatabase<TRelations extends AnyRelations = EmptyR
 	/**
 	 * Runs the queries in one transaction, in a single request
 	 *
-	 * A failing query fails the batch with it's `EffectDrizzleQueryError` and rolls back the entire batch
+	 * A failing query fails the batch with its `EffectDrizzleQueryError` and rolls back the entire batch
 	 *
 	 * @example
 	 * ```ts
@@ -49,9 +49,9 @@ export class EffectPostgresHttpDatabase<TRelations extends AnyRelations = EmptyR
 	}
 
 	/**
-	 * Pipelines the queries back-to-back in a single request, without a transaction, so each commits on it's own
+	 * Pipelines the queries back-to-back in a single request, without a transaction, so each commits on its own
 	 *
-	 * A failing query does not fail the others: each gives it's own `Result`. Fails only when the request as a whole does
+	 * A failing query does not fail the others: each gives its own `Result`. Fails only when the request as a whole does
 	 */
 	pipeline<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -60,9 +60,9 @@ export class EffectPostgresHttpDatabase<TRelations extends AnyRelations = EmptyR
 	}
 
 	/**
-	 * Runs the queries concurrently, each as it's own request, without a transaction
+	 * Runs the queries concurrently, each as its own request, without a transaction
 	 *
-	 * Never fails because of a failing query: each gives it's own `Result`
+	 * Never fails because of a failing query: each gives its own `Result`
 	 */
 	parallel<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(
 		batch: T,

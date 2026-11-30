@@ -34,7 +34,7 @@ export class EffectPostgresNeonHttpDatabase<TRelations extends AnyRelations = Em
 	/**
 	 * Runs the queries in one transaction, in a single request
 	 *
-	 * A failing query fails the batch with it's `EffectDrizzleQueryError` and rolls back the entire batch
+	 * A failing query fails the batch with its `EffectDrizzleQueryError` and rolls back the entire batch
 	 */
 	batch<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -46,9 +46,9 @@ export class EffectPostgresNeonHttpDatabase<TRelations extends AnyRelations = Em
 	// No `pipeline`: Neon's multi-statement endpoint always wraps the set in a transaction (that is `batch`)
 
 	/**
-	 * Runs the queries concurrently, each as it's own request, without a transaction
+	 * Runs the queries concurrently, each as its own request, without a transaction
 	 *
-	 * Never fails because of a failing query: each gives it's own `Result`
+	 * Never fails because of a failing query: each gives its own `Result`
 	 */
 	parallel<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(
 		batch: T,

@@ -58,7 +58,7 @@ const connectionStr = Redacted.make(
 );
 const ClientLive = DrizzlePostgresClient.layer({ url: connectionStr });
 
-/** A db on a client of it's own that decodes temporal values as text, with one connection so session settings stick */
+/** A db on a client of its own that decodes temporal values as text, with one connection so session settings stick */
 const withStringTemporalDB = <A, E>(f: (db: PostgresDrizzle.EffectPostgresDatabase) => Effect.Effect<A, E>) =>
 	Effect.flatMap(PostgresDrizzle.makeWithDefaults(), f).pipe(
 		Effect.provide(DrizzlePostgresClient.layer({ url: connectionStr, temporal: 'string', maxConnections: 1 })),
@@ -384,7 +384,7 @@ runCommonEffectPgTests({
 					return result.success[0]!.pid;
 				};
 
-				// pipeline keeps it's statements on one connection, parallel gives each a connection of it's own
+				// pipeline keeps its statements on one connection, parallel gives each a connection of its own
 				const piped = yield* db.pipeline([pid(), pid(), pid(), pid()]);
 				expect(new Set(piped.map(pidOf)).size).toBe(1);
 				const fanned = yield* db.parallel([pid(), pid(), pid(), pid()]);

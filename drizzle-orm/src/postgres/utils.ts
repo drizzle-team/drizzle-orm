@@ -45,8 +45,8 @@ function boundValues(item: unknown): Record<string, unknown> | undefined {
 
 /**
  * The items of `batch`, `pipeline` or `parallel` as the pool's queries: the async and the Effect driver build them
- * here, the same way. A prepared item runs under it's statement name, and a builder is prepared unnamed. Each query
- * is passed to `logQuery`, as a query run on it's own is logged.
+ * here, the same way. A prepared item runs under its statement name, and a builder is prepared unnamed. Each query
+ * is passed to `logQuery`, as a query run on its own is logged.
  *
  * @internal
  */
@@ -64,7 +64,7 @@ export function buildPoolQueries(
 	const built: PoolQuery[] = new Array(queries.length);
 	for (let i = 0; i < queries.length; ++i) {
 		const item = queries[i]!;
-		// A prepared query is used as is, so it's statement name reaches the driver; a builder is prepared unnamed.
+		// A prepared query is used as is, so its statement name reaches the driver; a builder is prepared unnamed.
 		const preparedQuery = (is(item, PgBoundQuery)
 			? item.prepared
 			: is(item, PgBasePreparedQuery)
@@ -91,7 +91,7 @@ export function buildPoolQueries(
 }
 
 /**
- * The params of a batch item's query as the driver got them, for it's error: placeholders filled from the item's
+ * The params of a batch item's query as the driver got them, for its error: placeholders filled from the item's
  * bound values
  *
  * @internal
@@ -160,7 +160,7 @@ function bulkParam(method: string, value: unknown, col: PgColumn, codecs: PgDial
  * The driver's `bulkInsert` arguments for the given rows.
  *
  * They are for the driver's multi-row `values` insert (`defaults: true`), which every `bulkInsert` uses. It is the
- * only one that can leave a single cell to it's database default, written as `DEFAULT` in the statement: an
+ * only one that can leave a single cell to its database default, written as `DEFAULT` in the statement: an
  * `unnest` over arrays sends every column for every row, so a missing cell would arrive as NULL and override the
  * default. With one kind of statement for every call, the rows are not inspected to choose between two paths that
  * behave differently, and column types that have no array form (arrays, enums, custom types) need no fallback.
@@ -214,7 +214,7 @@ export function buildBulkInsert(dialect: PgDialect, table: PgTable, rows: readon
 	}
 
 	// The driver's `values` statement infers parameter types from the target columns: the types here only
-	// complete the column record it's API takes
+	// complete the column record its API takes
 	const columns: Record<string, PgType> = {};
 	for (const c of included) {
 		const col = entries[c]![1];

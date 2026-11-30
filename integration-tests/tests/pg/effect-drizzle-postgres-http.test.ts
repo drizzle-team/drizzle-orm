@@ -86,7 +86,7 @@ const relations = defineRelations({ usersTable, postsTable }, (r) => ({
 	usersTable: { posts: r.many.postsTable() },
 	postsTable: { owner: r.one.usersTable({ from: r.postsTable.ownerId, to: r.usersTable.id }) },
 }));
-/** A post whose owner does not exist: fails it's foreign key */
+/** A post whose owner does not exist: fails its foreign key */
 const orphanPost = { id: 1, content: 'orphan', ownerId: 9999 };
 
 const createDB = <

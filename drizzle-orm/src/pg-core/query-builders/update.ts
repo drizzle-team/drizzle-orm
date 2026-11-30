@@ -350,7 +350,7 @@ export type PgUpdate<
 >;
 
 export interface PgUpdateHKTBase {
-	/** How the builder's runtime wraps it's results */
+	/** How the builder's runtime wraps its results */
 	runtime: QueryRuntimeHKT;
 	table: unknown;
 	joins: unknown;

@@ -85,7 +85,7 @@ export abstract class MySqlBasePreparedQuery implements PreparedQuery {
 	abstract get runtime(): QueryRuntime;
 
 	constructor(
-		/** Runs the query with it's params: returns what the runtime runs, a Promise or an Effect */
+		/** Runs the query with its params: returns what the runtime runs, a Promise or an Effect */
 		protected executor: (params?: unknown[]) => unknown,
 		protected query: Query,
 		mapper: AnyMySqlMapper | ((rows: any[]) => any) | undefined,
@@ -101,7 +101,7 @@ export abstract class MySqlBasePreparedQuery implements PreparedQuery {
 	}
 
 	/**
-	 * Runs the query with values for it's placeholders. A failure of the query fails with the runtime's query error
+	 * Runs the query with values for its placeholders. A failure of the query fails with the runtime's query error
 	 * (`DrizzleQueryError` / `EffectDrizzleQueryError`)
 	 */
 	execute(placeholderValues?: Record<string, unknown>): unknown {

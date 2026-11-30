@@ -1,5 +1,5 @@
 // drizzle-orm/postgres/effect/aurora over the Data API (local-data-api emulator). The Data API holds no
-// session outside a transaction: every statement is a request of it's own, so session settings (`search_path`,
+// session outside a transaction: every statement is a request of its own, so session settings (`search_path`,
 // `time zone`) do not stick. The tests run in a database of their own, with `public` recreated before each test.
 import { createPool as createAuroraClient } from '@drizzle-team/postgres/aurora';
 import { assert, expect, expectTypeOf, it } from '@effect/vitest';
@@ -95,7 +95,7 @@ const TestLive = Layer.merge(
 
 beforeAll(async () => {
 	await recreateDatabases([DATABASE]);
-	// local-data-api opens it's connection to a database on first use, which takes long enough to break timeouts
+	// local-data-api opens its connection to a database on first use, which takes long enough to break timeouts
 	await auroraClient().query('select 1');
 });
 

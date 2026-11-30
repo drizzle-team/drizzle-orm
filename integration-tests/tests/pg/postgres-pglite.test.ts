@@ -344,7 +344,7 @@ describe('migrator', () => {
 	});
 });
 
-/** A pool that decodes temporal values as text, on a PGlite instance of it's own */
+/** A pool that decodes temporal values as text, on a PGlite instance of its own */
 const stringTemporalClient = () => createPool(new PGlite(), { temporal: 'string' });
 
 describe('driver-specific', () => {

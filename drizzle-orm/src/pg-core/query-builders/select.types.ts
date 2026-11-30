@@ -187,7 +187,7 @@ export type LockConfig =
 	});
 
 export interface PgSelectHKTBase {
-	/** How the builder's runtime wraps it's results */
+	/** How the builder's runtime wraps its results */
 	runtime: QueryRuntimeHKT;
 	tableName: string | undefined;
 	selection: unknown;

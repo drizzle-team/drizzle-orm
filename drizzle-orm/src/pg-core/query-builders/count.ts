@@ -14,7 +14,7 @@ export class PgCountBuilder<TRuntime extends QueryRuntimeHKT = QueryRuntimeHKT> 
 	declare _: {
 		brand: 'SQL';
 		type: number;
-		/** A runnable query: it runs on it's own, and as an item of a driver's `batch` */
+		/** A runnable query: it runs on its own, and as an item of a driver's `batch` */
 		readonly dialect: 'pg';
 		readonly result: number;
 	};
@@ -73,7 +73,7 @@ export class PgCountBuilder<TRuntime extends QueryRuntimeHKT = QueryRuntimeHKT> 
 	}
 
 	/**
-	 * Prepares the count on the session, for both runtimes: run on it's own, or as an item of a driver's `batch`
+	 * Prepares the count on the session, for both runtimes: run on its own, or as an item of a driver's `batch`
 	 *
 	 * @internal
 	 */

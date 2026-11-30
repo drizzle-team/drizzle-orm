@@ -105,7 +105,7 @@ export type PgDeleteDynamic<T extends AnyPgDelete> = PgDeleteKind<
 export type AnyPgDelete = PgDeleteBase<any, any, any, any, any, any, any>;
 
 export interface PgDeleteHKTBase {
-	/** How the builder's runtime wraps it's results */
+	/** How the builder's runtime wraps its results */
 	runtime: QueryRuntimeHKT;
 	table: unknown;
 	queryResult: unknown;

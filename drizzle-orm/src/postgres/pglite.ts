@@ -5,7 +5,7 @@ import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { construct, type PostgresDatabase } from './driver-core.ts';
 import type { PostgresClient } from './session.ts';
 
-/** A PGlite instance to run on, or the options of one to create: it's data directory, or PGlite's options */
+/** A PGlite instance to run on, or the options of one to create: its data directory, or PGlite's options */
 export type PostgresPgliteConnection = PGliteLike | string | (PGliteOptions & { dataDir?: string });
 
 const isPglite = (connection: PostgresPgliteConnection): connection is PGliteLike =>

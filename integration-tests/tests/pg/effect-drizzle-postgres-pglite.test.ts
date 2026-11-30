@@ -57,7 +57,7 @@ import { usersMigratorTable } from './schema';
 
 const ClientLive = DrizzlePostgresClient.layer(new PGlite());
 
-/** A db on a PGlite instance of it's own, with a client that decodes temporal values as text */
+/** A db on a PGlite instance of its own, with a client that decodes temporal values as text */
 const withStringTemporalDB = <A, E>(f: (db: PostgresDrizzle.EffectPostgresDatabase) => Effect.Effect<A, E>) =>
 	Effect.flatMap(PostgresDrizzle.makeWithDefaults(), f).pipe(
 		Effect.provide(DrizzlePostgresClient.layer(new PGlite(), { temporal: 'string' })),
