@@ -3576,6 +3576,7 @@ export class MyDurableObject extends DurableObject {
 		}
 	}
 
+	// https://github.com/drizzle-team/drizzle-orm/issues/6550
 	async finishedStatements(): Promise<void> {
 		const table = sqliteTable('finished_statements', { id: integer().primaryKey(), name: text() });
 
@@ -3689,7 +3690,7 @@ export class MyDurableObject extends DurableObject {
 			const queryRaw = await db.all<Record<string, unknown>>(
 				db.select(
 					Object.fromEntries(Object.entries(getTableColumns(allTypesTable)).map(([k, v]) => [k, v.as(v.name)])),
-				).from(allTypesTable).getSQL(true),
+				).from(allTypesTable).getSQL(),
 			);
 			expect(normalizeDataWithDbCodecs({ db, columns, data: queryRaw, mode: 'query' })[0]).deep.equal(allTypesData);
 

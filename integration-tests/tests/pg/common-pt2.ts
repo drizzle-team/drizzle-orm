@@ -9,7 +9,6 @@ import {
 	countDistinct,
 	DrizzleQueryError,
 	eq,
-	type ExtractTablesFromSchema,
 	getColumns,
 	getTableColumns,
 	gt,
@@ -28,7 +27,6 @@ import {
 	min,
 	not,
 	or,
-	type RelationsBuilder,
 	sql,
 	sum,
 	sumDistinct,
@@ -68,7 +66,6 @@ import postgres from 'postgres';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { jsonRows, parseStoredJson } from '~/json-values';
 import { expectRecentTime } from '~/recent-time';
-import { UpstashTestCache } from '~/upstash-cache';
 import {
 	type AllTypes,
 	allTypesData,
@@ -85,9 +82,8 @@ import {
 	boundsRelations,
 	boundsSchema,
 	makeAllTypes,
-	sessionDateStyles,
 } from './all-types';
-import type { PgTestFixtures, Test } from './instrumentation';
+import type { Test } from './instrumentation';
 import { normalizeDataWithDbCodecs } from './utils';
 
 const msDelay = 15000;
@@ -1701,10 +1697,10 @@ export function tests(test: Test) {
 
 			await push({ users });
 
-			await db.insert(users).values({ name: 'John' });
-			const result = await db.select().from(users).limit(-1);
-
-			expect(result.length).toBeGreaterThan(0);
+			// A negative limit isn't dropped: it reaches the database, which rejects it
+			const query = db.select().from(users).limit(-1);
+			expect(query.toSQL().params).toStrictEqual([-1]);
+			await expect(query).rejects.toThrow();
 		});
 
 		test.concurrent('pagination: limit', async ({ db, push }) => {
@@ -1715,7 +1711,7 @@ export function tests(test: Test) {
 			await db.insert(items).values([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
 			const query = () => db.select({ id: items.id }).from(items).orderBy(items.id);
 
-			expect(dialect.sqlToQuery(query().limit(0).getSQL(true))).toStrictEqual({
+			expect(dialect.sqlToQuery(query().limit(0).getSQL())).toStrictEqual({
 				sql: 'select "id" from "pagination_1" order by "pagination_1"."id" limit $1',
 				params: [0],
 			});
@@ -1725,6 +1721,7 @@ export function tests(test: Test) {
 			expect(await query().limit(10)).toStrictEqual([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test.concurrent('pagination: offset', async ({ db, push }) => {
 			const items = pgTable('pagination_2', { id: integer('id').primaryKey() });
 			await push({ items });
@@ -1732,7 +1729,7 @@ export function tests(test: Test) {
 			await db.insert(items).values([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
 			const query = () => db.select({ id: items.id }).from(items).orderBy(items.id);
 
-			expect(dialect.sqlToQuery(query().offset(0).getSQL(true))).toStrictEqual({
+			expect(dialect.sqlToQuery(query().offset(0).getSQL())).toStrictEqual({
 				sql: 'select "id" from "pagination_2" order by "pagination_2"."id" offset $1',
 				params: [0],
 			});
@@ -1742,6 +1739,7 @@ export function tests(test: Test) {
 			expect(await query().offset(10)).toStrictEqual([]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test.concurrent('pagination: limit with offset', async ({ db, push }) => {
 			const items = pgTable('pagination_3', { id: integer('id').primaryKey() });
 			await push({ items });
@@ -1749,7 +1747,7 @@ export function tests(test: Test) {
 			await db.insert(items).values([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
 			const query = () => db.select({ id: items.id }).from(items).orderBy(items.id);
 
-			expect(dialect.sqlToQuery(query().limit(0).offset(0).getSQL(true))).toStrictEqual({
+			expect(dialect.sqlToQuery(query().limit(0).offset(0).getSQL())).toStrictEqual({
 				sql: 'select "id" from "pagination_3" order by "pagination_3"."id" limit $1 offset $2',
 				params: [0, 0],
 			});
@@ -1762,6 +1760,7 @@ export function tests(test: Test) {
 			expect(await query().limit(10).offset(3)).toStrictEqual([{ id: 4 }, { id: 5 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test.concurrent('pagination: placeholders', async ({ db, push }) => {
 			const items = pgTable('pagination_4', { id: integer('id').primaryKey() });
 			await push({ items });
@@ -1791,6 +1790,7 @@ export function tests(test: Test) {
 			expect(await stmt.execute({ limit: 2, offset: 2 })).toStrictEqual([{ id: 3 }, { id: 4 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test.concurrent('pagination: set operations', async ({ db, push }) => {
 			const items = pgTable('pagination_5', { id: integer('id').primaryKey() });
 			await push({ items });
@@ -1801,9 +1801,9 @@ export function tests(test: Test) {
 					db.select({ id: items.id }).from(items).where(gte(items.id, 3)),
 				).orderBy(items.id);
 
-			expect(dialect.sqlToQuery(query().offset(0).getSQL(true))).toStrictEqual({
+			expect(dialect.sqlToQuery(query().offset(0).getSQL())).toStrictEqual({
 				sql:
-					'select "id" from ((select "id" from "pagination_5" where "pagination_5"."id" < $1) union (select "id" from "pagination_5" where "pagination_5"."id" >= $2) order by "id" offset $3) "drizzle_union"',
+					'(select "id" from "pagination_5" where "pagination_5"."id" < $1) union (select "id" from "pagination_5" where "pagination_5"."id" >= $2) order by "id" offset $3',
 				params: [4, 3, 0],
 			});
 			expect(await query().limit(0)).toStrictEqual([]);
@@ -1822,6 +1822,7 @@ export function tests(test: Test) {
 			expect(await stmt.execute({ limit: 2, offset: 3 })).toStrictEqual([{ id: 4 }, { id: 5 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test.concurrent('pagination: subquery fenced with offset 0', async ({ db, push }) => {
 			const items = pgTable('pagination_6', { id: integer('id').primaryKey(), kind: text('kind').notNull() });
 			await push({ items });
@@ -1838,7 +1839,7 @@ export function tests(test: Test) {
 			const query = db.select({ id: items.id }).from(items).innerJoin(candidates, eq(candidates.id, items.id))
 				.orderBy(items.id);
 
-			expect(dialect.sqlToQuery(query.getSQL(true))).toStrictEqual({
+			expect(dialect.sqlToQuery(query.getSQL())).toStrictEqual({
 				sql:
 					'select "pagination_6"."id" from "pagination_6" inner join (select "id" from "pagination_6" where "pagination_6"."kind" = $1 offset $2) "candidates" on "candidates"."id" = "pagination_6"."id" order by "pagination_6"."id"',
 				params: ['email', 0],
@@ -2381,6 +2382,7 @@ export function tests(test: Test) {
 			},
 		);
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/3608
 		test.concurrent('insert into ... select with generated column', async ({ db, push }) => {
 			const users1 = pgTable('users1_iswgc', {
 				id: integer().generatedAlwaysAsIdentity().primaryKey(),
@@ -3424,7 +3426,7 @@ export function tests(test: Test) {
 			const sub = alias(productionJobWithLocationView, 'p'); // if select from "productionJobWithLocationView" (not from alias), it works as expected
 
 			const query = db.select().from(sub);
-			expect(query.toSQL(false).sql).toStrictEqual(
+			expect(query.toSQL().sql).toStrictEqual(
 				'select "id", "name", "location_id", "tag_id", "tag_created_at" from "production_job_with_location" "p"',
 			);
 		});
@@ -4006,7 +4008,13 @@ export function tests(test: Test) {
 
 			const session = (<any> db).session as PgAsyncSession;
 
-			const queryRes = await session.arrays<unknown[]>(db.select().from(allTypesTable).getSQL(true)).then((
+			// query-path raw values come from a mapped prepared query, so that per-query parser overrides apply as for regular selects
+			const queryRes = await session.prepareQuery<any>(
+				(<any> db).dialect.sqlToQuery(db.select().from(allTypesTable).getSQL()),
+				'arrays',
+				false,
+				(rows: unknown[][]) => rows,
+			).execute().then((
 				e,
 			) =>
 				normalizeDataWithDbCodecs({
@@ -4017,14 +4025,22 @@ export function tests(test: Test) {
 				})[0]
 			);
 
-			const { relationRes, rootRes } = await session.objects<AllTypes & { self: AllTypes[] }>(
-				db.query.allTypesTable.findFirst({
-					with: {
-						self: true,
-					},
-				}).getSQL(),
-			).then((e) => {
-				const { self: relationRaw, ...rootRaw } = e[0]!;
+			const columnCount = Object.keys(getColumns(allTypesTable)).length;
+			const { relationRes, rootRes } = await session.prepareQuery<any>(
+				(<any> db).dialect.sqlToQuery(
+					db.query.allTypesTable.findFirst({
+						with: {
+							self: true,
+						},
+					}).getSQL(),
+				),
+				'arrays',
+				false,
+				(rows: unknown[][]) => rows,
+			).execute().then((e: unknown[][]) => {
+				// root columns come first in table order, followed by the relation
+				const rootRaw = e[0]!.slice(0, columnCount);
+				const relationRaw = e[0]![columnCount] as Record<string, unknown>[];
 
 				return {
 					relationRes: normalizeDataWithDbCodecs({
@@ -4071,13 +4087,7 @@ export function tests(test: Test) {
 			await assertAllTypesTemporalBoundsInSessions(db, { rqb: true });
 		});
 
-		// https://github.com/drizzle-team/drizzle-orm/issues/6496
-		test('all types ~codecs~ - non-ISO DateStyle session', async ({ createDB }) => {
-			const db = createDB({ ...boundsSchema }, boundsRelations);
-
-			await assertAllTypesTemporalBoundsInSessions(db, { rqb: true, sessions: sessionDateStyles });
-		});
-
+		// https://github.com/drizzle-team/drizzle-orm/issues/6582
 		test.concurrent('all types ~json~', async ({ db, push }) => {
 			const table = pgTable('all_types_json', {
 				id: integer('id').primaryKey(),
@@ -4103,121 +4113,6 @@ export function tests(test: Test) {
 
 			expect(await db.select().from(table).orderBy(table.id)).toStrictEqual(output);
 			expect(parseStoredJson(stored)).toStrictEqual(output);
-		});
-
-		const upstashDB = (createDB: PgTestFixtures['createDB'], cache: UpstashTestCache, jit = false) => {
-			const { en, allTypesTable: table } = makeAllTypes('all_types_upstash', 'en_upstash');
-			const schema = { allTypesTable: table, ...boundsSchema };
-			const db = createDB(
-				schema,
-				(r: RelationsBuilder<ExtractTablesFromSchema<typeof schema>>) => ({
-					...allTypesRelations(r),
-					...boundsRelations(r),
-				}),
-				jit,
-				false,
-				cache,
-			);
-
-			return { db, en, table };
-		};
-
-		test('all types - upstash', async ({ createDB, push }) => {
-			await using cache = new UpstashTestCache();
-			const { run } = cache;
-			const { db, en, table } = upstashDB(createDB, cache);
-			await push({ en, table });
-
-			await cache.expectHits('all types', async () => {
-				await run(db.insert(table).values(allTypesData));
-				expect(await run(db.select().from(table))).toStrictEqual([allTypesData]);
-			});
-		});
-
-		test('all types ~codecs~ - upstash', async ({ createDB, push }) => {
-			await using cache = new UpstashTestCache();
-			const { run } = cache;
-			const { db, en, table } = upstashDB(createDB, cache);
-			await push({ en, table });
-
-			await cache.expectHits('all types', async () => {
-				await run(db.insert(table).values(allTypesData));
-				expect(await run(db.select().from(table))).toStrictEqual([allTypesData]);
-				expect(await run(db.query.allTypesTable.findFirst({ with: { self: true } }))).toStrictEqual({
-					...allTypesData,
-					self: [allTypesData],
-				});
-			});
-			await cache.expectHits('unions', () => assertAllTypesUnions(db, table, run));
-			await cache.expectHits('bounds', () => assertAllTypesBounds(db, { run, rqb: true }));
-			await cache.expectHits('temporal bounds', () => assertAllTypesTemporalBounds(db, { run, rqb: true }));
-			await cache.expectHits('empty arrays', () => assertAllTypesEmptyArrays(db, table, { run, rqb: true }));
-		});
-
-		test('all types ~codecs~ - null array elements - upstash', async ({ createDB }) => {
-			await using cache = new UpstashTestCache();
-			const { db } = upstashDB(createDB, cache);
-
-			await cache.expectHits(
-				'null array elements',
-				() => assertAllTypesNullArrayElements(db, { run: cache.run, rqb: true }),
-			);
-		});
-
-		test('all types ~codecs~ - custom type null array elements - upstash', async ({ createDB }) => {
-			await using cache = new UpstashTestCache();
-			const { db } = upstashDB(createDB, cache);
-			const { db: jitDb } = upstashDB(createDB, cache, true);
-
-			await cache.expectHits(
-				'custom type null array elements',
-				() => assertCustomTypeNullArrayElements(db, { run: cache.run, rqb: true }),
-			);
-			await cache.expectHits(
-				'custom type null array elements: jit',
-				() => assertCustomTypeNullArrayElements(jitDb, { run: cache.run, rqb: true }),
-			);
-		});
-
-		test('all types ~codecs~ - non-UTC session - upstash', async ({ createDB }) => {
-			await using cache = new UpstashTestCache();
-			const { db } = upstashDB(createDB, cache);
-
-			await cache.expectHits(
-				'sessions',
-				() => assertAllTypesTemporalBoundsInSessions(db, { run: cache.run, rqb: true }),
-			);
-		});
-
-		test('all types ~codecs~ - non-ISO DateStyle session - upstash', async ({ createDB }) => {
-			await using cache = new UpstashTestCache();
-			const { db } = upstashDB(createDB, cache);
-
-			await cache.expectHits(
-				'sessions',
-				() => assertAllTypesTemporalBoundsInSessions(db, { run: cache.run, rqb: true, sessions: sessionDateStyles }),
-			);
-		});
-
-		test('all types ~json~ - upstash', async ({ createDB, push }) => {
-			await using cache = new UpstashTestCache();
-			const { run } = cache;
-			const { db } = upstashDB(createDB, cache);
-			const table = pgTable('all_types_json_upstash', {
-				id: integer('id').primaryKey(),
-				json: json('json'),
-				jsonb: jsonb('jsonb'),
-				arrjson: json('arrjson').array(),
-				arrjsonb: jsonb('arrjsonb').array(),
-			});
-			await push({ table });
-
-			const { input, output } = jsonRows(['json', 'jsonb'], ['arrjson', 'arrjsonb']);
-
-			await cache.expectHits('json', async () => {
-				await run(db.insert(table).values(input));
-				expect(await run(db.select().from(table).orderBy(table.id))).toStrictEqual(output);
-			});
 		});
 
 		// https://github.com/drizzle-team/drizzle-orm/issues/3018
@@ -4683,6 +4578,7 @@ export function tests(test: Test) {
 			expect(withoutBranding).toStrictEqual([{ name: 'NoBranding', branding: null }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/1603
 		test.concurrent('Nested partial select left join: null first column - jit', async ({ createDB, push }) => {
 			const orgs = pgTable('issue1603_orgs_jit', (t) => ({
 				id: t.integer('id').primaryKey(),
@@ -6385,6 +6281,7 @@ export function tests(test: Test) {
 				.rejects.toBeInstanceOf(DrizzleQueryError);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5939
 		test.concurrent('Query error params', async ({ createDB }) => {
 			for (const paramsInErrors of [undefined, false, true]) {
 				const db = createDB({}, () => ({}), undefined, paramsInErrors);
@@ -6400,6 +6297,7 @@ export function tests(test: Test) {
 			}
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5939
 		test.concurrent('Query error params - transaction', async ({ createDB }) => {
 			for (const paramsInErrors of [undefined, false, true]) {
 				const db = createDB({}, () => ({}), undefined, paramsInErrors);
@@ -6615,6 +6513,7 @@ export function tests(test: Test) {
 			},
 		);
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5724
 		test.concurrent('Column as decoder applies codecs', async ({ createDB, push }) => {
 			let customCast = false;
 			let customMap = false;
@@ -6850,6 +6749,7 @@ export function tests(test: Test) {
 			);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5724
 		test.concurrent('Column as decoder applies codecs - Jit mappers', async ({ createDB, push }) => {
 			let customCast = false;
 			let customMap = false;
@@ -7085,6 +6985,7 @@ export function tests(test: Test) {
 			);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5780
 		test.concurrent('$onUpdateFn called only when needed', async ({ db, push }) => {
 			let counter = 0;
 			const table = pgTable('on_update_call_test', (t) => ({
@@ -7125,6 +7026,7 @@ export function tests(test: Test) {
 			expect(res).toStrictEqual([{ id: 2, name: 'Second', inc: 2 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/4464
 		test.concurrent('db.execute modes', async ({ db, push }) => {
 			const users = pgTable('users_execute_modes_1', (t) => ({
 				id: t.integer().primaryKey(),
@@ -7322,6 +7224,7 @@ export function tests(test: Test) {
 			});
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/1772
 		test('transaction with an empty options object', async ({ db, push }) => {
 			const users = pgTable('users_tx_cfg_empty', {
 				id: serial('id').primaryKey(),

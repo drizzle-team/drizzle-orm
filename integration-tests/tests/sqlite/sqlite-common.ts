@@ -10,7 +10,6 @@ import {
 	DrizzleQueryError,
 	eq,
 	exists,
-	type ExtractTablesFromSchema,
 	getColumns,
 	getTableColumns,
 	getTableName,
@@ -27,7 +26,6 @@ import {
 	min,
 	Name,
 	notInArray,
-	type RelationsBuilder,
 	sql,
 	sum,
 	sumDistinct,
@@ -58,10 +56,9 @@ import {
 	unique,
 	uniqueKeyName,
 } from 'drizzle-orm/sqlite-core';
-import { concat, substring } from 'drizzle-orm/sqlite-core/expressions';
+import { concat, rowId, substring } from 'drizzle-orm/sqlite-core/expressions';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { jsonRows, parseStoredJson } from '~/json-values';
-import { UpstashTestCache } from '~/upstash-cache';
 import type { Equal } from '~/utils';
 import { Expect } from '~/utils';
 import type { AllTypes } from './all-types';
@@ -80,7 +77,7 @@ import {
 } from './all-types';
 import { Test } from './instrumentation';
 import { clear, init, rqbPost, rqbUser } from './schema';
-import { normalizeDataWithDbCodecs } from './utils';
+import { fetchDecodedQueryRows, normalizeDataWithDbCodecs } from './utils';
 
 const allTypesTable = makeAllTypes('all_types');
 
@@ -285,7 +282,13 @@ async function runDeepNullification(db: SQLiteAsyncDatabase<'async' | 'sync', an
 	]);
 }
 
-export function tests(test: Test, exclude: string[] = []) {
+export function tests(
+	test: Test,
+	exclude: string[] = [],
+	/** How the client returns integers of rows that aren't decoded (no selection, no `.mapWith()`) */
+	{ rawIntegers = 'number' }: { rawIntegers?: 'number' | 'bigint' } = {},
+) {
+	const rawInt = (value: number) => rawIntegers === 'bigint' ? BigInt(value) : value;
 	test.beforeEach(({ task, skip }) => {
 		if (exclude.includes(task.name)) skip();
 	});
@@ -674,6 +677,73 @@ export function tests(test: Test, exclude: string[] = []) {
 			]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6673
+		test.concurrent('select distinct ordered by cast columns', async ({ db }) => {
+			const table = sqliteTable('distinct_cast_order', {
+				id: integer('id').notNull(),
+				amount: numeric('amount', { mode: 'bigint' }).notNull(),
+			});
+
+			await db.run(sql`drop table if exists ${table}`);
+			await db.run(sql`create table ${table} (id integer not null, amount numeric not null)`);
+
+			await db.insert(table).values([
+				{ id: 1, amount: 9n },
+				{ id: 2, amount: 100n },
+				{ id: 2, amount: 100n },
+				{ id: 3, amount: 10n },
+			]);
+
+			const byAmount = await db
+				.selectDistinct({ id: table.id, amount: table.amount })
+				.from(table)
+				.orderBy(desc(table.amount));
+
+			expect(byAmount).toEqual([
+				{ id: 2, amount: 100n },
+				{ id: 3, amount: 10n },
+				{ id: 1, amount: 9n },
+			]);
+		});
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/6673
+		test.concurrent('order by aliased cast columns', async ({ db }) => {
+			const table = sqliteTable('alias_cast_order', {
+				id: integer('id').notNull(),
+				amount: numeric('amount', { mode: 'bigint' }).notNull(),
+			});
+
+			await db.run(sql`drop table if exists ${table}`);
+			await db.run(sql`create table ${table} (id integer not null, amount numeric not null)`);
+
+			await db.insert(table).values([
+				{ id: 1, amount: 9n },
+				{ id: 2, amount: 100n },
+				{ id: 3, amount: 10n },
+			]);
+
+			const amountAlias = table.amount.as('amount_alias');
+			const amountSql = sql<bigint>`${table.amount}`.mapWith(table.amount).as('amount_sql');
+
+			const byColumnAlias = await db.select({ id: table.id, amount: amountAlias }).from(table).orderBy(
+				desc(amountAlias),
+			);
+			const bySqlAlias = await db.select({ id: table.id, amount: amountSql }).from(table).orderBy(desc(amountSql));
+			const byDistinctAlias = await db
+				.selectDistinct({ id: table.id, amount: amountAlias })
+				.from(table)
+				.orderBy(desc(amountAlias));
+
+			const expected = [
+				{ id: 2, amount: 100n },
+				{ id: 3, amount: 10n },
+				{ id: 1, amount: 9n },
+			];
+			expect(byColumnAlias).toEqual(expected);
+			expect(bySqlAlias).toEqual(expected);
+			expect(byDistinctAlias).toEqual(expected);
+		});
+
 		test.concurrent('insert returning sql', async ({ db }) => {
 			const users = await db
 				.insert(usersTable)
@@ -878,6 +948,8 @@ export function tests(test: Test, exclude: string[] = []) {
 			]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5001
+		// https://github.com/drizzle-team/drizzle-orm/issues/5309
 		test.concurrent(
 			'insert with explicit column list',
 			async ({ db }) => {
@@ -912,6 +984,8 @@ export function tests(test: Test, exclude: string[] = []) {
 			},
 		);
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5001
+		// https://github.com/drizzle-team/drizzle-orm/issues/5309
 		test.concurrent(
 			'insert with explicit column list - select',
 			async ({ db }) => {
@@ -947,6 +1021,8 @@ export function tests(test: Test, exclude: string[] = []) {
 			},
 		);
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5001
+		// https://github.com/drizzle-team/drizzle-orm/issues/5309
 		test.concurrent(
 			'insert with explicit column list - on conflict',
 			async ({ db }) => {
@@ -1745,13 +1821,13 @@ export function tests(test: Test, exclude: string[] = []) {
 			const query = sql`select id, name from "users"`;
 
 			const result = await db.all<{ id: number; name: string }>(query);
-			expect(result).toEqual([{ id: 1, name: 'John' }]);
+			expect(result).toEqual([{ id: rawInt(1), name: 'John' }]);
 
 			const objects = await db.all<{ id: number; name: string }>(query, 'objects');
-			expect(objects).toEqual([{ id: 1, name: 'John' }]);
+			expect(objects).toEqual([{ id: rawInt(1), name: 'John' }]);
 
 			const arrays = await db.all<[number, string]>(query, 'arrays');
-			expect(arrays).toEqual([[1, 'John']]);
+			expect(arrays).toEqual([[rawInt(1), 'John']]);
 		});
 
 		test.concurrent('insert via db.get', async ({ db }) => {
@@ -1760,7 +1836,7 @@ export function tests(test: Test, exclude: string[] = []) {
 					usersTable.name.name,
 				)}) values (${'John'}) returning ${usersTable.id}, ${usersTable.name}`,
 			);
-			expect(inserted).toEqual({ id: 1, name: 'John' });
+			expect(inserted).toEqual({ id: rawInt(1), name: 'John' });
 		});
 
 		test.concurrent('insert via db.run + select via db.get', async ({ db }) => {
@@ -1771,13 +1847,13 @@ export function tests(test: Test, exclude: string[] = []) {
 			const query = sql`select ${usersTable.id}, ${usersTable.name} from ${usersTable}`;
 
 			const result = await db.get<{ id: number; name: string }>(query);
-			expect(result).toEqual({ id: 1, name: 'John' });
+			expect(result).toEqual({ id: rawInt(1), name: 'John' });
 
 			const object = await db.get<{ id: number; name: string }>(query, 'objects');
-			expect(object).toEqual({ id: 1, name: 'John' });
+			expect(object).toEqual({ id: rawInt(1), name: 'John' });
 
 			const array = await db.get<[number, string]>(query, 'arrays');
-			expect(array).toEqual([1, 'John']);
+			expect(array).toEqual([rawInt(1), 'John']);
 		});
 
 		test.concurrent('insert via db.get w/ query builder', async ({ db }) => {
@@ -1789,7 +1865,7 @@ export function tests(test: Test, exclude: string[] = []) {
 					.values({ name: 'John' })
 					.returning({ id: usersTable.id, name: usersTable.name }),
 			);
-			expect(inserted).toEqual({ id: 1, name: 'John' });
+			expect(inserted).toEqual({ id: rawInt(1), name: 'John' });
 		});
 
 		test.concurrent('select from a many subquery', async ({ db }) => {
@@ -1946,7 +2022,7 @@ export function tests(test: Test, exclude: string[] = []) {
 				db
 					.select({
 						region: orders.region,
-						totalSales: sql<number>`sum(${orders.amount})`.as('total_sales'),
+						totalSales: sql<number>`sum(${orders.amount})`.mapWith(Number).as('total_sales'),
 					})
 					.from(orders)
 					.groupBy(orders.region),
@@ -1973,8 +2049,8 @@ export function tests(test: Test, exclude: string[] = []) {
 				.select({
 					region: orders.region,
 					product: orders.product,
-					productUnits: sql<number>`cast(sum(${orders.quantity}) as int)`,
-					productSales: sql<number>`cast(sum(${orders.amount}) as int)`,
+					productUnits: sql<number>`cast(sum(${orders.quantity}) as int)`.mapWith(Number),
+					productSales: sql<number>`cast(sum(${orders.amount}) as int)`.mapWith(Number),
 				})
 				.from(orders)
 				.where(
@@ -2227,7 +2303,7 @@ export function tests(test: Test, exclude: string[] = []) {
 				.run();
 
 			const res = await db
-				.select({ count: sql`count(*)` })
+				.select({ count: sql`count(*)`.mapWith(Number) })
 				.from(usersTable)
 				.all();
 
@@ -2253,7 +2329,7 @@ export function tests(test: Test, exclude: string[] = []) {
 				.select({
 					id: citiesTable.id,
 					name: sql<string>`upper(${citiesTable.name})`.as('upper_name'),
-					usersCount: sql<number>`count(${users2Table.id})`.as('users_count'),
+					usersCount: sql<number>`count(${users2Table.id})`.mapWith(Number).as('users_count'),
 				})
 				.from(citiesTable)
 				.leftJoin(users2Table, eq(users2Table.cityId, citiesTable.id))
@@ -2366,7 +2442,7 @@ export function tests(test: Test, exclude: string[] = []) {
 		test.concurrent('select from raw sql', async ({ db }) => {
 			const result = await db
 				.select({
-					id: sql<number>`id`,
+					id: sql<number>`id`.mapWith(Number),
 					name: sql<string>`name`,
 				})
 				.from(sql`(select 1 as id, 'John' as name) as users`)
@@ -2380,7 +2456,7 @@ export function tests(test: Test, exclude: string[] = []) {
 		test.concurrent('select from raw sql with joins', async ({ db }) => {
 			const result = await db
 				.select({
-					id: sql<number>`users.id`,
+					id: sql<number>`users.id`.mapWith(Number),
 					name: sql<string>`users.name`.as('userName'),
 					userCity: sql<string>`users.city`,
 					cityName: sql<string>`cities.name`.as('cityName'),
@@ -2409,10 +2485,10 @@ export function tests(test: Test, exclude: string[] = []) {
 		test.concurrent('join on aliased sql from select', async ({ db }) => {
 			const result = await db
 				.select({
-					userId: sql<number>`users.id`.as('userId'),
+					userId: sql<number>`users.id`.mapWith(Number).as('userId'),
 					name: sql<string>`users.name`.as('userName'),
 					userCity: sql<string>`users.city`,
-					cityId: sql<number>`cities.id`.as('cityId'),
+					cityId: sql<number>`cities.id`.mapWith(Number).as('cityId'),
 					cityName: sql<string>`cities.name`.as('cityName'),
 				})
 				.from(
@@ -2449,7 +2525,7 @@ export function tests(test: Test, exclude: string[] = []) {
 			const users = db.$with('users').as(
 				db
 					.select({
-						id: sql<number>`id`.as('userId'),
+						id: sql<number>`id`.mapWith(Number).as('userId'),
 						name: sql<string>`name`.as('userName'),
 						city: sql<string>`city`.as('city'),
 					})
@@ -2461,7 +2537,7 @@ export function tests(test: Test, exclude: string[] = []) {
 			const cities = db.$with('cities').as(
 				db
 					.select({
-						id: sql<number>`id`.as('cityId'),
+						id: sql<number>`id`.mapWith(Number).as('cityId'),
 						name: sql<string>`name`.as('cityName'),
 					})
 					.from(sql`(select 1 as id, 'Paris' as name) as cities`),
@@ -3010,6 +3086,7 @@ export function tests(test: Test, exclude: string[] = []) {
 			},
 		);
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6531
 		test.concurrent(
 			'insert with onConflict do nothing using partial index as target',
 			async ({ db }) => {
@@ -4365,6 +4442,7 @@ export function tests(test: Test, exclude: string[] = []) {
 			},
 		);
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5780
 		test.concurrent('$onUpdateFn called only when needed', async ({ db, push }) => {
 			let counter = 0;
 			const table = sqliteTable('on_update_call_test', {
@@ -5527,6 +5605,7 @@ export function tests(test: Test, exclude: string[] = []) {
 			expect(await query().limit(10)).toStrictEqual([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test.concurrent('pagination: limit with offset', async ({ db, push }) => {
 			const items = sqliteTable('pagination_2', { id: integer('id').primaryKey() });
 			await db.run(sql`DROP TABLE IF EXISTS ${items}`);
@@ -5547,6 +5626,39 @@ export function tests(test: Test, exclude: string[] = []) {
 			expect(await query().limit(10).offset(3)).toStrictEqual([{ id: 4 }, { id: 5 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
+		// SQLite accepts `offset` only after `limit`, so an offset alone has to reach the database with a limit
+		test.skipIf(postponed).concurrent(
+			'pagination: offset without limit',
+			async ({ db, push }) => {
+				const items = sqliteTable('pagination_5', { id: integer('id').primaryKey() });
+				await db.run(sql`DROP TABLE IF EXISTS ${items}`);
+				await push({ items });
+				await db.insert(items).values([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
+				const query = () => db.select({ id: items.id }).from(items).orderBy(items.id);
+
+				expect(await query().offset(0)).toStrictEqual([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
+				expect(await query().offset(2)).toStrictEqual([{ id: 3 }, { id: 4 }, { id: 5 }]);
+				expect(await query().offset(5)).toStrictEqual([]);
+			},
+		);
+
+		test.concurrent('rowId: a number, rowId.big: a bigint', async ({ db, push }) => {
+			const items = sqliteTable('row_id_1', { name: text('name').notNull() });
+			await db.run(sql`DROP TABLE IF EXISTS ${items}`);
+			await push({ items });
+			await db.insert(items).values([{ name: 'a' }, { name: 'b' }]);
+
+			const rows = await db.select({ id: rowId(), big: rowId.big(), name: items.name }).from(items).orderBy(rowId());
+			expect(rows).toStrictEqual([{ id: 1, big: 1n, name: 'a' }, { id: 2, big: 2n, name: 'b' }]);
+			expectTypeOf(rows).toEqualTypeOf<{ id: number; big: bigint; name: string }[]>();
+			// what a `number` is for: both of these throw on a bigint
+			expect(JSON.stringify(rows.map((row) => row.id + 1))).toBe('[2,3]');
+
+			expect(await db.select({ name: items.name }).from(items).where(eq(rowId(), 2))).toStrictEqual([{ name: 'b' }]);
+		});
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test.concurrent('pagination: placeholders', async ({ db, push }) => {
 			const items = sqliteTable('pagination_3', { id: integer('id').primaryKey() });
 			await db.run(sql`DROP TABLE IF EXISTS ${items}`);
@@ -5565,6 +5677,7 @@ export function tests(test: Test, exclude: string[] = []) {
 			expect(await stmt.all({ limit: 2, offset: 2 })).toStrictEqual([{ id: 3 }, { id: 4 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test.concurrent('pagination: set operations', async ({ db, push }) => {
 			const items = sqliteTable('pagination_4', { id: integer('id').primaryKey() });
 			await db.run(sql`DROP TABLE IF EXISTS ${items}`);
@@ -5577,7 +5690,7 @@ export function tests(test: Test, exclude: string[] = []) {
 
 			expect(query().limit(2).offset(0).toSQL()).toStrictEqual({
 				sql:
-					'select "id" from (select "id" from "pagination_4" where "pagination_4"."id" < ? union select "id" from "pagination_4" where "pagination_4"."id" >= ? order by "id" limit ? offset ?) "drizzle_union"',
+					'select "id" from "pagination_4" where "pagination_4"."id" < ? union select "id" from "pagination_4" where "pagination_4"."id" >= ? order by "id" limit ? offset ?',
 				params: [4, 3, 2, 0],
 			});
 			expect(await query().limit(0)).toStrictEqual([]);
@@ -5830,14 +5943,16 @@ export function tests(test: Test, exclude: string[] = []) {
 
 			const columns = getColumns(allTypesTable);
 
-			const queryRaw = await db.all<Record<string, unknown>>(
+			const queryRaw = await fetchDecodedQueryRows<Record<string, unknown>>(
+				db as any,
 				db.select(
 					Object.fromEntries(Object.entries(getTableColumns(allTypesTable)).map(([k, v]) => [k, v.as(v.name)])),
-				).from(allTypesTable).getSQL(true),
+				).from(allTypesTable).getSQL(),
 			);
 			const queryRes = normalizeDataWithDbCodecs({ db, columns, data: queryRaw, mode: 'query' })[0];
 
-			const rqbRaw = await db.all<Record<string, unknown> & { self: string }>(
+			const rqbRaw = await fetchDecodedQueryRows<Record<string, unknown> & { self: string }>(
+				db as any,
 				db.query.allTypesTable.findFirst({
 					with: {
 						self: true,
@@ -5880,91 +5995,6 @@ export function tests(test: Test, exclude: string[] = []) {
 
 			expect(await db.select().from(table).orderBy(table.id)).toStrictEqual(output);
 			expect(parseStoredJson(stored)).toStrictEqual(output);
-		});
-
-		const upstashTable = makeAllTypes('all_types_upstash');
-		const upstashSchema = { allTypesTable: upstashTable, ...boundsSchema };
-		const upstashRelations = (r: RelationsBuilder<ExtractTablesFromSchema<typeof upstashSchema>>) => ({
-			...allTypesRelations(r),
-			...boundsRelations(r),
-		});
-
-		test('all types - upstash', async ({ createDB, push }) => {
-			await using cache = new UpstashTestCache();
-			const { run } = cache;
-			const table = upstashTable;
-			const db = createDB(upstashSchema, upstashRelations, false, false, cache);
-			await db.run(sql.raw(dropAllTypes('all_types_upstash')));
-			await push({ table });
-
-			await cache.expectHits('all types', async () => {
-				await run(db.insert(table).values(allTypesInput));
-
-				const query = db.select().from(table);
-				expect(await run(query)).toStrictEqual([allTypesData]);
-				expect(await run(() => query.all())).toStrictEqual([allTypesData]);
-				expect(await run(() => query.get())).toStrictEqual(allTypesData);
-
-				expect(await run(() => query.values())).toHaveLength(1);
-			});
-
-			// `.run()` is never read from or written to cache (checked by the cache suites), but mutations it executes still invalidate
-			await db.delete(table).run();
-			expect(await run(db.select().from(table))).toStrictEqual([]);
-			await db.insert(table).values(allTypesInput).run();
-
-			await cache.expectHits('unions', () => assertAllTypesUnions(db as any, table, run));
-			await cache.expectHits('bounds', () => assertAllTypesBounds(db as any, { run }));
-			await cache.expectHits('temporal bounds', () => assertAllTypesTemporalBounds(db as any, { run }));
-		});
-
-		test('all types ~codecs~ - upstash', async ({ createDB, push }) => {
-			await using cache = new UpstashTestCache();
-			const { run } = cache;
-			const table = upstashTable;
-			const db = createDB(upstashSchema, upstashRelations, false, false, cache);
-			await db.run(sql.raw(dropAllTypes('all_types_upstash')));
-			await push({ table });
-
-			await cache.expectHits('all types', async () => {
-				await run(db.insert(table).values(allTypesInput));
-				expect(await run(db.query.allTypesTable.findFirst({ with: { self: true } }))).toStrictEqual({
-					...allTypesData,
-					self: [allTypesData],
-				});
-				expect(await run(db.query.allTypesTable.findMany({ with: { self: true } }))).toStrictEqual([{
-					...allTypesData,
-					self: [allTypesData],
-				}]);
-			});
-			await cache.expectHits('unions', () => assertAllTypesUnions(db as any, table, run));
-			await cache.expectHits('bounds', () => assertAllTypesBounds(db as any, { run, rqb: true }));
-			await cache.expectHits('temporal bounds', () => assertAllTypesTemporalBounds(db as any, { run, rqb: true }));
-		});
-
-		test('all types ~json~ - upstash', async ({ createDB, push }) => {
-			await using cache = new UpstashTestCache();
-			const { run } = cache;
-			const db = createDB(upstashSchema, upstashRelations, false, false, cache);
-			const table = sqliteTable('all_types_json_upstash', {
-				id: integer('id').primaryKey(),
-				jsonText: text('jsonText', { mode: 'json' }),
-				jsonBlob: blob('jsonBlob', { mode: 'json' }),
-			});
-			await db.run(sql`drop table if exists ${table}`);
-			await push({ table });
-
-			const { input, output } = jsonRows(['jsonText', 'jsonBlob']);
-
-			await cache.expectHits('json', async () => {
-				await run(db.insert(table).values(input));
-
-				const query = db.select().from(table).orderBy(table.id);
-				expect(await run(query)).toStrictEqual(output);
-				expect(await run(() => query.all())).toStrictEqual(output);
-				expect(await run(() => query.get())).toStrictEqual(output[0]);
-				expect(await run(() => query.values())).toHaveLength(output.length);
-			});
 		});
 
 		test.concurrent('concat, substring expressions', async ({ db, push }) => {
@@ -6435,6 +6465,7 @@ export function tests(test: Test, exclude: string[] = []) {
 		},
 	);
 
+	// https://github.com/drizzle-team/drizzle-orm/issues/3608
 	test.concurrent('insert into ... select with generated column', async ({ db }) => {
 		const users1 = sqliteTable('users1_iswgc', {
 			id: integer('id').primaryKey({ autoIncrement: true }),
@@ -6801,6 +6832,7 @@ export function tests(test: Test, exclude: string[] = []) {
 		expect(withoutBranding).toStrictEqual([{ name: 'NoBranding', branding: null }]);
 	});
 
+	// https://github.com/drizzle-team/drizzle-orm/issues/1603
 	test.concurrent('Nested partial select left join: null first column - jit', async ({ createDB, push }) => {
 		const orgs = sqliteTable('issue1603_orgs_jit', (t) => ({
 			id: t.integer('id').primaryKey(),
@@ -8231,6 +8263,7 @@ export function tests(test: Test, exclude: string[] = []) {
 		]);
 	});
 
+	// https://github.com/drizzle-team/drizzle-orm/issues/5724
 	test.concurrent('Column as decoder applies codecs', async ({ createDB, push }) => {
 		let customCast = false;
 		let customMap = false;
@@ -8358,6 +8391,7 @@ export function tests(test: Test, exclude: string[] = []) {
 		});
 	});
 
+	// https://github.com/drizzle-team/drizzle-orm/issues/5724
 	test.concurrent('Column as decoder applies codecs - Jit mappers', async ({ createDB, push }) => {
 		let customCast = false;
 		let customMap = false;
@@ -8492,6 +8526,7 @@ export function tests(test: Test, exclude: string[] = []) {
 			.rejects.toBeInstanceOf(DrizzleQueryError);
 	});
 
+	// https://github.com/drizzle-team/drizzle-orm/issues/5939
 	test('Query error params', async ({ createDB }) => {
 		const queries = [
 			{ query: sql`select * from params_in_errors_missing where id = ${'S3CRET'}`, params: ['S3CRET'] },
@@ -8525,6 +8560,7 @@ export function tests(test: Test, exclude: string[] = []) {
 		}
 	});
 
+	// https://github.com/drizzle-team/drizzle-orm/issues/5939
 	test('Query error params - transaction', async ({ createDB }) => {
 		const queries = [
 			{ query: sql`select * from params_in_errors_missing where id = ${'S3CRET'}`, params: ['S3CRET'] },
@@ -8570,6 +8606,7 @@ export function tests(test: Test, exclude: string[] = []) {
 		}
 	});
 
+	// https://github.com/drizzle-team/drizzle-orm/issues/5939
 	test('Query error params - sync transaction', async ({ createDB }) => {
 		const queries = [
 			{ query: sql`select * from params_in_errors_missing where id = ${'S3CRET'}`, params: ['S3CRET'] },

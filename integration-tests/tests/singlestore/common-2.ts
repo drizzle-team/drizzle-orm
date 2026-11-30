@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import 'dotenv/config';
+import { postponed } from '@drizzle/test-utils';
 import {
 	and,
 	asc,
@@ -9,7 +10,6 @@ import {
 	countDistinct,
 	DrizzleQueryError,
 	eq,
-	type ExtractTablesFromSchema,
 	getColumns,
 	getTableColumns,
 	gt,
@@ -23,7 +23,6 @@ import {
 	makeJitRqbMapper,
 	max,
 	min,
-	type RelationsBuilder,
 	sql,
 	sum,
 	sumDistinct,
@@ -74,7 +73,6 @@ import {
 import { concat, dotProduct, euclideanDistance, substring } from 'drizzle-orm/singlestore-core/expressions';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { jsonRows, parseStoredJson } from '~/json-values';
-import { UpstashTestCache } from '~/upstash-cache';
 import { Expect } from '../utils';
 import type { Equal } from '../utils';
 import {
@@ -2408,7 +2406,7 @@ export function tests(test: Test) {
 
 			expect(query).toEqual({
 				sql:
-					`select cast(\`id\` as char), \`name\` from \`mySchema\`.\`userstest\` group by \`mySchema\`.\`userstest\`.\`id\`, \`mySchema\`.\`userstest\`.\`name\``,
+					`select \`id\`, \`name\` from \`mySchema\`.\`userstest\` group by \`mySchema\`.\`userstest\`.\`id\`, \`mySchema\`.\`userstest\`.\`name\``,
 				params: [],
 			});
 		});
@@ -2723,10 +2721,10 @@ export function tests(test: Test) {
 		});
 
 		test.concurrent('limit -1', async ({ db }) => {
-			await db.insert(usersTable).values({ name: 'John' });
-			const users = await db.select().from(usersTable).limit(-1);
-
-			expect(users.length).toBeGreaterThan(0);
+			// A negative limit isn't dropped: it reaches the database, which rejects it
+			const query = db.select().from(usersTable).limit(-1);
+			expect(query.toSQL().params).toStrictEqual([-1]);
+			await expect(query).rejects.toThrow();
 		});
 
 		// SingleStore only accepts `offset` after `limit`, so every offset here comes with a limit
@@ -2746,6 +2744,7 @@ export function tests(test: Test) {
 			expect(await query().limit(10)).toStrictEqual([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test.concurrent('pagination: limit with offset', async ({ db, push }) => {
 			const items = singlestoreTable('pagination_2', { id: int('id').primaryKey() });
 			await push({ items });
@@ -2765,6 +2764,20 @@ export function tests(test: Test) {
 			expect(await query().limit(10).offset(3)).toStrictEqual([{ id: 4 }, { id: 5 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
+		// SingleStore accepts `offset` only after `limit`, so an offset alone has to reach the database with a limit
+		test.skipIf(postponed).concurrent('pagination: offset without limit', async ({ db, push }) => {
+			const items = singlestoreTable('pagination_5', { id: int('id').primaryKey() });
+			await push({ items });
+			await db.insert(items).values([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
+			const query = () => db.select({ id: items.id }).from(items).orderBy(items.id);
+
+			expect(await query().offset(0)).toStrictEqual([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
+			expect(await query().offset(2)).toStrictEqual([{ id: 3 }, { id: 4 }, { id: 5 }]);
+			expect(await query().offset(5)).toStrictEqual([]);
+		});
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test.concurrent('pagination: set operations', async ({ db, push }) => {
 			const items = singlestoreTable('pagination_4', { id: int('id').primaryKey() });
 			await push({ items });
@@ -2776,7 +2789,7 @@ export function tests(test: Test) {
 
 			expect(query().limit(2).offset(0).toSQL()).toStrictEqual({
 				sql:
-					'select `id` from ((select `id` from `pagination_4` where `pagination_4`.`id` < ?) union (select `id` from `pagination_4` where `pagination_4`.`id` >= ?)) `drizzle_union` order by `id` limit ? offset ?',
+					'select * from ((select `id` from `pagination_4` where `pagination_4`.`id` < ?) union (select `id` from `pagination_4` where `pagination_4`.`id` >= ?)) `drizzle_union` order by `id` limit ? offset ?',
 				params: [4, 3, 2, 0],
 			});
 			expect(await query().limit(0)).toStrictEqual([]);
@@ -2832,6 +2845,7 @@ export function tests(test: Test) {
 			expect(result2).toEqual([{ userId: 2, data: { name: 'Jane' } }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/4464
 		test.concurrent('db.execute modes', async ({ db, push }) => {
 			const users = singlestoreTable('users_execute_modes', {
 				id: int('id').primaryKey(),
@@ -2866,6 +2880,7 @@ export function tests(test: Test) {
 				.rejects.toBeInstanceOf(DrizzleQueryError);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5939
 		test.concurrent('Query error params', async ({ createDB }) => {
 			for (const paramsInErrors of [undefined, false, true]) {
 				const db = createDB({}, () => ({}), undefined, paramsInErrors);
@@ -2881,6 +2896,7 @@ export function tests(test: Test) {
 			}
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5939
 		test.concurrent('Query error params - transaction', async ({ createDB }) => {
 			for (const paramsInErrors of [undefined, false, true]) {
 				const db = createDB({}, () => ({}), undefined, paramsInErrors);
@@ -3465,11 +3481,12 @@ export function tests(test: Test) {
 			await db.insert(allTypesTable).values(allTypesData);
 
 			const session = (<any> db).session as SingleStoreSession;
-			const queryRes = await session.objects<AllTypes>(
-				db.select(
-					Object.fromEntries(Object.entries(getTableColumns(allTypesTable)).map(([k, v]) => [k, v.as(v.name)])),
-				).from(allTypesTable).getSQL(true),
-			).then((e) =>
+			// query-path raw values come from a mapped prepared query, so that per-query parser overrides apply as for regular selects
+			const queryRes = await (<any> session).prepareQuery(
+				(<any> db).dialect.sqlToQuery(db.select().from(allTypesTable).getSQL()),
+				'arrays',
+				(rows: unknown[][]) => rows,
+			).execute().then((e: unknown[][]) =>
 				normalizeDataWithDbCodecs({
 					db,
 					columns: getColumns(allTypesTable),
@@ -3478,13 +3495,18 @@ export function tests(test: Test) {
 				})[0]
 			);
 
-			const { relationRes, rootRes } = await session.objects<AllTypes & { self: string }>(
-				db.query.allTypesTable.findFirst({
-					with: {
-						self: true,
-					},
-				}).getSQL(),
-			).then((e) => {
+			const { relationRes, rootRes } = await (<any> session).prepareQuery(
+				// with a mapper, as drizzle runs its queries: the driver returns raw text for codecs only then
+				(<any> db).dialect.sqlToQuery(
+					db.query.allTypesTable.findFirst({
+						with: {
+							self: true,
+						},
+					}).getSQL(),
+				),
+				'objects',
+				(rows: unknown[]) => rows,
+			).execute().then((e: (AllTypes & { self: string })[]) => {
 				const { self: relationRaw, ...rootRaw } = e[0]!;
 
 				return {
@@ -3533,77 +3555,7 @@ export function tests(test: Test) {
 			expect(parseStoredJson(stored)).toStrictEqual(output);
 		});
 
-		const upstashTable = makeAllTypes('all_types_upstash');
-		const upstashCodecsTable = makeAllTypes('all_types_cdcs_upstash');
-		const upstashSchema = { allTypesTable: upstashTable, ...boundsSchema };
-		const upstashCodecsSchema = { allTypesTable: upstashCodecsTable, ...boundsSchema };
-		const upstashRelations = (r: RelationsBuilder<ExtractTablesFromSchema<typeof upstashSchema>>) => ({
-			...allTypesRelations(r),
-			...boundsRelations(r),
-		});
-
-		test('all types - upstash', async ({ createDB, push }) => {
-			await using cache = new UpstashTestCache();
-			const { run } = cache;
-			const table = upstashTable;
-			const db = createDB(upstashSchema, upstashRelations, false, false, cache);
-			await push({ table });
-
-			await cache.expectHits('all types', async () => {
-				await run(db.insert(table).values(allTypesData));
-				expect(await run(db.select().from(table))).toStrictEqual([allTypesData]);
-			});
-			await cache.expectHits('unions', () => assertAllTypesUnions(db, table, run));
-			await cache.expectHits('bounds', () => assertAllTypesBounds(db, { run }));
-			await cache.expectHits('temporal bounds', () => assertAllTypesTemporalBounds(db, { run }));
-		});
-
-		test('all types ~codecs~ - upstash', async ({ createDB, push }) => {
-			await using cache = new UpstashTestCache();
-			const { run } = cache;
-			const table = upstashCodecsTable;
-			const db = createDB(
-				upstashCodecsSchema,
-				(r) => ({
-					...allTypesRelations(r),
-					...boundsRelations(r),
-				}),
-				false,
-				false,
-				cache,
-			);
-			await push({ table });
-
-			await cache.expectHits('all types', async () => {
-				await run(db.insert(table).values(allTypesData));
-				expect(await run(db.query.allTypesTable.findFirst({ with: { self: true } }))).toStrictEqual({
-					...allTypesData,
-					self: [allTypesData],
-				});
-			});
-			await cache.expectHits('unions', () => assertAllTypesUnions(db, table, run));
-			await cache.expectHits('bounds', () => assertAllTypesBounds(db, { run, rqb: true }));
-			await cache.expectHits('temporal bounds', () => assertAllTypesTemporalBounds(db, { run, rqb: true }));
-		});
-
-		test('all types ~json~ - upstash', async ({ createDB, push }) => {
-			await using cache = new UpstashTestCache();
-			const { run } = cache;
-			const db = createDB(upstashSchema, upstashRelations, false, false, cache);
-			const table = singlestoreTable('all_types_json_upstash', {
-				id: int('id').primaryKey(),
-				json: json('json'),
-			});
-			await push({ table });
-
-			const { input, output } = jsonRows(['json']);
-
-			await cache.expectHits('json', async () => {
-				await run(db.insert(table).values(input));
-				expect(await run(db.select().from(table).orderBy(table.id))).toStrictEqual(output);
-			});
-		});
-
+		// https://github.com/drizzle-team/drizzle-orm/issues/5724
 		test.concurrent('Column as decoder applies codecs', async ({ createDB, push }) => {
 			let customCast = false;
 			let customMap = false;
@@ -3684,6 +3636,7 @@ export function tests(test: Test) {
 			expect(nested).toStrictEqual({ ...cols, self: cols });
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5724
 		test.concurrent('Column as decoder applies codecs - Jit mappers', async ({ createDB, push }) => {
 			let customCast = false;
 			let customMap = false;

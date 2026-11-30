@@ -9,6 +9,7 @@ import {
 	avgDistinct,
 	count,
 	countDistinct,
+	desc,
 	DrizzleQueryError,
 	eq,
 	Equal,
@@ -64,6 +65,7 @@ import {
 	cockroachView,
 	customType,
 	date,
+	decimal,
 	doublePrecision,
 	except,
 	exceptAll,
@@ -949,6 +951,85 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6673
+		test('select distinct ordered by cast columns', async ({ cockroach: { db } }) => {
+			const table = cockroachTable('distinct_cast_order', {
+				id: int4('id').notNull(),
+				createdAt: timestamp('created_at', { mode: 'date', precision: 3 }).notNull(),
+				amount: decimal('amount', { mode: 'number' }).notNull(),
+			});
+
+			await db.execute(sql`drop table if exists ${table}`);
+			await db.execute(
+				sql`create table ${table} (id int4 not null, created_at timestamp(3) not null, amount decimal not null)`,
+			);
+
+			await db.insert(table).values([
+				{ id: 1, createdAt: new Date('2026-10-01T12:00:00.000Z'), amount: 9 },
+				{ id: 2, createdAt: new Date('2026-10-02T12:00:00.000Z'), amount: 100 },
+				{ id: 2, createdAt: new Date('2026-10-02T12:00:00.000Z'), amount: 100 },
+				{ id: 3, createdAt: new Date('2026-10-03T12:00:00.000Z'), amount: 10 },
+			]);
+
+			const byDate = await db
+				.selectDistinct({ id: table.id, createdAt: table.createdAt, amount: table.amount })
+				.from(table)
+				.orderBy(desc(table.createdAt));
+			const byAmount = await db
+				.selectDistinct({ id: table.id, amount: table.amount })
+				.from(table)
+				.orderBy(desc(table.amount));
+
+			expect(byDate).toEqual([
+				{ id: 3, createdAt: new Date('2026-10-03T12:00:00.000Z'), amount: 10 },
+				{ id: 2, createdAt: new Date('2026-10-02T12:00:00.000Z'), amount: 100 },
+				{ id: 1, createdAt: new Date('2026-10-01T12:00:00.000Z'), amount: 9 },
+			]);
+			expect(byAmount).toEqual([
+				{ id: 2, amount: 100 },
+				{ id: 3, amount: 10 },
+				{ id: 1, amount: 9 },
+			]);
+		});
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/6673
+		test('order by aliased cast columns', async ({ cockroach: { db } }) => {
+			const table = cockroachTable('alias_cast_order', {
+				id: int4('id').notNull(),
+				amount: decimal('amount', { mode: 'number' }).notNull(),
+			});
+
+			await db.execute(sql`drop table if exists ${table}`);
+			await db.execute(sql`create table ${table} (id int4 not null, amount decimal not null)`);
+
+			await db.insert(table).values([
+				{ id: 1, amount: 9 },
+				{ id: 2, amount: 100 },
+				{ id: 3, amount: 10 },
+			]);
+
+			const amountAlias = table.amount.as('amount_alias');
+			const amountSql = sql<number>`${table.amount}`.mapWith(table.amount).as('amount_sql');
+
+			const byColumnAlias = await db.select({ id: table.id, amount: amountAlias }).from(table).orderBy(
+				desc(amountAlias),
+			);
+			const bySqlAlias = await db.select({ id: table.id, amount: amountSql }).from(table).orderBy(desc(amountSql));
+			const byDistinctAlias = await db
+				.selectDistinct({ id: table.id, amount: amountAlias })
+				.from(table)
+				.orderBy(desc(amountAlias));
+
+			const expected = [
+				{ id: 2, amount: 100 },
+				{ id: 3, amount: 10 },
+				{ id: 1, amount: 9 },
+			];
+			expect(byColumnAlias).toEqual(expected);
+			expect(bySqlAlias).toEqual(expected);
+			expect(byDistinctAlias).toEqual(expected);
+		});
+
 		test('insert returning sql', async ({ cockroach: { db } }) => {
 			const users = await db
 				.insert(usersTable)
@@ -1164,6 +1245,8 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5001
+		// https://github.com/drizzle-team/drizzle-orm/issues/5309
 		test('insert with explicit column list', async ({ cockroach: { db } }) => {
 			const table = cockroachTable('column_selection', {
 				id: int4('id').primaryKey().generatedByDefaultAsIdentity(),
@@ -1194,6 +1277,8 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			}
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5001
+		// https://github.com/drizzle-team/drizzle-orm/issues/5309
 		test('insert with explicit column list - select', async ({ cockroach: { db } }) => {
 			const src = cockroachTable('column_selection_select_src', {
 				id: int4('id').primaryKey(),
@@ -1228,6 +1313,8 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			}
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5001
+		// https://github.com/drizzle-team/drizzle-orm/issues/5309
 		test('insert with explicit column list - on conflict', async ({ cockroach: { db } }) => {
 			const table = cockroachTable('column_selection_conflict', {
 				id: int4('id').primaryKey(),
@@ -5859,10 +5946,10 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 		});
 
 		test('limit -1', async ({ cockroach: { db } }) => {
-			await db.insert(usersTable).values({ name: 'John' });
-			const users = await db.select().from(usersTable).limit(-1);
-
-			expect(users.length).toBeGreaterThan(0);
+			// A negative limit isn't dropped: it reaches the database, which rejects it
+			const query = db.select().from(usersTable).limit(-1);
+			expect(query.toSQL().params).toStrictEqual([-1]);
+			await expect(query).rejects.toThrow();
 		});
 
 		test('pagination: limit', async ({ db, push }) => {
@@ -5881,6 +5968,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			expect(await query().limit(10)).toStrictEqual([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test('pagination: offset', async ({ db, push }) => {
 			const items = cockroachTable('pagination_2', { id: int4('id').primaryKey() });
 			await push({ items });
@@ -5897,6 +5985,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			expect(await query().offset(10)).toStrictEqual([]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test('pagination: limit with offset', async ({ db, push }) => {
 			const items = cockroachTable('pagination_3', { id: int4('id').primaryKey() });
 			await push({ items });
@@ -5916,6 +6005,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			expect(await query().limit(10).offset(3)).toStrictEqual([{ id: 4 }, { id: 5 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test('pagination: placeholders', async ({ db, push }) => {
 			const items = cockroachTable('pagination_4', { id: int4('id').primaryKey() });
 			await push({ items });
@@ -5945,6 +6035,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			expect(await stmt.execute({ limit: 2, offset: 2 })).toStrictEqual([{ id: 3 }, { id: 4 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test('pagination: set operations', async ({ db, push }) => {
 			const items = cockroachTable('pagination_5', { id: int4('id').primaryKey() });
 			await push({ items });
@@ -5956,7 +6047,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 
 			expect(query().offset(0).toSQL()).toStrictEqual({
 				sql:
-					'select "id" from ((select "id" from "pagination_5" where "pagination_5"."id" < $1) union (select "id" from "pagination_5" where "pagination_5"."id" >= $2)) "drizzle_union" order by "id" offset $3',
+					'(select "id" from "pagination_5" where "pagination_5"."id" < $1) union (select "id" from "pagination_5" where "pagination_5"."id" >= $2) order by "id" offset $3',
 				params: [4, 3, 0],
 			});
 			expect(await query().limit(0)).toStrictEqual([]);
@@ -5975,6 +6066,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			expect(await stmt.execute({ limit: 2, offset: 3 })).toStrictEqual([{ id: 4 }, { id: 5 }]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6599
 		test('pagination: subquery fenced with offset 0', async ({ db, push }) => {
 			const items = cockroachTable('pagination_6', { id: int4('id').primaryKey(), kind: text('kind').notNull() });
 			await push({ items });
@@ -6469,6 +6561,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			}]);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/3608
 		test('insert into ... select with generated column', async ({ cockroach: { db } }) => {
 			const users1 = cockroachTable('users1_iswgc', {
 				id: int4('id').generatedAlwaysAsIdentity().primaryKey(),
@@ -7502,6 +7595,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			expect(updateResp[0]?.updatedAt.getTime() ?? 0).greaterThan(now);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5780
 		test('$onUpdateFn called only when needed', async ({ cockroach: { db } }) => {
 			let counter = 0;
 			const table = cockroachTable('on_update_call_test', {
@@ -7675,6 +7769,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			await assertAllTypesTemporalBounds(db);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5724
 		test('Column as decoder applies codecs', async ({ createDB, push }) => {
 			let customCast = false;
 			let customMap = false;
@@ -7824,6 +7919,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			});
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5724
 		test('Column as decoder applies codecs - Jit mappers', async ({ createDB, push }) => {
 			let customCast = false;
 			let customMap = false;
@@ -7985,7 +8081,13 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 
 			const session = (<any> db).session as CockroachSession;
 
-			const queryRes = await session.objects<AllTypes>(db.select().from(allTypesTable).getSQL(true)).then((
+			// query-path raw values come from a mapped prepared query, so that per-query parser overrides apply as for regular selects
+			const queryRes = await session.prepareQuery<any>(
+				(<any> db).dialect.sqlToQuery(db.select().from(allTypesTable).getSQL()),
+				'arrays',
+				false,
+				(rows: unknown[][]) => rows,
+			).execute().then((
 				e,
 			) =>
 				normalizeDataWithDbCodecs({
@@ -7996,14 +8098,22 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 				})[0]
 			);
 
-			const { relationRes, rootRes } = await session.objects<AllTypes & { self: AllTypes[] }>(
-				db.query.allTypesTable.findFirst({
-					with: {
-						self: true,
-					},
-				}).getSQL(),
-			).then((e) => {
-				const { self: relationRaw, ...rootRaw } = e[0]!;
+			const columnCount = Object.keys(getColumns(allTypesTable)).length;
+			const { relationRes, rootRes } = await session.prepareQuery<any>(
+				(<any> db).dialect.sqlToQuery(
+					db.query.allTypesTable.findFirst({
+						with: {
+							self: true,
+						},
+					}).getSQL(),
+				),
+				'arrays',
+				false,
+				(rows: unknown[][]) => rows,
+			).execute().then((e: unknown[][]) => {
+				// root columns come first in table order, followed by the relation
+				const rootRaw = e[0]!.slice(0, columnCount);
+				const relationRaw = e[0]![columnCount] as Record<string, unknown>[];
 
 				return {
 					relationRes: normalizeDataWithDbCodecs({
@@ -8121,6 +8231,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			});
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/4464
 		test('db.execute modes', async ({ cockroach: { db } }) => {
 			const users = cockroachTable('users_execute_modes', {
 				id: int4('id').primaryKey(),
@@ -8157,6 +8268,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 				.rejects.toBeInstanceOf(DrizzleQueryError);
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5939
 		test('Query error params', async ({ createDB }) => {
 			for (const paramsInErrors of [undefined, false, true]) {
 				const db = createDB({}, () => ({}), undefined, paramsInErrors);
@@ -8172,6 +8284,7 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 			}
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/5939
 		test('Query error params - transaction', async ({ createDB }) => {
 			for (const paramsInErrors of [undefined, false, true]) {
 				const db = createDB({}, () => ({}), undefined, paramsInErrors);

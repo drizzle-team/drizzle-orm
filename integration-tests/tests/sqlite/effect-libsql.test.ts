@@ -8,8 +8,6 @@ import {
 	Schema,
 	sql,
 } from 'drizzle-orm';
-import type { Cache } from 'drizzle-orm/cache/core';
-import { EffectCache } from 'drizzle-orm/cache/core/cache-effect';
 import * as SQLiteDrizzle from 'drizzle-orm/effect-libsql';
 import { migrate } from 'drizzle-orm/effect-libsql/migrator';
 import { getTableConfig, int, sqliteTable, text } from 'drizzle-orm/sqlite-core';
@@ -28,6 +26,8 @@ const SQLiteClientLive = LibsqlClient.layer({
 	// the base client afterwards. The shared cache makes all connections share
 	// one in-memory DB.
 	url: 'file::memory:?cache=shared',
+	// `intMode: 'number'` (the default) throws a `RangeError` on integers outside of the safe integer range
+	intMode: 'bigint',
 });
 
 const dbEffect = SQLiteDrizzle.make({ relations }).pipe(Effect.provide(SQLiteDrizzle.DefaultServices));
@@ -48,10 +48,8 @@ const createDB = <
 	schema: TSchema,
 	relations: (helpers: RelationsBuilder<TTables>) => TConfig,
 	useJitMappers?: boolean,
-	cache?: Cache,
 ) =>
 	SQLiteDrizzle.make({ relations: defineRelations(schema, relations), jit: useJitMappers }).pipe(
-		Effect.provide(cache ? EffectCache.layerFromDrizzle(cache) : Layer.empty),
 		Effect.provide(SQLiteDrizzle.DefaultServices),
 	);
 
@@ -61,6 +59,7 @@ runCommonEffectSQLiteTests({
 	testLayer: TestLive,
 	SQLiteDrizzle: SQLiteDrizzle,
 	createDB,
+	rawIntegers: 'bigint',
 	addTests: (it) => {
 		it.effect('migrator', () =>
 			Effect.gen(function*() {

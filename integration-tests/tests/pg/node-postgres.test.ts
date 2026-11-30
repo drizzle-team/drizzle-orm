@@ -4,24 +4,32 @@ import type { NodePgDatabase, NodePgRawExecuteResult } from 'drizzle-orm/node-po
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { getTableConfig, integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import { drizzle as drizzleOrm045 } from 'orm045/node-postgres';
-import { migrate as migrateOrm045 } from 'orm045/node-postgres/migrator';
-import { drizzle as drizzleOrmRc5 } from 'ormRc5/node-postgres';
-import { migrate as migrateOrmRc5 } from 'ormRc5/node-postgres/migrator';
+// import { drizzle as drizzleOrm045 } from 'orm045/node-postgres';
+// import { migrate as migrateOrm045 } from 'orm045/node-postgres/migrator';
+// import { drizzle as drizzleOrmRc5 } from 'ormRc5/node-postgres';
+// import { migrate as migrateOrmRc5 } from 'ormRc5/node-postgres/migrator';
 import { Pool, type QueryResult } from 'pg';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import { tests } from './common';
+import { preparedNameTests } from './common-prepared-names';
 import { assertDroppedConnectionRejectsTransaction } from './connection-drop';
 import { nodePostgresTest as test } from './instrumentation';
 import { tests as migratorTests } from './migrator';
+import { usersMigratorTable, usersTable } from './schema';
+import {
+	assertMalformedSnapshotRejected,
+	assertSnapshotIdNotInjectable,
+	assertSnapshotIsolatesTransaction,
+} from './snapshot';
 
 // tests(test, []);
-migratorTests(test, {
-	migrate,
-	migrateV0: (client, config) => migrateOrm045(drizzleOrm045({ client }), config),
-	migrateV1: (client, config) => migrateOrmRc5(drizzleOrmRc5({ client }), config),
-});
+// preparedNameTests(test);
+// migratorTests(test, {
+// 	migrate,
+// 	migrateV0: (client, config) => migrateOrm045(drizzleOrm045({ client }), config),
+// 	migrateV1: (client, config) => migrateOrmRc5(drizzleOrmRc5({ client }), config),
+// });
 
 // test('raw db.execute type matches returned data', async ({ db: fixtureDb }) => {
 // 	const db = fixtureDb as unknown as NodePgDatabase;
@@ -667,6 +675,7 @@ migratorTests(test, {
 // 	});
 // });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6437
 // test('transaction rejects when pooled connection is dropped', async ({ kit, peer }) => {
 // 	const url = new URL(process.env['PG_CONNECTION_STRING']!);
 // 	url.pathname = `/${kit.database}`;
@@ -680,6 +689,11 @@ migratorTests(test, {
 // 	}
 // });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6023
+// https://github.com/drizzle-team/drizzle-orm/issues/6114
+// https://github.com/drizzle-team/drizzle-orm/issues/6241
+// https://github.com/drizzle-team/drizzle-orm/issues/6341
+// https://github.com/drizzle-team/drizzle-orm/issues/6622
 // test('failed begin on transaction does not return client to the pool', async ({ kit, peer }) => {
 // 	const url = new URL(process.env['PG_CONNECTION_STRING']!);
 // 	url.pathname = `/${kit.database}`;

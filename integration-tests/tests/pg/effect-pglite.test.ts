@@ -12,8 +12,6 @@ import {
 	Schema,
 	sql,
 } from 'drizzle-orm';
-import type { Cache } from 'drizzle-orm/cache/core';
-import { EffectCache } from 'drizzle-orm/cache/core/cache-effect';
 import * as PgDrizzle from 'drizzle-orm/effect-pglite';
 import { migrate } from 'drizzle-orm/effect-pglite/migrator';
 import { getTableConfig, integer, pgTable, serial, text } from 'drizzle-orm/pg-core';
@@ -25,6 +23,12 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { randomString } from '~/utils';
 import { push } from './effect-common';
 import { DB, runCommonEffectPgTests } from './effect-common';
+import {
+	allTypesWithReplacementsSkips,
+	allTypesWithReplacementsTests,
+	nullTimestampSkips,
+	nullTimestampTests,
+} from './effect-unsupported-types';
 import { relations } from './relations';
 import { usersMigratorTable } from './schema';
 import { normalizeDataWithDbCodecs } from './utils';
@@ -55,10 +59,8 @@ const createDB = <
 	schema: TSchema,
 	relations: (helpers: RelationsBuilder<TTables>) => TConfig,
 	useJitMappers?: boolean,
-	cache?: Cache,
 ) =>
 	PgDrizzle.make({ relations: defineRelations(schema, relations), jit: useJitMappers }).pipe(
-		Effect.provide(cache ? EffectCache.layerFromDrizzle(cache) : Layer.empty),
 		Effect.provide(PgDrizzle.DefaultServices),
 	);
 
@@ -70,7 +72,33 @@ runCommonEffectPgTests({
 	PgDrizzle: PgDrizzle,
 	createDB,
 	usedSchema,
+	skipTests: [
+		// `@effect/sql-pglite` decodes `timestamp` in process-local time and `timestamptz` to `Date`s, dropping the session's
+		// offset of string modes, with no per-query parsers: `timestamp`, string-mode `timestamptz` columns throw an
+		// unsupported column type error, tests holding their values are redefined with `null`s below
+		...nullTimestampSkips,
+		...allTypesWithReplacementsSkips,
+		// only check `timestamp` values, nothing left to redefine with `null`s
+		'Column as decoder applies codecs',
+		'Column as decoder applies codecs - Jit mappers',
+		'time zones are preserved',
+		'time zones are preserved - non-UTC session',
+		// reads `timestamp` columns in every query; `effect-pg` and `effect-drizzle-postgres` run it
+		'RQB v2 one shape run again with other values',
+	],
 	addTests: (it) => {
+		nullTimestampTests(it, createDB);
+		allTypesWithReplacementsTests(it, createDB, {
+			timestamp: null,
+			timestampstr: null,
+			timestampTzstr: null,
+			arrtimestamp: null,
+			arrtimestampstr: null,
+			arrtimestampTzstr: null,
+		});
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/661
+		// https://github.com/drizzle-team/drizzle-orm/issues/6382
 		it.effect('raw db.execute type matches returned data', () =>
 			Effect.gen(function*() {
 				const db = yield* PgDrizzle.make().pipe(Effect.provide(PgDrizzle.DefaultServices));

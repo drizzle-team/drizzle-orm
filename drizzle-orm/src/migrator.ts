@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs, { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { formatToMillis, NO_TRANSACTION_DIRECTIVE } from './migrator.utils.ts';
+import { formatToMillis } from './migrator.utils.ts';
 
 export interface KitConfig {
 	out: string;
@@ -19,7 +19,6 @@ export interface MigrationConfig {
 export interface MigrationMeta {
 	sql: string[];
 	folderMillis: number;
-	noTransaction?: boolean;
 	hash: string;
 	bps: boolean;
 	name: string;

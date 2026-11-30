@@ -1677,6 +1677,25 @@ test('[Find Many] Get users with posts + prepared limit', async () => {
 	});
 });
 
+test('[Find Many] Get users with posts + zero and negative limits', async () => {
+	await db.insert(usersTable).values([{ id: 1, name: 'Dan' }, { id: 2, name: 'Andrew' }]);
+	await db.insert(postsTable).values([{ ownerId: 1, content: 'Post1' }, { ownerId: 2, content: 'Post2' }]);
+
+	// Pagination values aren't skipped: they reach the database exactly as given
+	expect(await db.query.usersTable.findMany({ orderBy: { id: 'asc' }, limit: 0, offset: 0 })).toStrictEqual([]);
+	// SingleStore can't transform `limit 0` of a lateral join's derived table
+	const zeroNested = db.query.usersTable.findMany({
+		columns: { id: true },
+		with: { posts: { columns: { id: true }, limit: 0 } },
+	});
+	expect(zeroNested.toSQL().params).toStrictEqual([0]);
+	await expect(zeroNested).rejects.toThrow();
+
+	const negative = db.query.usersTable.findMany({ limit: -1 });
+	expect(negative.toSQL().params).toStrictEqual([-1]);
+	await expect(negative).rejects.toThrow();
+});
+
 test('[Find Many] Get users with posts + prepared limit + offset', async () => {
 	await db.insert(usersTable).values([
 		{ id: 1, name: 'Dan' },
@@ -11184,7 +11203,12 @@ test('alltypes', async () => {
 	expectTypeOf(relationRootRes).toEqualTypeOf(rawRes);
 	expectTypeOf(nestedRelationRes).toEqualTypeOf(rawRes);
 
-	expect(nestedRelationRes).toStrictEqual(rawRes);
+	// SingleStore's text protocol rounds `float` to 6 significant digits (a driver quirk), nested relations are decoded
+	// from JSON, which keeps it
+	const withRoundedFloat = <T extends { float: number | null }>(rows: T[]) =>
+		rows.map((row) => ({ ...row, float: 1.0486 }));
+	expect(withRoundedFloat(nestedRelationRes)).toStrictEqual(rawRes);
+	expect(nestedRelationRes[0]!.float).toStrictEqual(1.048596);
 	expect(relationRootRes).toStrictEqual(rawRes);
 
 	type ExpectedType = {
@@ -11281,7 +11305,7 @@ test('alltypes', async () => {
 		},
 	];
 
-	expect(rawRes).toStrictEqual(expectedRes);
+	expect(rawRes).toStrictEqual(withRoundedFloat(expectedRes));
 });
 
 test('custom types', async () => {
