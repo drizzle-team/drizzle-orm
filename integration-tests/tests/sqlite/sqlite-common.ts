@@ -8473,12 +8473,13 @@ export function tests(
 			expectTypeOf(fromView).toEqualTypeOf<Row[]>();
 			expect(fromView).toStrictEqual([row]);
 
-			const joinedSq = await db.select({ id: posts.id, user: sq.user, title: sq.title }).from(posts)
+			// `id` is aliased due to D1 returning broken results for columns with the same name
+			const joinedSq = await db.select({ id: posts.id.as('post_id'), user: sq.user, title: sq.title }).from(posts)
 				.leftJoin(sq, eq(sq.id, posts.authorId)).orderBy(posts.id);
 			expectTypeOf(joinedSq).toEqualTypeOf<{ id: number; user: Row['user'] | null; title: string | null }[]>();
 			expect(joinedSq).toStrictEqual([{ id: 1, user: row.user, title: 'P1' }, { id: 2, user: null, title: null }]);
 
-			const joinedView = await db.select({ id: posts.id, user: view.user, title: view.title }).from(posts)
+			const joinedView = await db.select({ id: posts.id.as('post_id'), user: view.user, title: view.title }).from(posts)
 				.leftJoin(view, eq(view.id, posts.authorId)).orderBy(posts.id);
 			expectTypeOf(joinedView).toEqualTypeOf<typeof joinedSq>();
 			expect(joinedView).toStrictEqual(joinedSq);
