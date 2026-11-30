@@ -149,6 +149,37 @@ export const fromView = await db.select().from(view);
 export const joinedView = await db.select().from(posts).leftJoin(view, eq(view.id, posts.authorId));
 export const jsonObjectOfView = await db.select({ object: sql.jsonObject(view) }).from(view);
 
+// `sql` fields of joined subqueries are nullable with them
+const sqlSq = db.select({
+	id: users.id,
+	upper: sql<string>`upper(${users.name})`.as('upper'),
+	group: { upper: sql<string>`upper(${users.name})`.as('group_upper') },
+}).from(users).as('sql_sq');
+
+export const joinedSqlFields = await db.select({
+	upper: sqlSq.upper,
+	group: sqlSq.group,
+	object: sql.jsonObject({ upper: sqlSq.upper }),
+}).from(posts).leftJoin(sqlSq, eq(sqlSq.id, posts.authorId));
+export const reselectedSqlFields = await db.select().from(
+	db.select({ upper: sqlSq.upper, group: sqlSq.group }).from(posts).leftJoin(sqlSq, eq(sqlSq.id, posts.authorId)).as(
+		'reselected_sql_sq',
+	),
+);
+export const joinedViewSqlField = await db.select({ upper: view.upper }).from(posts).leftJoin(
+	view,
+	eq(view.id, posts.authorId),
+);
+const aliasedView = alias(view, 'dt_view_alias');
+export const joinedAliasedView = await db.select().from(posts).leftJoin(
+	aliasedView,
+	eq(aliasedView.id, posts.authorId),
+);
+export const joinedAliasedViewSqlField = await db.select({ upper: aliasedView.upper }).from(posts).leftJoin(
+	aliasedView,
+	eq(aliasedView.id, posts.authorId),
+);
+
 // CTEs
 const cte = db.$with('cte').as(
 	db.select({ id: users.id, upper: sql<string>`upper(${users.name})`.as('upper') }).from(users),
@@ -158,3 +189,102 @@ export const fromCte = await db.with(cte).select().from(cte);
 // Set operators
 export const union = await db.select({ id: users.id, name: users.name }).from(users)
 	.union(db.select({ id: posts.id, name: posts.title }).from(posts));
+
+// Nested selections - groups are nullable as a whole only when projected from an outer-joined source
+export const nestedPlain = await db.select({
+	post: { title: posts.title },
+	author: { name: users.name, bio: users.bio },
+	mixed: { title: posts.title, name: users.name },
+	computed: { upper: sql<string>`upper(${posts.title})` },
+	authorComputed: { name: users.name, upper: sql<string>`upper(${posts.title})` },
+	authorNullable: { name: users.name, upper: sql<string | null>`upper(${users.name})` },
+}).from(posts).leftJoin(users, eq(users.id, posts.authorId));
+const nestSq = db.select({
+	id: posts.id,
+	post: { title: posts.title },
+	author: { name: users.name, bio: users.bio },
+	computed: { upper: sql<string>`upper(${posts.title})`.as('nest_upper') },
+}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).as('nest_sq');
+export const nestedFromSubquery = await db.select().from(nestSq);
+export const nestedJoinedSubquery = await db.select().from(users).leftJoin(nestSq, eq(nestSq.id, users.id));
+export const nestedSubqueryGroups = await db.select({ author: nestSq.author, computed: nestSq.computed }).from(users)
+	.leftJoin(
+		nestSq,
+		eq(nestSq.id, users.id),
+	);
+const nestReselected = db.select({ id: users.id, author: nestSq.author, computed: nestSq.computed }).from(users)
+	.leftJoin(
+		nestSq,
+		eq(nestSq.id, users.id),
+	).as('nest_reselected');
+export const nestedReselected = await db.select().from(nestReselected);
+const nestView = mysqlView('dt_nest_view').as((qb) =>
+	qb.select({
+		id: posts.id,
+		post: { title: posts.title },
+		author: { name: users.name, bio: users.bio },
+		computed: { upper: sql<string>`upper(${posts.title})`.as('nest_upper') },
+	}).from(posts).leftJoin(users, eq(users.id, posts.authorId))
+);
+export const nestedFromView = await db.select().from(nestView);
+export const nestedJoinedView = await db.select().from(users).leftJoin(nestView, eq(nestView.id, users.id));
+export const nestedViewGroups = await db.select({ author: nestView.author, computed: nestView.computed }).from(users)
+	.leftJoin(
+		nestView,
+		eq(nestView.id, users.id),
+	);
+
+// JSON fields in nested selections - in-place ones keep the group present, ones from an outer-joined source are nullable with it
+export const nestedJsonPlain = await db.select({
+	post: { title: posts.title, meta: sql.jsonObject({ id: posts.id }) },
+	author: { name: users.name, profile: sql.jsonObject({ bio: users.bio }) },
+}).from(posts).leftJoin(users, eq(users.id, posts.authorId));
+const nestJsonSq = db.select({
+	id: posts.id,
+	post: {
+		title: posts.title,
+		meta: sql.jsonObject({ id: posts.id }).as('nest_meta'),
+		tags: sql.jsonArray(posts.title).as('nest_tags'),
+	},
+}).from(posts).as('nest_json_sq');
+export const nestedJsonFromSubquery = await db.select().from(nestJsonSq);
+export const nestedJsonSubqueryGroups = await db.select({
+	post: nestJsonSq.post,
+	meta: nestJsonSq.post.meta,
+	tags: nestJsonSq.post.tags,
+}).from(users).leftJoin(nestJsonSq, eq(nestJsonSq.id, users.id));
+const nestJsonView = mysqlView('dt_nest_json_view').as((qb) =>
+	qb.select({
+		id: posts.id,
+		post: {
+			title: posts.title,
+			meta: sql.jsonObject({ id: posts.id }).as('nest_meta'),
+			tags: sql.jsonArray(posts.title).as('nest_tags'),
+		},
+	}).from(posts)
+);
+export const nestedJsonViewGroups = await db.select({
+	post: nestJsonView.post,
+	meta: nestJsonView.post.meta,
+	tags: nestJsonView.post.tags,
+}).from(users).leftJoin(nestJsonView, eq(nestJsonView.id, users.id));
+
+// Deeply nested selections - a joined subquery selected as a whole nests its groups in a group keyed by its alias
+const deepBase = db.select({ baseId: sql<number>`${posts.id}`.as('base_id') }).from(posts).as('deep_base');
+const deepSq = db.select({
+	id: posts.id,
+	post: { title: posts.title },
+	author: { name: users.name, bio: users.bio },
+}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).as('deep_sq');
+const deepOuter = db.select().from(deepBase).leftJoin(deepSq, eq(deepSq.id, deepBase.baseId)).as('deep_outer');
+export const deepFromOuter = await db.select().from(deepOuter);
+export const deepOuterGroups = await db.select({
+	post: deepOuter.deep_sq.post,
+	author: deepOuter.deep_sq.author,
+	mixed: { title: posts.title, sqTitle: deepOuter.deep_sq.post.title },
+}).from(posts).leftJoin(deepOuter, eq(deepOuter.deep_base.baseId, posts.id));
+const deepTop = db.select({ topId: sql<number>`${posts.id}`.as('top_id') }).from(posts).as('deep_top');
+const deepOuter2 = db.select().from(deepTop).leftJoin(deepOuter, eq(deepOuter.deep_base.baseId, deepTop.topId)).as(
+	'deep_outer2',
+);
+export const deepFromReselected = await db.select().from(deepOuter2);

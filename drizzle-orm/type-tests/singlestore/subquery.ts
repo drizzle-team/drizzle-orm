@@ -177,3 +177,85 @@ Expect<
 	const innerRes = await db.select({ article: inner.object }).from(inner);
 	Expect<Equal<typeof innerRes, { article: { title: string; author: { id: number; name: string } } }[]>>;
 }
+
+// https://github.com/drizzle-team/drizzle-orm/issues/1421
+// `sql` fields of joined subqueries are nullable with them
+{
+	const sqlUsers = singlestoreTable('sql_null_users', { id: int('id').primaryKey(), name: text('name').notNull() });
+	const sqlPosts = singlestoreTable('sql_null_posts', { id: int('id').primaryKey(), authorId: int('author_id') });
+
+	const sq = db.select({
+		id: sqlUsers.id,
+		upper: sql<string>`upper(${sqlUsers.name})`.as('upper'),
+		group: { upper: sql<string>`upper(${sqlUsers.name})`.as('group_upper') },
+	}).from(sqlUsers).as('sq');
+
+	const left = await db.select({
+		upper: sq.upper,
+		group: sq.group,
+		groupField: sq.group.upper,
+		mixed: { upper: sq.upper, id: sqlPosts.id },
+		object: sql.jsonObject({ upper: sq.upper }),
+	}).from(sqlPosts).leftJoin(sq, eq(sq.id, sqlPosts.authorId));
+
+	Expect<
+		Equal<typeof left, {
+			upper: string | null;
+			group: { upper: string } | null;
+			groupField: string | null;
+			mixed: { upper: string | null; id: number };
+			object: { upper: string | null };
+		}[]>
+	>;
+
+	const inner = await db.select({ upper: sq.upper, group: sq.group }).from(sqlPosts).innerJoin(
+		sq,
+		eq(sq.id, sqlPosts.authorId),
+	);
+
+	Expect<Equal<typeof inner, { upper: string; group: { upper: string } }[]>>;
+
+	const right = await db.select({ upper: sq.upper, id: sqlPosts.id }).from(sqlPosts).rightJoin(
+		sq,
+		eq(sq.id, sqlPosts.authorId),
+	);
+
+	Expect<Equal<typeof right, { upper: string; id: number | null }[]>>;
+
+	// Nullability is kept by subqueries reselecting the fields, which are nullable with them too
+	const reselected = db.select({ upper: sq.upper, group: sq.group }).from(sqlPosts).leftJoin(
+		sq,
+		eq(sq.id, sqlPosts.authorId),
+	).as('reselected');
+
+	const fromReselected = await db.select().from(reselected);
+
+	Expect<Equal<typeof fromReselected, { upper: string | null; group: { upper: string | null } }[]>>;
+
+	const joinedReselected = await db.select({ id: sqlUsers.id, upper: reselected.upper }).from(sqlUsers).leftJoin(
+		reselected,
+		eq(reselected.upper, sqlUsers.name),
+	);
+
+	Expect<Equal<typeof joinedReselected, { id: number; upper: string | null }[]>>;
+
+	// CTEs
+	const cte = db.$with('cte').as(
+		db.select({ id: sqlUsers.id, upper: sql<string>`upper(${sqlUsers.name})`.as('upper') }).from(sqlUsers),
+	);
+
+	const fromCte = await db.with(cte).select({ upper: cte.upper }).from(sqlPosts).leftJoin(
+		cte,
+		eq(cte.id, sqlPosts.authorId),
+	);
+
+	Expect<Equal<typeof fromCte, { upper: string | null }[]>>;
+
+	// Expressions built in place aren't bound to any source
+	const inPlace = await db.select({
+		upper: sql<string>`upper(${sqlUsers.name})`,
+		aliased: sql<string>`upper(${sqlUsers.name})`.as('aliased'),
+	}).from(sqlPosts).leftJoin(sqlUsers, eq(sqlUsers.id, sqlPosts.authorId));
+
+	Expect<Equal<typeof inPlace, { upper: string; aliased: string }[]>>;
+}

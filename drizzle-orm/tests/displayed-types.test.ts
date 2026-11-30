@@ -95,12 +95,58 @@ const expected: Record<string, string> = {
 	joinedView:
 		'{ dt_posts: { id: number; authorId: number | null; title: string; }; dt_view: { id: number; bio: string | null; upper: string; } | null; }[]',
 	jsonObjectOfView: '{ object: { id: number; bio: string | null; upper: string; }; }[]',
+	joinedSqlFields: '{ upper: string | null; group: { upper: string; } | null; object: { upper: string | null; }; }[]',
+	reselectedSqlFields: '{ upper: string | null; group: { upper: string | null; }; }[]',
+	joinedViewSqlField: '{ upper: string | null; }[]',
+	joinedAliasedView:
+		'{ dt_posts: { id: number; authorId: number | null; title: string; }; dt_view_alias: { id: number; bio: string | null; upper: string; } | null; }[]',
+	joinedAliasedViewSqlField: '{ upper: string | null; }[]',
 	fromCte: '{ id: number; upper: string; }[]',
+	nestedPlain:
+		'{ post: { title: string; }; author: { name: string; bio: string | null; } | null; mixed: { title: string; name: string | null; }; computed: { upper: string; }; authorComputed: { name: string; upper: string; } | null; authorNullable: { name: string; upper: string | null; } | null; }[]',
+	nestedFromSubquery:
+		'{ id: number; post: { title: string; }; author: { name: string | null; bio: string | null; }; computed: { upper: string; }; }[]',
+	nestedJoinedSubquery:
+		'{ dt_users: { id: number; name: string; bio: string | null; }; nest_sq: { id: number; post: { title: string; }; author: { name: string | null; bio: string | null; }; computed: { upper: string; }; } | null; }[]',
+	nestedSubqueryGroups:
+		'{ author: { name: string | null; bio: string | null; } | null; computed: { upper: string; } | null; }[]',
+	nestedReselected:
+		'{ id: number; author: { name: string | null; bio: string | null; }; computed: { upper: string | null; }; }[]',
+	nestedFromView:
+		'{ id: number; post: { title: string; }; author: { name: string | null; bio: string | null; }; computed: { upper: string; }; }[]',
+	nestedJoinedView:
+		'{ dt_users: { id: number; name: string; bio: string | null; }; dt_nest_view: { id: number; post: { title: string; }; author: { name: string | null; bio: string | null; }; computed: { upper: string; }; } | null; }[]',
+	nestedViewGroups:
+		'{ author: { name: string | null; bio: string | null; } | null; computed: { upper: string; } | null; }[]',
 	union: '{ id: number; name: string; }[]',
+	deepFromOuter:
+		'{ deep_base: { baseId: number; }; deep_sq: { id: number | null; post: { title: string | null; }; author: { name: string | null; bio: string | null; }; }; }[]',
+	deepOuterGroups:
+		'{ post: { title: string | null; } | null; author: { name: string | null; bio: string | null; } | null; mixed: { title: string; sqTitle: string | null; }; }[]',
+	deepFromReselected:
+		'{ deep_top: { topId: number; }; deep_outer: { deep_base: { baseId: number | null; }; deep_sq: { id: number | null; post: { title: string | null; }; author: { name: string | null; bio: string | null; }; }; }; }[]',
+	nestedJsonPlain:
+		'{ post: { title: string; meta: { id: number; }; }; author: { name: string | null; profile: { bio: string | null; }; }; }[]',
+	nestedJsonFromSubquery: '{ id: number; post: { title: string; meta: { id: number; }; tags: string[]; }; }[]',
+	nestedJsonSubqueryGroups:
+		'{ post: { title: string; meta: { id: number; }; tags: string[]; } | null; meta: { id: number; } | null; tags: string[] | null; }[]',
+	nestedJsonViewGroups:
+		'{ post: { title: string; meta: { id: number; }; tags: string[]; } | null; meta: { id: number; } | null; tags: string[] | null; }[]',
 };
 
 const unsupported: Partial<Record<(typeof dialects)[number], string[]>> = {
-	singlestore: ['fromView', 'joinedView', 'jsonObjectOfView'],
+	singlestore: [
+		'fromView',
+		'joinedView',
+		'jsonObjectOfView',
+		'joinedViewSqlField',
+		'joinedAliasedView',
+		'joinedAliasedViewSqlField',
+		'nestedFromView',
+		'nestedJoinedView',
+		'nestedViewGroups',
+		'nestedJsonViewGroups',
+	],
 };
 
 describe.each(dialects)('%s', (dialect) => {

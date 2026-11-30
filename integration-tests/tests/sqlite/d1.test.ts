@@ -247,10 +247,12 @@ const skip = [
 	'Mappers: select complex selections - Jit mappers',
 	'Cross-table group never nullified - Jit mappers',
 	'Mappers: deep nullification - Jit mappers',
+	'Mappers: nullability of nested selections - Jit mappers',
 
 	// TODO; alias columns with .as
 	'Cross-table group never nullified',
 	'Mappers: deep nullification',
+	'Mappers: nullability of nested selections',
 
 	// .run() includes time data, strict comparison fails, otherwise functional
 	'write + query all methods & verify data intergrity',

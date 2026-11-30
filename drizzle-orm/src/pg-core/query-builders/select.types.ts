@@ -17,6 +17,7 @@ import type {
 	JoinNullability,
 	JoinType,
 	MapColumnsToTableAlias,
+	MapSelectionToAlias,
 	SelectMode,
 	SelectResult,
 	SetOperator,
@@ -47,14 +48,14 @@ export type BuildAliasTable<TTable extends PgTable | View, TAlias extends string
 	: TTable extends PgMaterializedView ? PgMaterializedViewWithSelection<
 			UpdateViewConfig<TTable['_'], {
 				name: TAlias;
-				selectedFields: MapColumnsToTableAlias<TTable['_']['selectedFields'], TAlias, 'pg'>;
+				selectedFields: MapSelectionToAlias<TTable['_']['selectedFields'], TAlias, 'pg'>;
 				isAlias: true;
 			}>
 		>
 	: TTable extends View ? PgViewWithSelection<
 			UpdateViewConfig<TTable['_'], {
 				name: TAlias;
-				selectedFields: MapColumnsToTableAlias<TTable['_']['selectedFields'], TAlias, 'pg'>;
+				selectedFields: MapSelectionToAlias<TTable['_']['selectedFields'], TAlias, 'pg'>;
 				isAlias: true;
 			}>
 		>

@@ -126,6 +126,9 @@ jobs:
       - name: test:types & lint
         run: pnpm test:types-lint
 
+      - name: Type check drizzle-orm declarations
+        run: pnpm --filter ./drizzle-orm test:types:dist
+
   prepare-head-start:
     # The jobs below start beside prepare rather than after it: they install, start their databases and then
     # wait for prepare's artifacts, so that setup overlaps the build. Runners are fewer than jobs; queued after

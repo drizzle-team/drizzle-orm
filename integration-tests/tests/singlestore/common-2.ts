@@ -842,8 +842,8 @@ export function tests(test: Test) {
 						userId: number;
 						name: string;
 						userCity: string;
-						cityId: number;
-						cityName: string;
+						cityId: number | null;
+						cityName: string | null;
 					}[],
 					typeof result
 				>
@@ -4656,6 +4656,548 @@ export function tests(test: Test) {
 				}]);
 			});
 
+			// https://github.com/drizzle-team/drizzle-orm/issues/1421
+			test.concurrent(`Mappers: SQL fields of joined subquery are nullable with it${jit ? ' - Jit mappers' : ''}`, async ({ createDB, push }) => {
+				const users = singlestoreTable((jit ? 'sql_null_users_jit' : 'sql_null_users') as 'sql_null_users', (t) => ({
+					id: t.int('id').primaryKey(),
+					name: t.text('name').notNull(),
+					bio: t.text('bio'),
+					createdAt: t.timestamp('created_at', { mode: 'date' }).notNull(),
+					meta: t.json('meta').$type<{ tags: string[] }>(),
+				}));
+				const posts = singlestoreTable((jit ? 'sql_null_posts_jit' : 'sql_null_posts') as 'sql_null_posts', (t) => ({
+					id: t.int('id').primaryKey(),
+					authorId: t.int('author_id'),
+					title: t.text('title').notNull(),
+				}));
+
+				await push({ users, posts });
+				const db = createDB({ users, posts }, () => ({}), jit);
+				await db.insert(users).values(jsonObjectUsers);
+				await db.insert(posts).values(jsonObjectPosts);
+
+				const sq = db.select({
+					id: users.id,
+					upper: sql<string>`upper(${users.name})`.as('upper'),
+					mapped: sql`${users.id}`.mapWith(Number).as('mapped'),
+					group: { upper: sql<string>`upper(${users.name})`.as('group_upper') },
+				}).from(users).as('sq');
+
+				const left = await db.select({
+					title: posts.title,
+					upper: sq.upper,
+					mapped: sq.mapped,
+					group: sq.group,
+					object: sql.jsonObject({ upper: sq.upper }),
+				}).from(posts).leftJoin(sq, eq(sq.id, posts.authorId)).orderBy(posts.id);
+
+				expectTypeOf(left).toEqualTypeOf<{
+					title: string;
+					upper: string | null;
+					mapped: number | null;
+					group: { upper: string } | null;
+					object: { upper: string | null };
+				}[]>();
+
+				const first = { upper: 'FIRST', mapped: 1, group: { upper: 'FIRST' }, object: { upper: 'FIRST' } };
+				expect(left).toStrictEqual([
+					{ title: 'P1', ...first },
+					{ title: 'P2', ...first },
+					{ title: 'Orphan', upper: null, mapped: null, group: null, object: { upper: null } },
+				]);
+
+				// Fields reselected by another subquery keep their nullability
+				const reselected = db.select({ id: posts.id, upper: sq.upper, group: sq.group }).from(posts).leftJoin(
+					sq,
+					eq(sq.id, posts.authorId),
+				).as('reselected');
+
+				const fromReselected = await db.select().from(reselected).orderBy(reselected.id);
+
+				expectTypeOf(fromReselected).toEqualTypeOf<
+					{ id: number; upper: string | null; group: { upper: string | null } }[]
+				>();
+				expect(fromReselected).toStrictEqual([
+					{ id: 1, upper: 'FIRST', group: { upper: 'FIRST' } },
+					{ id: 2, upper: 'FIRST', group: { upper: 'FIRST' } },
+					{ id: 3, upper: null, group: { upper: null } },
+				]);
+			});
+
+			// Fields of a subquery, CTE or view are referenced by their names - tables are groups of their columns,
+			// columns with clashing names are aliased with `.as()`, scalar subqueries are referenced by their alias
+			test.concurrent(`Subqueries: tables, clashing columns and scalar subqueries are referenced through the source${jit ? ' - Jit mappers' : ''}`, async ({ createDB, push }) => {
+				const users = singlestoreTable((jit ? 'sq_ref_users_jit' : 'sq_ref_users') as 'sq_ref_users', (t) => ({
+					id: t.int('id').primaryKey(),
+					name: t.text('name').notNull(),
+					createdAt: t.timestamp('created_at', { mode: 'date' }).notNull(),
+				}));
+				const posts = singlestoreTable((jit ? 'sq_ref_posts_jit' : 'sq_ref_posts') as 'sq_ref_posts', (t) => ({
+					id: t.int('id').primaryKey(),
+					authorId: t.int('author_id'),
+					title: t.text('title').notNull(),
+				}));
+
+				await push({ users, posts });
+				const db = createDB({ users, posts }, () => ({}), jit);
+				const createdAt = new Date('2024-01-01T00:00:00.000Z');
+				await db.insert(users).values([{ id: 1, name: 'First', createdAt }]);
+				await db.insert(posts).values([{ id: 1, authorId: 1, title: 'P1' }, { id: 2, authorId: null, title: 'P2' }]);
+
+				const source = () =>
+					db.select({
+						id: users.id.as('user_id'),
+						createdAt: users.createdAt.as('user_created_at'),
+						user: users,
+						title: db.select({ title: posts.title }).from(posts).where(eq(posts.authorId, users.id)).as('title'),
+					}).from(users);
+				const sq = source().as('sq');
+				const cte = db.$with('cte').as(source());
+
+				type Row = {
+					id: number;
+					createdAt: Date;
+					user: { id: number; name: string; createdAt: Date };
+					title: string | null;
+				};
+				const row = { id: 1, createdAt, user: { id: 1, name: 'First', createdAt }, title: 'P1' };
+
+				const fromSq = await db.select().from(sq);
+				expectTypeOf(fromSq).toEqualTypeOf<Row[]>();
+				expect(fromSq).toStrictEqual([row]);
+
+				const fromCte = await db.with(cte).select().from(cte);
+				expectTypeOf(fromCte).toEqualTypeOf<Row[]>();
+				expect(fromCte).toStrictEqual([row]);
+
+				const joinedSq = await db.select({ id: posts.id, user: sq.user, title: sq.title }).from(posts)
+					.leftJoin(sq, eq(sq.id, posts.authorId)).orderBy(posts.id);
+				expectTypeOf(joinedSq).toEqualTypeOf<{ id: number; user: Row['user'] | null; title: string | null }[]>();
+				expect(joinedSq).toStrictEqual([{ id: 1, user: row.user, title: 'P1' }, { id: 2, user: null, title: null }]);
+			});
+
+			test.concurrent(`Mappers: nullability of nested selections${jit ? ' - Jit mappers' : ''}`, async ({ createDB, push }) => {
+				const users = singlestoreTable((jit ? 'nest_users_jit' : 'nest_users') as 'nest_users', (t) => ({
+					id: t.int('id').primaryKey(),
+					name: t.text('name').notNull(),
+					bio: t.text('bio'),
+					createdAt: t.timestamp('created_at', { mode: 'date' }).notNull(),
+					meta: t.json('meta').$type<{ tags: string[] }>(),
+				}));
+				const posts = singlestoreTable((jit ? 'nest_posts_jit' : 'nest_posts') as 'nest_posts', (t) => ({
+					id: t.int('id').primaryKey(),
+					authorId: t.int('author_id'),
+					title: t.text('title').notNull(),
+				}));
+
+				await push({ users, posts });
+				const db = createDB({ users, posts }, () => ({}), jit);
+				await db.insert(users).values(jsonObjectUsers);
+				await db.insert(posts).values(jsonObjectPosts);
+
+				// Groups of plain selects are nullable as a whole when their source-bound fields come from one outer-joined table
+				const plain = await db.select({
+					post: { id: posts.id, title: posts.title },
+					author: { name: users.name, bio: users.bio },
+					mixed: { title: posts.title, name: users.name },
+					computed: { upper: sql<string>`upper(${posts.title})` },
+					aliased: { upper: sql<string>`upper(${posts.title})`.as('ns_upper') },
+					// in-place `sql` is assumed to belong to group's source - with data on a join miss it's a mistake in the query,
+					// such row is passed through as is
+					authorComputed: { name: users.name, upper: sql<string>`upper(${posts.title})` },
+					// in-place `sql` that is `null` together with joined columns nullifies the group
+					authorNullable: { name: users.name, upper: sql<string | null>`upper(${users.name})` },
+				}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).orderBy(posts.id);
+
+				expectTypeOf(plain).toEqualTypeOf<{
+					post: { id: number; title: string };
+					author: { name: string; bio: string | null } | null;
+					mixed: { title: string; name: string | null };
+					computed: { upper: string };
+					aliased: { upper: string };
+					authorComputed: { name: string; upper: string } | null;
+					authorNullable: { name: string; upper: string | null } | null;
+				}[]>();
+				expect(plain).toStrictEqual([{
+					post: { id: 1, title: 'P1' },
+					author: { name: 'First', bio: null },
+					mixed: { title: 'P1', name: 'First' },
+					computed: { upper: 'P1' },
+					aliased: { upper: 'P1' },
+					authorComputed: { name: 'First', upper: 'P1' },
+					authorNullable: { name: 'First', upper: 'FIRST' },
+				}, {
+					post: { id: 2, title: 'P2' },
+					author: { name: 'First', bio: null },
+					mixed: { title: 'P2', name: 'First' },
+					computed: { upper: 'P2' },
+					aliased: { upper: 'P2' },
+					authorComputed: { name: 'First', upper: 'P2' },
+					authorNullable: { name: 'First', upper: 'FIRST' },
+				}, {
+					post: { id: 3, title: 'Orphan' },
+					author: null,
+					mixed: { title: 'Orphan', name: null },
+					computed: { upper: 'ORPHAN' },
+					aliased: { upper: 'ORPHAN' },
+					authorComputed: { name: null, upper: 'ORPHAN' },
+					authorNullable: null,
+				}]);
+
+				const inner = await db.select({ post: { title: posts.title }, author: { name: users.name } }).from(posts)
+					.innerJoin(
+						users,
+						eq(users.id, posts.authorId),
+					).orderBy(posts.id);
+
+				expectTypeOf(inner).toEqualTypeOf<{ post: { title: string }; author: { name: string } }[]>();
+				expect(inner).toStrictEqual([
+					{ post: { title: 'P1' }, author: { name: 'First' } },
+					{ post: { title: 'P2' }, author: { name: 'First' } },
+				]);
+
+				const right = await db.select({ post: { title: posts.title }, author: { name: users.name } }).from(posts)
+					.rightJoin(
+						users,
+						eq(users.id, posts.authorId),
+					).orderBy(users.id, posts.id);
+
+				expectTypeOf(right).toEqualTypeOf<{ post: { title: string } | null; author: { name: string } }[]>();
+				expect(right).toStrictEqual([
+					{ post: { title: 'P1' }, author: { name: 'First' } },
+					{ post: { title: 'P2' }, author: { name: 'First' } },
+					{ post: null, author: { name: 'Second' } },
+				]);
+
+				type NestedRow = {
+					id: number;
+					post: { title: string };
+					author: { name: string | null; bio: string | null };
+					computed: { upper: string };
+				};
+				const first: NestedRow = {
+					id: 1,
+					post: { title: 'P1' },
+					author: { name: 'First', bio: null },
+					computed: { upper: 'P1' },
+				};
+				const second: NestedRow = {
+					id: 2,
+					post: { title: 'P2' },
+					author: { name: 'First', bio: null },
+					computed: { upper: 'P2' },
+				};
+				const orphan: NestedRow = {
+					id: 3,
+					post: { title: 'Orphan' },
+					author: { name: null, bio: null },
+					computed: { upper: 'ORPHAN' },
+				};
+				const rows = [first, second, orphan];
+				// Groups projected from a source outer-joined to `posts` by `id + 1`: matched with inner match, matched with inner miss, missed
+				const matched = { author: { name: 'First', bio: null }, computed: { upper: 'P2' } };
+				const innerMiss = { author: null, computed: { upper: 'ORPHAN' } };
+				const missed = { author: null, computed: null };
+				const projected = [matched, innerMiss, missed];
+				const base = db.select({ id: posts.id }).from(posts).as('base');
+
+				// Groups nested inside a subquery aren't nullable as a whole when it's selected
+				const sq = db.select({
+					id: posts.id,
+					post: { title: posts.title },
+					author: { name: users.name, bio: users.bio },
+					computed: { upper: sql<string>`upper(${posts.title})`.as('ns_upper') },
+				}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).as('sq');
+
+				const fromSq = await db.select().from(sq).orderBy(sq.id);
+
+				expectTypeOf(fromSq).toEqualTypeOf<NestedRow[]>();
+				expect(fromSq).toStrictEqual(rows);
+
+				const joinedSq = await db.select().from(base).leftJoin(sq, eq(sq.id, sql`${base.id} + 1`)).orderBy(base.id);
+
+				expectTypeOf(joinedSq).toEqualTypeOf<{ base: { id: number }; sq: NestedRow | null }[]>();
+				expect(joinedSq).toStrictEqual([
+					{ base: { id: 1 }, sq: second },
+					{ base: { id: 2 }, sq: orphan },
+					{ base: { id: 3 }, sq: null },
+				]);
+
+				// Groups projected from an outer-joined subquery are nullable with it - in-place `sql` with data on a miss is passed through as is
+				const sqGroups = await db.select({
+					post: sq.post,
+					author: sq.author,
+					computed: sq.computed,
+					mixed: { title: posts.title, name: sq.author.name },
+					withSql: { title: sq.post.title, label: sql<string>`'label'` },
+				}).from(posts).leftJoin(sq, eq(sq.id, sql`${posts.id} + 1`)).orderBy(posts.id);
+
+				expectTypeOf(sqGroups).toEqualTypeOf<{
+					post: { title: string } | null;
+					author: { name: string | null; bio: string | null } | null;
+					computed: { upper: string } | null;
+					mixed: { title: string; name: string | null };
+					withSql: { title: string; label: string } | null;
+				}[]>();
+				expect(sqGroups).toStrictEqual([
+					{
+						post: { title: 'P2' },
+						...matched,
+						mixed: { title: 'P1', name: 'First' },
+						withSql: { title: 'P2', label: 'label' },
+					},
+					{
+						post: { title: 'Orphan' },
+						...innerMiss,
+						mixed: { title: 'P2', name: null },
+						withSql: { title: 'Orphan', label: 'label' },
+					},
+					{ post: null, ...missed, mixed: { title: 'Orphan', name: null }, withSql: { title: null, label: 'label' } },
+				]);
+
+				const innerSqGroups = await db.select({ author: sq.author, computed: sq.computed }).from(posts).innerJoin(
+					sq,
+					eq(sq.id, sql`${posts.id} + 1`),
+				).orderBy(posts.id);
+
+				expectTypeOf(innerSqGroups).toEqualTypeOf<
+					{ author: { name: string | null; bio: string | null }; computed: { upper: string } }[]
+				>();
+				expect(innerSqGroups).toStrictEqual([
+					{ author: { name: 'First', bio: null }, computed: { upper: 'P2' } },
+					{ author: { name: null, bio: null }, computed: { upper: 'ORPHAN' } },
+				]);
+
+				// Groups reselected by another subquery keep nullability per field
+				const reselected = db.select({ id: posts.id, author: sq.author, computed: sq.computed }).from(posts).leftJoin(
+					sq,
+					eq(sq.id, sql`${posts.id} + 1`),
+				).as('reselected');
+
+				const fromReselected = await db.select().from(reselected).orderBy(reselected.id);
+
+				expectTypeOf(fromReselected).toEqualTypeOf<
+					{ id: number; author: { name: string | null; bio: string | null }; computed: { upper: string | null } }[]
+				>();
+				expect(fromReselected).toStrictEqual([
+					{ id: 1, author: { name: 'First', bio: null }, computed: { upper: 'P2' } },
+					{ id: 2, author: { name: null, bio: null }, computed: { upper: 'ORPHAN' } },
+					{ id: 3, author: { name: null, bio: null }, computed: { upper: null } },
+				]);
+
+				// CTEs
+				const cte = db.$with('cte').as(
+					db.select({
+						id: posts.id,
+						post: { title: posts.title },
+						author: { name: users.name, bio: users.bio },
+						computed: { upper: sql<string>`upper(${posts.title})`.as('ns_upper') },
+					}).from(posts).leftJoin(users, eq(users.id, posts.authorId)),
+				);
+
+				const fromCte = await db.with(cte).select().from(cte).orderBy(cte.id);
+
+				expectTypeOf(fromCte).toEqualTypeOf<NestedRow[]>();
+				expect(fromCte).toStrictEqual(rows);
+
+				const cteGroups = await db.with(cte).select({ author: cte.author, computed: cte.computed }).from(posts)
+					.leftJoin(
+						cte,
+						eq(cte.id, sql`${posts.id} + 1`),
+					).orderBy(posts.id);
+
+				expectTypeOf(cteGroups).toEqualTypeOf<
+					{ author: { name: string | null; bio: string | null } | null; computed: { upper: string } | null }[]
+				>();
+				expect(cteGroups).toStrictEqual(projected);
+
+				// JSON fields in groups - in-place ones return objects of `null`s on a miss, so their groups are never `null` as a whole,
+				// fields are nullable with their sources; ones from an outer-joined source are nullable with it
+				const plainJson = await db.select({
+					author: { name: users.name, profile: sql.jsonObject({ name: users.name, bio: users.bio }) },
+				}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).orderBy(posts.id);
+
+				expectTypeOf(plainJson).toEqualTypeOf<
+					{ author: { name: string | null; profile: { name: string | null; bio: string | null } } }[]
+				>();
+				expect(plainJson).toStrictEqual([
+					{ author: { name: 'First', profile: { name: 'First', bio: null } } },
+					{ author: { name: 'First', profile: { name: 'First', bio: null } } },
+					{ author: { name: null, profile: { name: null, bio: null } } },
+				]);
+
+				type JsonGroups = {
+					post: { title: string; meta: { id: number; title: string } } | null;
+					author: { name: string | null; profile: { name: string | null; bio: string | null } } | null;
+					profile: { name: string | null; bio: string | null } | null;
+					withJson: { title: string | null; extra: { id: number } };
+				};
+				// Same order as `projected`: matched with inner match, matched with inner miss, missed - `withJson` with in-place `extra` is never `null`
+				const jsonProjected = [{
+					post: { title: 'P2', meta: { id: 2, title: 'P2' } },
+					author: { name: 'First', profile: { name: 'First', bio: null } },
+					profile: { name: 'First', bio: null },
+					withJson: { title: 'P2', extra: { id: 1 } },
+				}, {
+					post: { title: 'Orphan', meta: { id: 3, title: 'Orphan' } },
+					author: { name: null, profile: { name: null, bio: null } },
+					profile: { name: null, bio: null },
+					withJson: { title: 'Orphan', extra: { id: 2 } },
+				}, {
+					post: null,
+					author: null,
+					profile: null,
+					withJson: { title: null, extra: { id: 3 } },
+				}];
+
+				const jsonSq = db.select({
+					id: posts.id,
+					post: { title: posts.title, meta: sql.jsonObject({ id: posts.id, title: posts.title }).as('ns_meta') },
+					author: { name: users.name, profile: sql.jsonObject({ name: users.name, bio: users.bio }).as('ns_profile') },
+				}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).as('json_sq');
+				const sqJsonGroups = await db.select({
+					post: jsonSq.post,
+					author: jsonSq.author,
+					profile: jsonSq.author.profile,
+					withJson: { title: jsonSq.post.title, extra: sql.jsonObject({ id: posts.id }) },
+				}).from(posts).leftJoin(jsonSq, eq(jsonSq.id, sql`${posts.id} + 1`)).orderBy(posts.id);
+
+				expectTypeOf(sqJsonGroups).toEqualTypeOf<JsonGroups[]>();
+				expect(sqJsonGroups).toStrictEqual(jsonProjected);
+
+				// Deeply nested selections - selecting a joined subquery as a whole nests its groups in a group keyed by its alias,
+				// inference and mapping support any depth, explicit selections are one level deep
+				type DeepRow = {
+					id: number | null;
+					post: { title: string | null };
+					author: { name: string | null; bio: string | null };
+					computed: { upper: string | null };
+				};
+				type DeepOuterRow = { base: { baseId: number }; sq: DeepRow };
+				type DeepGroups = {
+					post: { title: string | null } | null;
+					author: { name: string | null; bio: string | null } | null;
+					title: string | null;
+					mixed: { title: string; sqTitle: string | null };
+				};
+				const deepMissed: DeepRow = {
+					id: null,
+					post: { title: null },
+					author: { name: null, bio: null },
+					computed: { upper: null },
+				};
+				const deepRows: DeepOuterRow[] = [
+					{ base: { baseId: 1 }, sq: second },
+					{ base: { baseId: 2 }, sq: orphan },
+					{ base: { baseId: 3 }, sq: deepMissed },
+				];
+				// Same order as `projected`: matched with inner match, matched with inner miss, missed
+				const deepProjected: DeepGroups[] = [
+					{ post: { title: 'Orphan' }, author: null, title: 'Orphan', mixed: { title: 'P1', sqTitle: 'Orphan' } },
+					{ post: null, author: null, title: null, mixed: { title: 'P2', sqTitle: null } },
+					{ post: null, author: null, title: null, mixed: { title: 'Orphan', sqTitle: null } },
+				];
+				const outerPosts = alias(posts, 'outer_posts');
+				const deepBase = db.select({ baseId: sql<number>`${posts.id}`.mapWith(Number).as('base_id') }).from(posts).as(
+					'base',
+				);
+
+				const outer = db.select().from(deepBase).leftJoin(sq, eq(sq.id, sql`${deepBase.baseId} + 1`)).as('outer');
+				const fromOuter = await db.select().from(outer).orderBy(outer.base.baseId);
+
+				expectTypeOf(fromOuter).toEqualTypeOf<DeepOuterRow[]>();
+				expect(fromOuter).toStrictEqual(deepRows);
+
+				const joinedOuter = await db.select().from(outerPosts).leftJoin(
+					outer,
+					eq(outer.base.baseId, sql`${outerPosts.id} + 1`),
+				)
+					.orderBy(outerPosts.id);
+
+				expectTypeOf(joinedOuter).toEqualTypeOf<
+					{ outer_posts: typeof posts.$inferSelect; outer: DeepOuterRow | null }[]
+				>();
+				expect(joinedOuter).toStrictEqual([
+					{ outer_posts: { id: 1, authorId: 1, title: 'P1' }, outer: { base: { baseId: 2 }, sq: orphan } },
+					{ outer_posts: { id: 2, authorId: 1, title: 'P2' }, outer: { base: { baseId: 3 }, sq: deepMissed } },
+					{ outer_posts: { id: 3, authorId: null, title: 'Orphan' }, outer: null },
+				]);
+
+				const outerGroups = await db.select({
+					post: outer.sq.post,
+					author: outer.sq.author,
+					title: outer.sq.post.title,
+					mixed: { title: outerPosts.title, sqTitle: outer.sq.post.title },
+				}).from(outerPosts).leftJoin(outer, eq(outer.base.baseId, sql`${outerPosts.id} + 1`)).orderBy(outerPosts.id);
+
+				expectTypeOf(outerGroups).toEqualTypeOf<DeepGroups[]>();
+				expect(outerGroups).toStrictEqual(deepProjected);
+
+				// One more level
+				const top = db.select({ topId: sql<number>`${posts.id}`.mapWith(Number).as('top_id') }).from(posts).as('top');
+				const outer2 = db.select().from(top).leftJoin(outer, eq(outer.base.baseId, sql`${top.topId} + 1`)).as('outer2');
+				const fromOuter2 = await db.select().from(outer2).orderBy(outer2.top.topId);
+
+				expectTypeOf(fromOuter2).toEqualTypeOf<
+					{ top: { topId: number }; outer: { base: { baseId: number | null }; sq: DeepRow } }[]
+				>();
+				expect(fromOuter2).toStrictEqual([
+					{ top: { topId: 1 }, outer: { base: { baseId: 2 }, sq: orphan } },
+					{ top: { topId: 2 }, outer: { base: { baseId: 3 }, sq: deepMissed } },
+					{ top: { topId: 3 }, outer: { base: { baseId: null }, sq: deepMissed } },
+				]);
+
+				const outer2Groups = await db.select({
+					post: outer2.outer.sq.post,
+					author: outer2.outer.sq.author,
+					title: outer2.outer.sq.post.title,
+					mixed: { title: outerPosts.title, sqTitle: outer2.outer.sq.post.title },
+				}).from(outerPosts).leftJoin(outer2, eq(outer2.top.topId, outerPosts.id)).orderBy(outerPosts.id);
+
+				expectTypeOf(outer2Groups).toEqualTypeOf<DeepGroups[]>();
+				expect(outer2Groups).toStrictEqual(deepProjected);
+
+				const deepCte = db.$with('deep_cte').as(
+					db.select().from(deepBase).leftJoin(sq, eq(sq.id, sql`${deepBase.baseId} + 1`)),
+				);
+				const fromDeepCte = await db.with(deepCte).select().from(deepCte).orderBy(deepCte.base.baseId);
+
+				expectTypeOf(fromDeepCte).toEqualTypeOf<DeepOuterRow[]>();
+				expect(fromDeepCte).toStrictEqual(deepRows);
+
+				const cteDeepGroups = await db.with(deepCte).select({
+					post: deepCte.sq.post,
+					author: deepCte.sq.author,
+					title: deepCte.sq.post.title,
+					mixed: { title: outerPosts.title, sqTitle: deepCte.sq.post.title },
+				}).from(outerPosts).leftJoin(deepCte, eq(deepCte.base.baseId, sql`${outerPosts.id} + 1`)).orderBy(
+					outerPosts.id,
+				);
+
+				expectTypeOf(cteDeepGroups).toEqualTypeOf<DeepGroups[]>();
+				expect(cteDeepGroups).toStrictEqual(deepProjected);
+
+				// JSON objects of deeply nested sources keep their nesting at any depth
+				const outerJson = await db.select({ object: sql.jsonObject(outer) }).from(outer).orderBy(outer.base.baseId);
+
+				expectTypeOf(outerJson).toEqualTypeOf<{ object: DeepOuterRow }[]>();
+				expect(outerJson).toStrictEqual(deepRows.map((object) => ({ object })));
+
+				const outer2Json = await db.select({ object: sql.jsonObject(outer2) }).from(outerPosts).leftJoin(
+					outer2,
+					eq(outer2.top.topId, sql`${outerPosts.id} + 2`),
+				).orderBy(outerPosts.id);
+
+				expectTypeOf(outer2Json).toEqualTypeOf<
+					{ object: { top: { topId: number | null }; outer: { base: { baseId: number | null }; sq: DeepRow } } }[]
+				>();
+				expect(outer2Json).toStrictEqual([
+					{ object: { top: { topId: 3 }, outer: { base: { baseId: null }, sq: deepMissed } } },
+					{ object: { top: { topId: null }, outer: { base: { baseId: null }, sq: deepMissed } } },
+					{ object: { top: { topId: null }, outer: { base: { baseId: null }, sq: deepMissed } } },
+				]);
+			});
+
 			test.concurrent(`Mappers - JsonObject: selection from subquery${jit ? ' - Jit mappers' : ''}`, async ({ createDB, push }) => {
 				const users = singlestoreTable((jit ? 'jo_sq_users_jit' : 'jo_sq_users') as 'jo_sq_users', (t) => ({
 					id: t.int('id').primaryKey(),
@@ -4702,6 +5244,34 @@ export function tests(test: Test) {
 					{ title: 'P1', author: first, wrapped: { title: 'P1', author: first } },
 					{ title: 'P2', author: first, wrapped: { title: 'P2', author: first } },
 					{ title: 'Orphan', author: none, wrapped: { title: 'Orphan', author: none } },
+				]);
+
+				// Nested selections of subqueries become nested objects
+				const nestedSq = db.select({
+					id: users.id,
+					profile: { name: users.name, createdAt: users.createdAt, meta: users.meta },
+				}).from(users).as('nested_sq');
+
+				const nested = await db.select({
+					title: posts.title,
+					author: sql.jsonObject(nestedSq),
+					wrapped: sql.jsonObject({ author: sql.jsonObject(nestedSq) }),
+				}).from(posts).leftJoin(nestedSq, eq(nestedSq.id, posts.authorId)).orderBy(posts.id);
+
+				type NestedAuthor = {
+					id: number | null;
+					profile: { name: string | null; createdAt: Date | null; meta: { tags: string[] } | null };
+				};
+				expectTypeOf(nested).toEqualTypeOf<
+					{ title: string; author: NestedAuthor; wrapped: { author: NestedAuthor } }[]
+				>();
+
+				const nestedFirst = { id: 1, profile: { name: 'First', createdAt: mappersDate, meta: { tags: ['a', 'b'] } } };
+				const nestedNone = { id: null, profile: { name: null, createdAt: null, meta: null } };
+				expect(nested).toStrictEqual([
+					{ title: 'P1', author: nestedFirst, wrapped: { author: nestedFirst } },
+					{ title: 'P2', author: nestedFirst, wrapped: { author: nestedFirst } },
+					{ title: 'Orphan', author: nestedNone, wrapped: { author: nestedNone } },
 				]);
 
 				const unaliased = db.select({ object: sql.jsonObject({ id: users.id }) }).from(users).as('unaliased');

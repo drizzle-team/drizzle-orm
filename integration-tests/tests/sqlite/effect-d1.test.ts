@@ -84,6 +84,8 @@ runCommonEffectSQLiteTests({
 		'Cross-table group never nullified - Jit mappers',
 		'Mappers: deep nullification',
 		'Mappers: deep nullification - Jit mappers',
+		'Mappers: nullability of nested selections',
+		'Mappers: nullability of nested selections - Jit mappers',
 
 		// Cloudflare workers environment doesn't support 'new Function(...)'
 		'Mappers: correct mappers enabled',

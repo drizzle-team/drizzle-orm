@@ -533,7 +533,7 @@ export class SQL<T = unknown> implements SQLWrapper<T> {
 		return this;
 	}
 
-	as(alias: string): SQL.Aliased<T>;
+	as(alias: string): SQL.Aliased<T, undefined>;
 	/**
 	 * @deprecated
 	 * Use ``sql<DataType>`query`.as(alias)`` instead.
@@ -543,14 +543,14 @@ export class SQL<T = unknown> implements SQLWrapper<T> {
 	 * @deprecated
 	 * Use ``sql<DataType>`query`.as(alias)`` instead.
 	 */
-	as<TData>(alias: string): SQL.Aliased<TData>;
-	as(alias?: string): SQL<T> | SQL.Aliased<T> {
+	as<TData>(alias: string): SQL.Aliased<TData, undefined>;
+	as(alias?: string): SQL<T> | SQL.Aliased<T, undefined> {
 		// TODO: remove with deprecated overloads
 		if (alias === undefined) {
 			return this;
 		}
 
-		return new SQL.Aliased(this, alias);
+		return new SQL.Aliased<T, undefined>(this, alias);
 	}
 
 	mapWith<
@@ -858,6 +858,18 @@ export type JsonObjectSelectionField = Column | SQL | SQL.Aliased | Subquery | J
 
 export type JsonObjectSelection = Record<string, JsonObjectSelectionField>;
 
+export type JsonObjectSourceSelection<TSelection> = string extends keyof TSelection ? JsonObjectSelection : {
+	[Key in keyof TSelection]: TSelection[Key] extends JsonObjectSelectionField ? TSelection[Key]
+		: TSelection[Key] extends { $drizzleTypeError: any } ? TSelection[Key]
+		: TSelection[Key] extends Record<string, any> ? JsonObject<
+				JsonObjectSourceSelection<TSelection[Key]> extends infer TNested extends JsonObjectSelection ? TNested
+					: JsonObjectSelection,
+				undefined,
+				undefined
+			>
+		: TSelection[Key];
+};
+
 export class JsonObject<
 	TSelection extends JsonObjectSelection = JsonObjectSelection,
 	TAlias extends string | undefined = string | undefined,
@@ -871,13 +883,28 @@ export class JsonObject<
 	constructor(readonly selection: TSelection, readonly alias?: TAlias, readonly origin?: TOrigin) {}
 
 	as<TAlias extends string>(alias: TAlias) {
-		return new JsonObject<TSelection, TAlias>(this.selection, alias);
+		return new JsonObject<TSelection, TAlias, undefined>(this.selection, alias);
+	}
+}
+
+/** Converts nested selections of subquery's or view's selection into nested JSON objects */
+function sourceJsonSelection(selection: Record<string, unknown>): JsonObjectSelection {
+	const result: JsonObjectSelection = {};
+	for (const key of Object.keys(selection)) {
+		const field = selection[key];
+		const kind = chunkKindOf(field);
+		if (kind !== chunkKinds.other && kind !== chunkKinds.table) {
+			result[key] = field as JsonObjectSelectionField;
+			continue;
+		}
+
+		// Table's columns are read through the table's proxy to keep their alias
+		const nested = field as Record<string, unknown>;
+		const keys = Object.keys(kind === chunkKinds.table ? (field as Table)[Table.Symbol.Columns] : nested);
+		result[key] = new JsonObject(sourceJsonSelection(Object.fromEntries(keys.map((k) => [k, nested[k]]))));
 	}
 
-	/** @internal - used to claim JSON object as subquery's or view's field */
-	bindToOrigin<TOrigin extends string | undefined>(origin: TOrigin, selection: TSelection = this.selection) {
-		return new JsonObject<TSelection, TAlias, TOrigin>(selection, this.alias, origin);
-	}
+	return result;
 }
 
 export type JsonArrayItem = Column | SQL | SQL.Aliased | Subquery | JsonObject | JsonArray<any, any, string>;
@@ -895,12 +922,7 @@ export class JsonArray<
 	constructor(readonly item: TItem, readonly alias?: TAlias, readonly origin?: TOrigin) {}
 
 	as<TAlias extends string>(alias: TAlias) {
-		return new JsonArray<TItem, TAlias>(this.item, alias);
-	}
-
-	/** @internal - used to claim JSON array as subquery's or view's field */
-	bindToOrigin<TOrigin extends string | undefined>(origin: TOrigin, item: TItem = this.item) {
-		return new JsonArray<TItem, TAlias, TOrigin>(item, this.alias, origin);
+		return new JsonArray<TItem, TAlias, undefined>(this.item, alias);
 	}
 }
 
@@ -1017,7 +1039,9 @@ export namespace sql {
 	 * await db.select({ id: posts.id, post: sql.jsonObject(posts) }).from(posts);
 	 * ```
 	 */
-	export function jsonObject<TTable extends Table>(table: TTable): JsonObject<TTable['_']['columns']>;
+	export function jsonObject<TTable extends Table>(
+		table: TTable,
+	): JsonObject<TTable['_']['columns'], undefined, undefined>;
 	/**
 	 * Builds a JSON object of all fields selected by `view`, keyed and nested the same way as view's selection.
 	 *
@@ -1028,7 +1052,11 @@ export namespace sql {
 	 */
 	export function jsonObject<TView extends View>(
 		view: TView,
-	): JsonObject<Assume<TView['_']['selectedFields'], JsonObjectSelection>, undefined, undefined>;
+	): JsonObject<
+		Assume<JsonObjectSourceSelection<TView['_']['selectedFields']>, JsonObjectSelection>,
+		undefined,
+		undefined
+	>;
 	/**
 	 * Builds a JSON object of all fields selected by `subquery`, keyed and nested the same way as subquery's selection.
 	 * Values are decoded the same way as directly selected fields
@@ -1046,14 +1074,18 @@ export namespace sql {
 	 */
 	export function jsonObject<TSubquery extends Subquery>(
 		subquery: TSubquery,
-	): JsonObject<Assume<TSubquery['_']['selectedFields'], JsonObjectSelection>, undefined, undefined>;
+	): JsonObject<
+		Assume<JsonObjectSourceSelection<TSubquery['_']['selectedFields']>, JsonObjectSelection>,
+		undefined,
+		undefined
+	>;
 	/**
 	 * Builds a JSON object of `selection`'s fields, keyed by `selection`'s keys.
 	 * Fields can be columns, `sql` expressions, scalar subqueries,
 	 * other JSON objects and JSON arrays (see {@link sql.jsonArray}).
 	 *
 	 * Must be aliased with `.as()` to be referenced from a subquery, view or CTE;
-	 * such reference is `null` as a whole if it's source is joined as nullable and has no matching row
+	 * such reference is `null` as a whole if its source is joined as nullable and has no matching row
 	 *
 	 * @example
 	 * ```ts
@@ -1084,24 +1116,38 @@ export namespace sql {
 	): JsonObject<JsonObjectSelection, undefined, undefined> {
 		const kind = chunkKindOf(source);
 		if (kind === chunkKinds.other) return new JsonObject(source as JsonObjectSelection);
+		if (kind === chunkKinds.table) {
+			return new JsonObject((source as Table)[Table.Symbol.Columns] as JsonObjectSelection);
+		}
 
+		// Fields are read through subquery's or view's selection proxy to preserve aliases
 		return new JsonObject(
-			(source as Exclude<typeof source, JsonObjectSelection>)[Table.Symbol.Columns] as JsonObjectSelection,
+			sourceJsonSelection(
+				kind === chunkKinds.subquery
+					? (source as Subquery)._.selectedFields
+					: (source as View)[ViewBaseConfig].selectedFields,
+			),
 		);
 	}
 
 	/**
 	 * Aggregates values of `item` across the rows of a query's group into a JSON array
 	 *
+	 * Rows of an outer-joined table without a match aggregate to `[null]` - aggregate in a scalar subquery or lateral join to get `[]` instead.
+	 *
 	 * @example
 	 * ```ts
 	 * // Aggregated across a group
-	 * await db.select({ id: users.id, titles: sql.jsonArray(posts.title) })
-	 *   .from(users)
-	 *   .leftJoin(posts, eq(posts.authorId, users.id))
-	 *   .groupBy(users.id);
+	 * await db.select({ authorId: posts.authorId, titles: sql.jsonArray(posts.title) })
+	 *   .from(posts)
+	 *   .groupBy(posts.authorId);
 	 *
-	 * // Aggregated in a scalar subquery
+	 * // Aggregated across all rows, `[]` if no rows match
+	 * await db.select({ titles: sql.jsonArray(posts.title) })
+	 *   .from(posts)
+	 *   .where(eq(posts.authorId, 1));
+	 *
+	 * // Aggregated in a scalar subquery, `[]` for users without posts
 	 * await db.select({
 	 *   id: users.id,
 	 *   posts: db.select({ posts: sql.jsonArray(sql.jsonObject(posts)).as('posts') })
@@ -1184,7 +1230,7 @@ export type SqlCommenterInput = Record<
 >;
 
 export namespace SQL {
-	export class Aliased<T = unknown> implements SQLWrapper<T> {
+	export class Aliased<T = unknown, TOrigin extends string | undefined = string | undefined> implements SQLWrapper<T> {
 		static readonly [entityKind]: string = 'SQL.Aliased';
 
 		static [Symbol.hasInstance](value: unknown): boolean {
@@ -1194,25 +1240,30 @@ export namespace SQL {
 		declare _: {
 			brand: 'SQL.Aliased';
 			type: T;
+			origin: TOrigin;
 		};
 
 		/** @internal */
 		isSelectionField = false;
-		/** @internal */
-		origin?: string;
 
+		/**
+		 * @param origin - alias of the subquery or view the field is selected from
+		 */
 		constructor(
 			readonly sql: SQL<T>,
 			readonly fieldAlias: string,
+			readonly origin?: TOrigin,
 		) {}
 
 		getSQL(): SQL<T> {
 			return this.sql as SQL<T>;
 		}
 
-		/** @internal */
-		clone() {
-			return new Aliased<T>(this.sql, this.fieldAlias);
+		/** @internal - used to claim field as subquery's or view's selection field, referenced by its alias */
+		bindToOrigin<TOrigin extends string | undefined>(origin: TOrigin): Aliased<T, TOrigin> {
+			const bound = new Aliased<T, TOrigin>(this.sql, this.fieldAlias, origin);
+			bound.isSelectionField = true;
+			return bound;
 		}
 	}
 }

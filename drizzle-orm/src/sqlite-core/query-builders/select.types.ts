@@ -18,6 +18,7 @@ import type {
 	JoinNullability,
 	JoinType,
 	MapColumnsToTableAlias,
+	MapSelectionToAlias,
 	SelectMode,
 	SelectResult,
 	SetOperator,
@@ -46,7 +47,7 @@ export type BuildAliasTable<TTable extends SQLiteTable | View, TAlias extends st
 	: TTable extends View ? SQLiteViewWithSelection<
 			UpdateViewConfig<TTable['_'], {
 				name: TAlias;
-				selectedFields: MapColumnsToTableAlias<TTable['_']['selectedFields'], TAlias, 'sqlite'>;
+				selectedFields: MapSelectionToAlias<TTable['_']['selectedFields'], TAlias, 'sqlite'>;
 				isAlias: true;
 			}>
 		>

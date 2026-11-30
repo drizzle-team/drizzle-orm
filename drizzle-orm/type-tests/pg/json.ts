@@ -84,6 +84,41 @@ type User = { id: number; name: string; bio: string | null; role: 'admin' | 'use
 	>;
 }
 
+// Nested selections of subqueries and views become nested objects
+{
+	const sq = db.select({
+		id: users.id,
+		profile: { name: users.name, bio: users.bio, upper: sql<string>`upper(${users.name})`.as('upper') },
+	}).from(users).as('nested_sq');
+
+	type Nested = { id: number; profile: { name: string; bio: string | null; upper: string } };
+
+	const res = await db.select({
+		object: sql.jsonObject(sq),
+		wrapped: sql.jsonObject({ object: sql.jsonObject(sq) }),
+		array: sql.jsonArray(sql.jsonObject(sq)),
+	}).from(sq);
+
+	Expect<Equal<typeof res, { object: Nested; wrapped: { object: Nested }; array: Nested[] }[]>>;
+
+	// Fields of a nullable joined source are nullable, including aliased SQL - objects aren't
+	const left = await db.select({ object: sql.jsonObject(sq) }).from(posts).leftJoin(sq, eq(sq.id, posts.authorId));
+
+	Expect<
+		Equal<typeof left, {
+			object: { id: number | null; profile: { name: string | null; bio: string | null; upper: string | null } };
+		}[]>
+	>;
+
+	const view = pgView('json_nested_view').as((qb) =>
+		qb.select({ id: users.id, profile: { name: users.name, role: users.role } }).from(users)
+	);
+
+	const ofView = await db.select({ object: sql.jsonObject(view) }).from(view);
+
+	Expect<Equal<typeof ofView, { object: { id: number; profile: { name: string; role: 'admin' | 'user' } } }[]>>;
+}
+
 // Aliased objects
 {
 	const res = await db.select({
@@ -163,6 +198,42 @@ type User = { id: number; name: string; bio: string | null; role: 'admin' | 'use
 			typeof unaliased.object,
 			DrizzleTypeError<'You cannot reference this field without assigning it an alias first - use `.as(<alias>)`'>
 		>
+	>;
+}
+
+// Scalar subqueries in objects and arrays selected from subqueries
+{
+	const sq = db.select({
+		id: users.id,
+		object: sql.jsonObject({
+			name: users.name,
+			postCount: db.select({ count: count().as('count') }).from(posts).where(eq(posts.authorId, users.id)).as(
+				'post_count',
+			),
+		}).as('object'),
+		array: sql.jsonArray(
+			sql.jsonObject({
+				title: db.select({ title: posts.title }).from(posts).where(eq(posts.authorId, users.id)).as('title'),
+			}),
+		).as('array'),
+	}).from(users).as('sq');
+
+	const res = await db.select({ id: posts.id, sq: { object: sq.object, array: sq.array }, json: sql.jsonObject(sq) })
+		.from(posts).leftJoin(sq, eq(sq.id, posts.authorId));
+
+	Expect<
+		Equal<typeof res, {
+			id: number;
+			sq: {
+				object: { name: string; postCount: number | null };
+				array: { title: string | null }[];
+			} | null;
+			json: {
+				id: number | null;
+				object: { name: string; postCount: number | null } | null;
+				array: { title: string | null }[] | null;
+			};
+		}[]>
 	>;
 }
 

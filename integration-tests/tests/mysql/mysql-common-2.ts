@@ -86,7 +86,7 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 			city: {
 				id: cities.id,
 				name: cities.name,
-				nameUpper: sql<string>`upper(${cities.name})`,
+				nameUpper: sql<string | null>`upper(${cities.name})`,
 			},
 		}).from(users)
 			.leftJoin(cities, eq(users.cityId, cities.id));
@@ -662,7 +662,10 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 			.leftJoin(cities, (cols) => eq(cols.cityId, cols.userId));
 
 		Expect<
-			Equal<{ userId: number; name: string; userCity: string; cityId: number; cityName: string }[], typeof result>
+			Equal<
+				{ userId: number; name: string; userCity: string; cityId: number | null; cityName: string | null }[],
+				typeof result
+			>
 		>;
 
 		expect(result).toEqual([

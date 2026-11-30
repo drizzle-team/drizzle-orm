@@ -14,6 +14,7 @@ import type {
 	JoinNullability,
 	JoinType,
 	MapColumnsToTableAlias,
+	MapSelectionToAlias,
 	SelectMode,
 	SelectResult,
 	SetOperator,
@@ -47,7 +48,7 @@ export type BuildAliasTable<TTable extends MsSqlTable | MsSqlView, TAlias extend
 	: TTable extends View ? MsSqlViewWithSelection<
 			UpdateViewConfig<TTable['_'], {
 				name: TAlias;
-				selectedFields: MapColumnsToTableAlias<TTable['_']['selectedFields'], TAlias, 'mssql'>;
+				selectedFields: MapSelectionToAlias<TTable['_']['selectedFields'], TAlias, 'mssql'>;
 				isAlias: true;
 			}>
 		>

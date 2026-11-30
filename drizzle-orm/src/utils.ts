@@ -39,7 +39,11 @@ export function resolveNullableObjectPaths(
 		}
 		let tableName: string;
 		if (fieldType === 'Column') tableName = getTableName(field.table);
-		else if ((fieldType === 'JsonObject' || fieldType === 'JsonArray') && field.origin !== undefined) {
+		else if (
+			(fieldType === 'SQL.Aliased' || fieldType === 'JsonObject' || fieldType === 'JsonArray')
+			&& field.origin !== undefined
+		) {
+			// fields selected from a subquery or view
 			tableName = field.origin;
 		} else continue;
 		const current = tableOf.get(key);
@@ -50,7 +54,7 @@ export function resolveNullableObjectPaths(
 	const result: string[] = [];
 	for (const key of order) {
 		const table = tableOf.get(key);
-		// sql field only group remains not nullable due to lack of table to be bound to
+		// group of `sql` fields not selected from a subquery or view remains not nullable due to lack of source
 		if (typeof table === 'string' && !joinsNotNullableMap[table]) result.push(key);
 	}
 
