@@ -44,6 +44,16 @@ export interface MigrationRunner {
 	atomically(statements: SQL[]): unknown;
 }
 
+/** The database's own message of a failed statement: the innermost error of the `cause` chain */
+export function databaseErrorMessage(error: unknown): string {
+	let current = error;
+	// const reason = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+	// 	return reason instanceof Error ? reason.message : String(reason);
+
+	while (current instanceof Error && current.cause instanceof Error) current = current.cause;
+	return current instanceof Error ? current.message : String(current);
+}
+
 /** Gives the rows of an array-mode query as objects of `columns` */
 export const arrayRowsToObjects = (rows: unknown[][], columns: string[]): Record<string, unknown>[] =>
 	rows.map((row) => {

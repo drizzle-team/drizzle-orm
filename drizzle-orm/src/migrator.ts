@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs, { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { formatToMillis } from './migrator.utils.ts';
+import { formatToMillis, NO_TRANSACTION_DIRECTIVE } from './migrator.utils.ts';
 
 export interface KitConfig {
 	out: string;
@@ -22,6 +22,10 @@ export interface MigrationMeta {
 	hash: string;
 	bps: boolean;
 	name: string;
+	/** The file starts with {@link NO_TRANSACTION_DIRECTIVE}: its statements run one by one, without a transaction */
+	noTransaction?: boolean;
+	/** Hashes of the statements of a migration without a transaction, as `st<num>:<sha256>` */
+	statementHashes?: string[];
 }
 
 export interface MigrationFromJournalConfig {
@@ -86,14 +90,17 @@ export function readMigrationFiles(config: MigrationConfig): MigrationMeta[] {
 
 		const millis = formatToMillis(migrationDate);
 
-		migrationQueries.push({
+		const meta: MigrationMeta = {
 			sql: result,
 			bps: true,
 			noTransaction,
 			folderMillis: millis,
 			hash: crypto.createHash('sha256').update(query).digest('hex'),
 			name: migration.name,
-		});
+		};
+		// Hashed here, where `node:crypto` is: the migrator itself also runs where it isn't
+		if (noTransaction) meta.statementHashes = hashStatements(meta);
+		migrationQueries.push(meta);
 	}
 
 	return migrationQueries;

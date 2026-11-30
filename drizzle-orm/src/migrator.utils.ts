@@ -4,6 +4,10 @@ export interface MigrationMeta {
 	hash: string;
 	bps: boolean;
 	name: string;
+	/** The file starts with {@link NO_TRANSACTION_DIRECTIVE}: its statements run one by one, without a transaction */
+	noTransaction?: boolean;
+	/** Hashes of the statements of a migration without a transaction, as `st<num>:<sha256>` */
+	statementHashes?: string[];
 }
 
 export const NO_TRANSACTION_DIRECTIVE = '-- drizzle:no-transaction';

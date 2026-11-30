@@ -7,6 +7,8 @@ export interface QueryRuntime {
 	suspend(body: () => unknown): unknown;
 	/** Chained execution: executes `next` with `first`'s returned data after `first` succeeds */
 	chain(first: unknown, next: (value: any) => unknown): unknown;
+	/** Like {@link chain}, and executes `onFailure` with `first`'s error if `first` fails */
+	match(first: unknown, onSuccess: (value: any) => unknown, onFailure: (error: unknown) => unknown): unknown;
 	/**
 	 * Run `body` without waiting for it if possible in runtime
 	 *
@@ -98,14 +100,30 @@ export function* perform<A>(value: unknown): QueryProgram<A> {
 	return yield value;
 }
 
-/** Runs the program `body` creates on `runtime`, returning what the runtime runs */
 export function runProgram<A>(runtime: QueryRuntime, body: () => QueryProgram<A>): unknown {
 	return runtime.suspend(() => {
 		const program = body();
-		const step = (input?: unknown): unknown => {
-			const next = program.next(input);
-			return next.done ? next.value : runtime.chain(next.value, step);
+		// Failures thrown into the program. One it doesn't catch, or rethrows, fails the run as the runtime's failure
+		const failures = new Set<unknown>();
+
+		const step = (resume: () => IteratorResult<unknown, A>): unknown => {
+			let next: IteratorResult<unknown, A>;
+			try {
+				next = resume();
+			} catch (error) {
+				if (!failures.has(error)) throw error;
+				return runtime.attempt(() => {
+					throw error;
+				}, () => error);
+			}
+			if (next.done) return next.value;
+
+			return runtime.match(next.value, (value) => step(() => program.next(value)), (error) => {
+				failures.add(error);
+				return step(() => program.throw(error));
+			});
 		};
-		return step();
+
+		return step(() => program.next());
 	});
 }

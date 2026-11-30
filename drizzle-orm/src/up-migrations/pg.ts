@@ -6,11 +6,11 @@ import type { MigrationRunner } from './utils.ts';
 
 /**
  * The migrator's view of an async database. `mode` is how it runs statements atomically:
- * batch - neon http, execute - xata http (no transactions: one by one), transaction - all others
+ * batch - neon http, transaction - all others
  */
 export function pgMigrationRunner(
 	db: PgAsyncDatabase<PgQueryResultHKT, any>,
-	mode: 'transaction' | 'batch' | 'execute' = 'transaction',
+	mode: 'transaction' | 'batch' = 'transaction',
 ): MigrationRunner {
 	return asyncMigrationRunner(
 		{
@@ -26,10 +26,6 @@ export function pgMigrationRunner(
 				await database.batch(
 					statements.map((s) => database.execute(s)) as unknown as [BatchItem<'pg'>, ...BatchItem<'pg'>[]],
 				);
-			}
-			: mode === 'execute'
-			? async (statements) => {
-				for (const statement of statements) await db.session.execute(statement);
 			}
 			: undefined,
 	);

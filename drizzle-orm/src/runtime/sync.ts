@@ -4,6 +4,8 @@ import { type QueryProgram, type QueryRuntime, runProgram } from './core.ts';
 export const syncQueryRuntime: QueryRuntime = {
 	suspend: (body) => body(),
 	chain: (first, next) => next(first),
+	// A failure is thrown when the program builds the query, inside the program already
+	match: (first, onSuccess) => onSuccess(first),
 	detach: (work) => work(),
 	attempt(run, onError) {
 		try {

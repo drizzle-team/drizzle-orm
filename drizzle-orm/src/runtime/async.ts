@@ -16,6 +16,7 @@ export const asyncQueryRuntime: QueryRuntime = {
 		}
 	},
 	chain: (first, next) => isThenable(first) ? first.then(next) : next(first),
+	match: (first, onSuccess, onFailure) => isThenable(first) ? first.then(onSuccess, onFailure) : onSuccess(first),
 	detach: (work) => {
 		work();
 	},
