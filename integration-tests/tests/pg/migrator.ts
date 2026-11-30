@@ -129,6 +129,8 @@ export function tests(
 ) {
 	describe('migrator', () => {
 		test.beforeEach(async ({ db }) => {
+			await db.execute(sql`drop schema if exists public cascade`);
+			await db.execute(sql`create schema public`);
 			await db.execute(sql`drop schema if exists ${sql.identifier(migrationsSchema)} cascade`);
 			await db.execute(sql`drop schema if exists ${sql.identifier(dataSchema)} cascade`);
 		});

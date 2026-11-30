@@ -234,9 +234,9 @@ export function* prepareMigrate(
 			runner.execute(sql`
 				CREATE TABLE IF NOT EXISTS ${qualifiedMigrationsTable} (
 					id SERIAL PRIMARY KEY,
-					hash text NOT NULL,
-					created_at bigint,
 					name text,
+					created_at bigint,
+					hash text NOT NULL,
 					applied_at timestamp with time zone DEFAULT now(),
 					error_statement text,
 					error text,
@@ -280,7 +280,7 @@ export function* applyMigration(
 	runner: MigrationRunner,
 	{ dbMigrations, qualifiedMigrationsTable: table }: PreparedMigrations,
 ): QueryProgram<void> {
-	if (migration.noTransaction) {
+	if (!migration.noTransaction) {
 		yield* perform(runner.atomically([...migration.sql.map((it) => sql.raw(it)), recordApplied(table, migration)]));
 		return;
 	}
