@@ -20,25 +20,23 @@ const errorMessage = (error: unknown): string => {
 const effectDriver = <TEffectHKT extends QueryEffectHKTBase>(
 	session: PgEffectSession<TEffectHKT>,
 	runPromise: <A, E>(effect: Effect.Effect<A, E, TEffectHKT['context']>) => Promise<A>,
-): PgMigrateDriver => {
-	const queries: Pick<PgMigrateDriver, 'rows' | 'run' | 'errorMessage'> = {
-		rows: <T>(query: Parameters<PgMigrateDriver['rows']>[0]) => runPromise(session.objects<T>(query)) as Promise<T[]>,
-		run: (query) => runPromise(session.execute(query)),
-		errorMessage,
-	};
-	return {
-		...queries,
-		...postgresTable(queries),
-		atomic: (list) =>
-			runPromise(
-				session.transaction((tx) =>
-					Effect.gen(function*() {
-						for (const query of list) yield* tx.execute(query);
-					})
-				),
+): PgMigrateDriver => ({
+	rows: <T>(query: Parameters<PgMigrateDriver['rows']>[0]) => runPromise(session.objects<T>(query)) as Promise<T[]>,
+	errorMessage,
+	run: (query) => runPromise(session.execute(query)),
+
+	columnsShape: postgresTable.columnsShape,
+	nextId: postgresTable.nextId,
+
+	atomic: (list) =>
+		runPromise(
+			session.transaction((tx) =>
+				Effect.gen(function*() {
+					for (const query of list) yield* tx.execute(query);
+				})
 			),
-	};
-};
+		),
+});
 
 /** effect-postgres and effect-pglite */
 export const migrate = Effect.fn('migrate')(function*<TEffectHKT extends QueryEffectHKTBase>(

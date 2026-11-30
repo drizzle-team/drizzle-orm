@@ -7,7 +7,10 @@ export interface MigrationRow {
 	applied_at: string | Date | null;
 	error_statement: string | null;
 	error: string | null;
-	/** Hashes of the applied statements while the migration is partially applied, null once it's fully applied */
+	/**
+	 * Hashes of the applied statements while the migration is partially applied, null once it's fully applied.
+	 * In the database it's json text
+	 */
 	applied_statements: string[] | null;
 }
 
@@ -23,5 +26,5 @@ export const drizzleMigrationsTable: { [K in keyof MigrationRow]: K } = {
 	applied_statements: 'applied_statements',
 };
 
-// The common type that every driver returns from its `getMigrations`
+// What `migrate` reads from the migrations table
 export type DbMigration = Pick<MigrationRow, 'id' | 'name' | 'created_at' | 'hash' | 'applied_statements'>;

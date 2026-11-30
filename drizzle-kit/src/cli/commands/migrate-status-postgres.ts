@@ -13,7 +13,6 @@ const readMigrationRows = async (
 	db: DB,
 	schema: string,
 	table: string,
-	driver?: 'dsql',
 ): Promise<MigrationRow[] | 'old_format'> => {
 	const columns = await db.query<{ column_name: string }>(
 		`select 
@@ -27,12 +26,6 @@ const readMigrationRows = async (
 	const appliedStatements = columns.find((it) => it.column_name === drizzleMigrationsTable.applied_statements);
 	if (!appliedStatements) return 'old_format';
 
-	// Read as json text, like `migrate` does: clients can return `text[]` as the string '{a,b}'. On DSQL it's already json text
-	const appliedStatementsColumn = identifier(drizzleMigrationsTable.applied_statements);
-	const appliedStatementsJson = driver === 'dsql'
-		? appliedStatementsColumn
-		: `array_to_json(${appliedStatementsColumn})::text`;
-
 	const rows = await db.query<Omit<MigrationRow, 'applied_statements'> & { applied_statements: string | null }>(
 		`select
 			${identifier(drizzleMigrationsTable.id)},
@@ -42,7 +35,7 @@ const readMigrationRows = async (
 			${identifier(drizzleMigrationsTable.applied_at)},
 			${identifier(drizzleMigrationsTable.error)},
 			${identifier(drizzleMigrationsTable.error_statement)},
-			${appliedStatementsJson} as ${appliedStatementsColumn}
+			${identifier(drizzleMigrationsTable.applied_statements)}
 		from ${identifier(schema)}.${identifier(table)} order by ${identifier(drizzleMigrationsTable.id)}`,
 	);
 
@@ -59,9 +52,8 @@ const readMigrationRows = async (
 export const handle = async (
 	db: DB,
 	config: { migrationsFolder: string; migrationsTable: string; migrationsSchema: string },
-	driver?: 'dsql',
 ) => {
-	const rows = await readMigrationRows(db, config.migrationsSchema, config.migrationsTable, driver);
+	const rows = await readMigrationRows(db, config.migrationsSchema, config.migrationsTable);
 	if (rows === 'old_format') {
 		humanLog(
 			`[${chalk.yellow('i')}] The migrations table has an old format`,
@@ -70,39 +62,52 @@ export const handle = async (
 	}
 
 	const local = readMigrationFiles({ migrationsFolder: config.migrationsFolder });
+	// In the order `migrate` runs them, by folder name. A partially applied one continues after its last applied
+	// statement, and `migrate` stops at the first one that fails
 	const pending = getMigrationsToRun({ localMigrations: local, dbMigrations: rows });
+	const isPending = new Set(pending.map((it) => it.name));
 
 	const dbRowOf = new Map(rows.map((it) => [it.name, it]));
 	// How many statements of a partially applied migration are applied, null for any other migration
 	const progressOf = (name: string) => dbRowOf.get(name)?.applied_statements?.length ?? null;
 
-	const current = local.filter((it) => dbRowOf.has(it.name)).at(-1);
+	// The newest migration with a row can be partially applied, so it's not the current version
+	const fullyApplied = local.filter((it) => !isPending.has(it.name)).at(-1);
 	const next = pending[0];
-
-	const currentApplied = current ? progressOf(current.name) : null;
 	const nextApplied = next ? progressOf(next.name) : null;
+	const partial = pending.filter((it) => progressOf(it.name) !== null);
 
 	const status = pending.length === 0 ? chalk.green('OK') : chalk.yellow('PENDING');
 	humanLog(`Migration status: ${status}`);
+	humanLog(`  Current fully applied version: ${fullyApplied ? chalk.cyan(fullyApplied.name) : 'none'}`);
 	humanLog(
-		`  Current version: ${current ? chalk.cyan(current.name) : 'no migration applied yet'}`
-			+ (current && currentApplied !== null
-				? ` (${currentApplied} of ${current.sql.length} statements applied)`
-				: ''),
-	);
-	humanLog(
-		`  Next version:    ${next ? chalk.cyan(next.name) : 'already at the latest version'}`
+		`  Next version to apply:         ${next ? chalk.cyan(next.name) : 'none'}`
 			+ (next && nextApplied !== null
 				? ` (${next.sql.length - nextApplied} of ${next.sql.length} statements left)`
 				: ''),
 	);
-	humanLog(`  Applied:         ${local.length - pending.length}`);
-	humanLog(`  Pending:         ${pending.length}`);
+	humanLog(`  Applied:                       ${local.length - pending.length}`);
+	humanLog(
+		`  Pending:                       ${pending.length}`
+			+ (partial.length > 0 ? ` (${partial.length} partially applied)` : ''),
+	);
 
-	for (const row of rows) {
-		if (row.applied_statements === null || row.error === null) continue;
-		humanLog(`\nThe last attempt to apply ${chalk.cyan(row.name)} failed:`);
-		humanLog(`  SQL:   ${row.error_statement?.trim()}`);
-		humanLog(`  ${chalk.red('ERROR:')} ${row.error}`);
+	if (pending.length === 0) return;
+
+	humanLog('\nPending, in the order migrate runs them:');
+	for (const migration of pending) {
+		const applied = progressOf(migration.name);
+		// A migration of a merged branch: it runs after a newer one
+		const outOfOrder = fullyApplied !== undefined && local.indexOf(migration) < local.indexOf(fullyApplied);
+		humanLog(
+			`  ${chalk.cyan(migration.name)}: `
+				+ (applied === null ? 'not started' : `${applied} of ${migration.sql.length} statements applied`)
+				+ (outOfOrder ? chalk.yellow(`, out of order: sorts before ${fullyApplied.name}`) : ''),
+		);
+
+		const row = dbRowOf.get(migration.name);
+		if (applied === null || !row?.error) continue;
+		humanLog(`    Failed at: ${row.error_statement?.trim()}`);
+		humanLog(`    ${chalk.red('ERROR:')} ${row.error}`);
 	}
 };

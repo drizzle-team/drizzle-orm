@@ -21,15 +21,9 @@ export interface PgMigrateDriver {
 	/** The database's own message of an error thrown by `run` */
 	errorMessage(error: unknown): string;
 
-	/** Reads the migrations table in the form of this driver and returns the common one */
-	getMigrations(table: SQL): Promise<DbMigration[]>;
-	/** Value for this driver's `applied_statements` column
-	 * DSQL does not have array columns, so it is stored as json text */
-	parseAppliedStatements(hashes: string[]): SQL;
-
 	/** Types of the columns that differ between the drivers
 	 * DSQL does not have SERIAL */
-	columnsShape: { id: SQL; applied_statements: SQL };
+	columnsShape: { id: SQL };
 	/** Value of `id` for a new row, when the database doesn't generate it
 	 * DSQL */
 	nextId?(table: SQL): SQL;
@@ -48,6 +42,26 @@ export const column = (name: keyof Columns) => sql.identifier(drizzleMigrationsT
 
 const tableOf = (migrationsSchema: string, migrationsTable: string): SQL =>
 	sql`${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)}`;
+
+// `applied_statements` is json text: every client returns it as a string, and DSQL has no array columns
+const appliedStatementsValue = (hashes: string[]): SQL => sql`${JSON.stringify(hashes)}`;
+
+const getMigrations = async (driver: PgMigrateDriver, table: SQL): Promise<DbMigration[]> => {
+	const rows = await driver.rows<Omit<DbMigration, 'applied_statements'> & { applied_statements: string | null }>(
+		sql`select
+				${column('id')},
+				${column('name')},
+				${column('created_at')},
+				${column('hash')},
+				${column('applied_statements')}
+			from ${table}`,
+	);
+	return rows.map((it) => ({
+		...it,
+		id: Number(it.id),
+		applied_statements: it.applied_statements === null ? null : JSON.parse(it.applied_statements),
+	}));
+};
 
 const insertToMigrationsTable = (
 	driver: PgMigrateDriver,
@@ -154,7 +168,7 @@ const upToV2 = async (driver: PgMigrateDriver, table: SQL) => {
 		sql`ALTER TABLE ${table} 
 				ADD COLUMN IF NOT EXISTS ${column('error_statement')} text, 
 				ADD COLUMN IF NOT EXISTS ${column('error')} text, 
-				ADD COLUMN IF NOT EXISTS ${column('applied_statements')} ${driver.columnsShape.applied_statements}`,
+				ADD COLUMN IF NOT EXISTS ${column('applied_statements')} text`,
 	);
 };
 
@@ -211,21 +225,12 @@ export async function prepareMigrate(driver: PgMigrateDriver, config: MigrationC
 				${column('applied_at')} timestamp with time zone DEFAULT now(),
 				${column('error_statement')} text,
 				${column('error')} text,
-				${column('applied_statements')} ${driver.columnsShape.applied_statements}
+				${column('applied_statements')} text
 			)
 		`);
 	}
 
-	const dbMigrations = await driver.getMigrations(table);
-
-	const partial = dbMigrations.filter((m) => m.applied_statements && m.applied_statements.length > 0);
-	if (partial.length > 1) {
-		throw new Error(
-			`Found ${partial.length} partially applied migrations: ${partial.map((m) => `"${m.name}"`).join(', ')}. `
-				+ `Only one migration can be partially applied at a time. Finish or revert all of them but one by hand, and update their rows in `
-				+ `"${migrationsSchema}"."${migrationsTable}": set "applied_statements" to null if you finished the migration, or delete the row if you reverted it`,
-		);
-	}
+	const dbMigrations = await getMigrations(driver, table);
 
 	return { localMigrations, dbMigrations, migrationsTable, migrationsSchema };
 }
@@ -284,7 +289,7 @@ export async function applyMigration(
 					created_at: sql`${migration.folderMillis}`,
 					hash: sql`${migration.hash}`,
 					applied_at: sql`null`,
-					applied_statements: driver.parseAppliedStatements([]),
+					applied_statements: appliedStatementsValue([]),
 				})
 			} returning ${column('id')}`,
 		);
@@ -313,7 +318,7 @@ export async function applyMigration(
 			updateMigrationsTable(table, id, {
 				error_statement: sql`null`,
 				error: sql`null`,
-				applied_statements: driver.parseAppliedStatements(hashes.slice(0, i + 1)),
+				applied_statements: appliedStatementsValue(hashes.slice(0, i + 1)),
 			}),
 		);
 	}
@@ -354,6 +359,9 @@ export async function migrate(
 		return;
 	}
 
+	// By folder name, and the run stops at the first failure. drizzle-kit names a migration after its parents, so a
+	// migration never runs before the one it was made from. Several partially applied migrations (from branches that
+	// were merged) each continue after their last applied statement
 	for (const migration of getMigrationsToRun({ localMigrations, dbMigrations })) {
 		await applyMigration(driver, migration, prepared);
 	}
