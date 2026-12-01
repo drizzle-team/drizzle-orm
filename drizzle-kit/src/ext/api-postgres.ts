@@ -21,6 +21,7 @@ import type {
 	View,
 } from '../dialects/postgres/ddl';
 import { createDDL, fromEntities, interimToDDL } from '../dialects/postgres/ddl';
+import type { MigrationsFolder } from '../dialects/postgres/folder';
 import type {
 	AnyDeltaPostgresSnapshot,
 	PostgresBaseSnapshot,
@@ -89,7 +90,7 @@ export const generateDrizzleJson = async (
 // Returns the SQL statements that turn `prev` into `cur`, the snapshot that the migrations folder stores for them,
 // and the hints that the run applied. Each argument is a schema state or a full state of an older format, and `prev`
 // is usually the result of `reconstruct`. If `prev` is not given or has the origin id, the snapshot is a base
-// snapshot. Otherwise it is a diff snapshot with `prev` as its parent.
+// snapshot. Otherwise it is a diff snapshot. Its parents are the `leafIds` of `prev`, or only `prev` without them.
 export const generateMigration = async (
 	prev: PostgresSchemaState | Record<string, any> | null | undefined,
 	cur: PostgresSchemaState | Record<string, any>,
@@ -109,7 +110,9 @@ export const generateMigration = async (
 		);
 	}
 	const parent = prev ? upState(prev).snapshot : undefined;
-	const parentId = parent && parent.id !== originUUID ? parent.id : undefined;
+	// `upState` does not return `leafIds`, so they come from `prev` itself.
+	const leafIds: string[] = prev?.leafIds ?? (parent ? [parent.id] : []);
+	const parentIds = leafIds.filter((it) => it !== originUUID);
 	const to = fromEntities(upState(cur).snapshot.ddl);
 
 	return runWithApiHints(options?.hints ?? [], async (hints) => {
@@ -140,11 +143,11 @@ export const generateMigration = async (
 			: diff;
 		const header = { version: latestVersion, dialect: 'postgres', id: randomUUID() } as const;
 		// Every branch of a folder shares its only base, so the conflict check never compares the footprints of a base.
-		const snapshot: PostgresSnapshot = parentId
+		const snapshot: PostgresSnapshot = parentIds.length > 0
 			? {
 				type: 'diff',
 				...header,
-				prevIds: [parentId],
+				prevIds: parentIds,
 				footprints: footprintsOf(groupedStatements),
 				deltas: diff.deltas,
 			}
@@ -336,10 +339,13 @@ const upState = (it: Record<string, any>): { snapshot: PostgresSchemaState; hint
 	return { snapshot: schemaState(latest.id, latest.prevIds, latest.ddl), hints };
 };
 
-// Reconstructs the schema state of snapshot `id`, or of the only leaf when `id` is not given. `files` maps each
-// migration folder name to the parsed JSON of its snapshot.json.
+// Reconstructs the schema state of snapshot `id`. Without `id`, it reconstructs the state that the next migration
+// starts from: the state of the only leaf, or the combined state of several leaves. It throws when the branches of
+// the leaves conflict. `files` maps each migration folder name to the parsed JSON of its snapshot.json.
 export const reconstruct = async (files: Record<string, unknown>, id?: string): Promise<PostgresSchemaState> => {
-	const { assertHistory, leafFolders, loadFolder, stateOf, validFiles } = await import('../dialects/postgres/folder');
+	const { assertHistory, combinedState, loadFolder, stateOf, validFiles } = await import(
+		'../dialects/postgres/folder'
+	);
 
 	// `entries` are sorted by folder name, because a merge applies the rest of its history in that order.
 	const entries = Object.keys(files).sort().map((folder) => ({ folder, path: folder, raw: files[folder] }));
@@ -354,22 +360,39 @@ export const reconstruct = async (files: Record<string, unknown>, id?: string): 
 	assertHistory(entries);
 	const migrations = loadFolder(validFiles(entries));
 
-	if (id === undefined) {
-		const leaves = leafFolders(migrations);
-		if (leaves.length === 0) {
-			throw new Error('The migrations folder has no snapshots. Pass the snapshot files of at least one migration.');
-		}
-		if (leaves.length > 1) {
-			throw new Error(
-				`The migrations folder has ${leaves.length} leaf snapshots: ${leaves.join(', ')}. `
-					+ 'Pass the id of the snapshot to reconstruct, or run generate to merge the leaves.',
-			);
-		}
-		[id] = migrations.leafIds;
+	if (id !== undefined) {
+		const state = stateOf(migrations, id);
+		return schemaState(id, migrations.snapshots.get(id)!.prevIds, state.entities.list());
 	}
 
-	const state = stateOf(migrations, id);
-	return schemaState(id, migrations.snapshots.get(id)!.prevIds, state.entities.list());
+	const { leafIds } = migrations;
+	if (leafIds.length === 0) {
+		throw new Error('The migrations folder has no snapshots. Pass the snapshot files of at least one migration.');
+	}
+	if (leafIds.length > 1) await assertNoConflicts(migrations);
+	const state = combinedState(migrations);
+	const { prevIds } = migrations.snapshots.get(leafIds[0])!;
+	return { ...schemaState(leafIds[0], prevIds, state.entities.list()), leafIds };
+};
+
+const assertNoConflicts = async ({ files }: MigrationsFolder) => {
+	const { postgresCommutativity } = await import('../dialects/postgres/commutativity');
+	const { conflictError } = await import('../cli/commands/check');
+	const { CheckCliError } = await import('../cli/errors');
+
+	// The report names the directory of each `path`, so `path` must be a file in the migration folder.
+	const inputs = files.map(({ folder, snapshot }) => ({ path: `${folder}/snapshot.json`, snapshot }));
+	const report = await postgresCommutativity.detectNonCommutative(inputs);
+	if (report.conflicts.length === 0) return;
+
+	const { humanMessage, meta } = conflictError(report);
+	throw new CheckCliError(
+		'conflicts',
+		`${humanMessage}\n\nTo fix the conflicts, choose one branch and delete its conflicting migrations together with `
+			+ 'every migration that follows them. Then generate these migrations again. Every database that already ran '
+			+ 'a deleted migration must be reset.',
+		meta,
+	);
 };
 
 const isFullState = (raw: unknown): raw is Record<string, any> =>

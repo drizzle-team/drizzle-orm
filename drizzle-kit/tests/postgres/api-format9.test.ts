@@ -252,6 +252,7 @@ test('reconstruct rebuilds any snapshot of a linear folder, and the leaf when no
 	const second = await reconstruct(files, middle.id);
 
 	expect(normalizeDDL(leaf.ddl)).toStrictEqual(schemaState(v3));
+	expect(leaf.leafIds).toStrictEqual([leaf.id]);
 	expect(normalizeDDL(second.ddl)).toStrictEqual(schemaState(v2));
 	expect(second).toStrictEqual({
 		version: latestVersion,
@@ -267,19 +268,20 @@ test('reconstruct rebuilds any snapshot of a linear folder, and the leaf when no
 
 // Branch a creates `likes` and then drops it, and the last `reconstruct` call gets the files in reverse order.
 // If `reconstruct` applied the deltas of the merge out of folder-name order, the state would keep `likes`.
-test('reconstruct rebuilds a folder with a merge, and asks for an id while several leaves are open', async () => {
+test('reconstruct rebuilds a folder with a merge, and combines several open leaves', async () => {
 	const { flow } = await forkFlow({
 		base: v1,
 		branches: [[step({ users, likes }), step(v1)], [step({ users, posts })]],
 	});
 	const open = folderFiles(flow, 'main');
 
-	await expect(reconstruct(open)).rejects.toThrow(
-		'The migrations folder has 2 leaf snapshots: 20260101120003_a, 20260101120004_b. '
-			+ 'Pass the id of the snapshot to reconstruct, or run generate to merge the leaves.',
-	);
+	const combined = await reconstruct(Object.fromEntries(Object.entries(open).reverse()));
 	const leafB = await reconstruct(open, flow.snapshot('main', '20260101120004_b').id);
+	expect(normalizeDDL(combined.ddl)).toStrictEqual(schemaState({ users, posts }));
+	expect(combined.id).toBe(leafB.id);
+	expect(combined.leafIds).toStrictEqual([leafB.id, flow.snapshot('main', '20260101120003_a').id]);
 	expect(normalizeDDL(leafB.ddl)).toStrictEqual(schemaState({ users, posts }));
+	expect(leafB).not.toHaveProperty('leafIds');
 
 	const merged = { users: v2.users, posts };
 	const { folder } = await flow.generate('main', merged);
@@ -287,6 +289,76 @@ test('reconstruct rebuilds a folder with a merge, and asks for an id while sever
 
 	const state = await reconstruct(Object.fromEntries(Object.entries(folderFiles(flow, 'main')).reverse()));
 	expect(normalizeDDL(state.ddl)).toStrictEqual(schemaState(merged));
+});
+
+// Two branches each add a table. The snapshot of the API replaces the one that the CLI wrote for the merge, so
+// `check`, `generate` and `migrate` read a merge that the API created. The JSON round trip follows a tool that
+// saves the state.
+test('generateMigration merges the leaves of a combined state as the CLI does', async () => {
+	const { flow } = await forkFlow({ base: v1, branches: [[step({ users, likes })], [step({ users, posts })]] });
+	const open = folderFiles(flow, 'main');
+	const prev = JSON.parse(JSON.stringify(await reconstruct(open)));
+	const merged = { users: v2.users, likes, posts };
+	const cli = await flow.generate('main', merged);
+
+	const unchanged = await generateMigration(prev, await generateDrizzleJson({ users, likes, posts }));
+	const api = await generateMigration(prev, await generateDrizzleJson(merged));
+	const down = await generateMigration(await generateDrizzleJson(merged), prev);
+
+	expect(unchanged.sqlStatements).toStrictEqual([]);
+	expect(api.sqlStatements).toStrictEqual(addEmail);
+	expect(down.sqlStatements).toStrictEqual(dropEmail);
+	expect(api.snapshot).toStrictEqual({ ...flow.snapshot('main', cli.folder), id: api.snapshot.id });
+
+	flow.overwriteSnapshot('main', cli.folder, JSON.stringify(api.snapshot));
+	expect(flow.leaves('main')).toStrictEqual([cli.folder]);
+	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
+	expect(await flow.migrate('main', merged)).toStrictEqual([]);
+	const last = { ...merged, users: v3.users };
+	const { folder } = await flow.generate('main', last);
+	expect(flow.sql('main', folder)).toBe('ALTER TABLE "users" ADD COLUMN "age" integer;');
+});
+
+// A blank migration holds SQL that the user writes by hand, and its schema does not change.
+test('the snapshot of a migration without schema changes merges the leaves', async () => {
+	const { flow } = await forkFlow({ base: v1, branches: [[step({ users, likes })], [step({ users, posts })]] });
+	const open = folderFiles(flow, 'main');
+	const prev = await reconstruct(open);
+
+	const { snapshot } = await generateMigration(prev, await generateDrizzleJson({ users, likes, posts }));
+	const state = await reconstruct({ ...open, '20260101120009_blank': JSON.parse(JSON.stringify(snapshot)) });
+
+	expect(snapshot).toMatchObject({ type: 'diff', prevIds: prev.leafIds, deltas: [], footprints: [] });
+	expect(state).toMatchObject({ id: snapshot.id, leafIds: [snapshot.id] });
+	expect(normalizeDDL(state.ddl)).toStrictEqual(schemaState({ users, likes, posts }));
+});
+
+test('reconstruct names the migrations of conflicting branches, and still rebuilds each leaf by its id', async () => {
+	const { flow } = await forkFlow({
+		base: v1,
+		branches: [[step(v2)], [step({ users: pgTable('users', { id: integer(), email: text() }) })]],
+	});
+	const files = folderFiles(flow, 'main');
+	const leaf = flow.snapshot('main', '20260101120002_a');
+
+	const error = await reconstruct(files).catch((e) => e);
+
+	expect(error).toMatchObject({
+		code: 'check_error',
+		meta: {
+			kind: 'conflicts',
+			conflicts: 1,
+			details: [{
+				parentPath: '20260101120001_main',
+				branches: [{ leafPath: '20260101120002_a' }, { leafPath: '20260101120003_b' }],
+			}],
+		},
+	});
+	expect(error.message).toContain('20260101120003_b');
+	expect(error.message).toContain('To fix the conflicts, choose one branch and delete its conflicting migrations');
+	expect(error.message).not.toContain('--fix-conflicts');
+	expect(error.humanMessage).toBe(error.message);
+	expect(normalizeDDL((await reconstruct(files, leaf.id)).ddl)).toStrictEqual(schemaState(v2));
 });
 
 test('reconstruct reports a missing parent with the same message as the CLI', async () => {
