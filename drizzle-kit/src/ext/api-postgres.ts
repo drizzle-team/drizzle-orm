@@ -102,6 +102,12 @@ export const generateMigration = async (
 	const { fromJson } = await import('../dialects/postgres/convertor');
 	const { footprintsOf } = await import('../dialects/postgres/commutativity');
 
+	if (!cur) {
+		throw new Error(
+			'generateMigration has no `cur` state. Pass the result of generateDrizzleJson. '
+				+ 'To drop every entity, pass the result of generateDrizzleJson({}).',
+		);
+	}
 	const parent = prev ? upState(prev).snapshot : undefined;
 	const parentId = parent && parent.id !== originUUID ? parent.id : undefined;
 	const to = fromEntities(upState(cur).snapshot.ddl);
@@ -133,10 +139,16 @@ export const generateMigration = async (
 			? fromJson(diff.statements.map((it) => (it.type === 'create_schema' ? { ...it, ifNotExists: true } : it)))
 			: diff;
 		const header = { version: latestVersion, dialect: 'postgres', id: randomUUID() } as const;
-		const footprints = footprintsOf(groupedStatements);
+		// Every branch of a folder shares its only base, so the conflict check never compares the footprints of a base.
 		const snapshot: PostgresSnapshot = parentId
-			? { type: 'diff', ...header, prevIds: [parentId], footprints, deltas: diff.deltas }
-			: { type: 'base', ...header, prevIds: [originUUID], footprints, ddl: to.entities.list() };
+			? {
+				type: 'diff',
+				...header,
+				prevIds: [parentId],
+				footprints: footprintsOf(groupedStatements),
+				deltas: diff.deltas,
+			}
+			: { type: 'base', ...header, prevIds: [originUUID], footprints: [], ddl: to.entities.list() };
 		return { sqlStatements, snapshot, hints: hints.resolvedHints };
 	}, options?.interactive);
 };
@@ -407,7 +419,15 @@ export const up = async (
 	});
 
 	const latest = upToV10(await upToV9(converted));
-	return { snapshots: Object.fromEntries(folders.map((folder, i) => [folder, latest[i]])), hints };
+	const snapshots = Object.fromEntries(folders.map((folder, i): [string, PostgresSnapshot] => {
+		const snapshot = latest[i];
+		// A new base gets no footprints, as in generateMigration. A base that `files` already holds stays as it is.
+		return [
+			folder,
+			snapshot.type === 'base' && isFullState(files[folder]) ? { ...snapshot, footprints: [] } : snapshot,
+		];
+	}));
+	return { snapshots, hints };
 };
 
 export type { MissingHintsError } from '../cli/errors';

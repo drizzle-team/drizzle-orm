@@ -15,6 +15,7 @@ import {
 	schemaState,
 	step,
 } from './folder-flow';
+import type { PostgresSchema } from './mocks';
 
 // Verifies the postgres functions of the `drizzle-kit/api-postgres` entry point. `generateDrizzleJson` returns
 // a schema state, and `generateMigration` gives the SQL between two states of format 5, 7, 8 or 9 and rejects a
@@ -172,6 +173,17 @@ test('generateMigration rejects a diff snapshot', async () => {
 		'Snapshot d1 is a diff snapshot, so it holds only the changes of one migration. '
 			+ 'Call reconstruct first to get the state of d1, and pass that state.',
 	);
+});
+
+test('generateMigration without a cur state says what to pass, and an empty state drops every entity', async () => {
+	const state = await generateDrizzleJson(v1);
+
+	await expect(generateMigration(state, null as any)).rejects.toThrow(
+		'generateMigration has no `cur` state. Pass the result of generateDrizzleJson. '
+			+ 'To drop every entity, pass the result of generateDrizzleJson({}).',
+	);
+	expect((await generateMigration(state, await generateDrizzleJson({}))).sqlStatements)
+		.toStrictEqual(['DROP TABLE "users";']);
 });
 
 test('up converts a format 9 state of drizzle-kit 1.0.0-rc.5 and drops concurrently from the rows of indexes', async () => {
@@ -424,6 +436,42 @@ test('generateMigration returns a base and a diff snapshot that the CLI accepts'
 	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
 	const third = await flow.generate('main', v3);
 	expect(flow.sql('main', third.folder)).toBe('ALTER TABLE "users" ADD COLUMN "age" integer;');
+});
+
+// The bases of generateMigration and of `up` store no footprints, which are a large part of a big base.
+test('check finds the conflicts of two branches that start from a base without footprints', async () => {
+	const state = await generateDrizzleJson(v1);
+	const generated = (await generateMigration(undefined, state)).snapshot;
+	const converted = (await up({ '20250101000000_init': state })).snapshots['20250101000000_init'];
+
+	for (const base of [generated, converted]) {
+		const checkBranches = async (a: PostgresSchema, b: PostgresSchema) => {
+			const flow = createFolderFlow();
+			const { folder } = await flow.generate('main', v1);
+			flow.overwriteSnapshot('main', folder, JSON.stringify(base));
+			flow.branch('a', 'main');
+			flow.branch('b', 'main');
+			await flow.generate('a', a);
+			await flow.generate('b', b);
+			flow.merge('main', 'a', 'b');
+			return flow.check('main');
+		};
+		const textEmail = { users: pgTable('users', { id: integer(), email: text() }) };
+		const age = { users: pgTable('users', { id: integer(), age: integer() }) };
+
+		expect(base).toMatchObject({ type: 'base', footprints: [] });
+		expect(await checkBranches(v2, textEmail)).toMatchObject({ status: 'conflicts' });
+		expect(await checkBranches(v2, age)).toStrictEqual({ status: 'passed' });
+	}
+});
+
+test('up keeps the footprints of a base snapshot that the CLI wrote', async () => {
+	const flow = createFolderFlow();
+	const { folder } = await flow.generate('main', v1);
+	const base = flow.snapshot('main', folder);
+
+	expect(base.footprints).not.toHaveLength(0);
+	expect((await up({ [folder]: base })).snapshots[folder]).toStrictEqual(base);
 });
 
 // Payload CMS saved a full state for each migration: format 7 with drizzle-kit 0.x, format 9 with 1.0.0-rc.5,
