@@ -1,9 +1,33 @@
 import chalk from 'chalk';
-import { drizzleMigrationsTable, type MigrationRow } from 'drizzle-orm/migrations-common/pg/table';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { getMigrationsToRun } from 'drizzle-orm/migrator.utils';
 import type { DB } from '../../utils';
 import { humanLog } from '../views';
+
+/** A row of the pg migrations table, version 2 (`pg-program.ts`) */
+export interface MigrationRow {
+	id: number;
+	name: string | null;
+	created_at: string;
+	hash: string;
+	applied_at: string | Date | null;
+	error_statement: string | null;
+	error: string | null;
+	/** Hashes of the applied statements while the migration is partially applied, null once it's fully applied */
+	applied_statements: string[] | null;
+}
+
+/** Column names of the migrations table. `satisfies` keeps them the same as the fields of `MigrationRow` */
+export const drizzleMigrationsTable = {
+	id: 'id',
+	name: 'name',
+	created_at: 'created_at',
+	hash: 'hash',
+	applied_at: 'applied_at',
+	error_statement: 'error_statement',
+	error: 'error',
+	applied_statements: 'applied_statements',
+} as const satisfies { [K in keyof MigrationRow]: K };
 
 const literal = (it: string) => `'${it.replaceAll("'", "''")}'`;
 const identifier = (it: string) => `"${it.replaceAll('"', '""')}"`;

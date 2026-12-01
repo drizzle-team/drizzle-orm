@@ -2,12 +2,13 @@
 import type { SQLiteCloudRowset } from '@sqlitecloud/drivers';
 import { DrizzleQueryError, is } from 'drizzle-orm';
 import type { AwsDataApiSessionOptions } from 'drizzle-orm/aws-data-api/pg';
-import type { PreparedMigrations } from 'drizzle-orm/migrations-common/pg';
-import type { dsqlDriver, pgDriver } from 'drizzle-orm/migrations-common/pg/pg-drivers';
 import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from 'drizzle-orm/migrator';
 import type { PreparedQueryConfig } from 'drizzle-orm/pg-core';
 import type { Decoder, Pool } from 'drizzle-orm/postgres';
 import type { SqliteProxyExecutors } from 'drizzle-orm/sqlite-proxy';
+import type { dsqlMigrationRunner, pgMigrationRunner } from 'drizzle-orm/up-migrations/pg';
+import type { PreparedMigrations } from 'drizzle-orm/up-migrations/pg-program';
+import type { PGMigrationRunner } from 'drizzle-orm/up-migrations/utils';
 import type { config } from 'mssql';
 import type { Connection, ConnectionConfig, Query } from 'mysql2';
 import net from 'net';
@@ -57,26 +58,32 @@ const normalisePGliteUrl = (it: string) => {
 	return it;
 };
 
-const pgMigrateSteps = async (db: Parameters<typeof pgDriver>[0]) => {
-	const { pgDriver } = await import('drizzle-orm/migrations-common/pg/pg-drivers');
-	const { prepareMigrate, applyMigration } = await import('drizzle-orm/migrations-common/pg');
-	const driver = pgDriver(db);
+/**
+ * drizzle-orm's pg migrator in its two steps, on `runner`: `prepare` reads the folders and the migrations table, and
+ * `apply` runs one migration
+ */
+const migrateStepsOf = async (runner: PGMigrationRunner) => {
+	const { readMigrationFiles } = await import('drizzle-orm/migrator');
+	const { runAsyncProgram } = await import('drizzle-orm/runtime/async');
+	const { prepareMigrate, applyMigration } = await import('drizzle-orm/up-migrations/pg-program');
+
 	return {
-		prepare: (config: MigrationConfig) => prepareMigrate(driver, config),
-		apply: (migration: MigrationMeta, prepared: PreparedMigrations) => applyMigration(driver, migration, prepared),
+		prepare: (config: MigrationConfig) =>
+			runAsyncProgram(() => prepareMigrate(readMigrationFiles(config), runner, config)),
+		apply: (migration: MigrationMeta, prepared: PreparedMigrations) =>
+			runAsyncProgram(() => applyMigration(migration, runner, prepared)),
 	};
 };
 
-const dsqlMigrateSteps = async (db: Parameters<typeof dsqlDriver>[0]) => {
-	const { dsqlDriver } = await import('drizzle-orm/migrations-common/pg/pg-drivers');
-	const { prepareMigrate, applyMigration } = await import('drizzle-orm/migrations-common/pg');
+const pgMigrateSteps = async (db: Parameters<typeof pgMigrationRunner>[0]) => {
+	const { pgMigrationRunner } = await import('drizzle-orm/up-migrations/pg');
+	return migrateStepsOf(pgMigrationRunner(db));
+};
 
-	const driver = dsqlDriver(db);
-
-	return {
-		prepare: async (config: MigrationConfig) => prepareMigrate(driver, config),
-		apply: (migration: MigrationMeta, prepared: PreparedMigrations) => applyMigration(driver, migration, prepared),
-	};
+/** DSQL: every migration runs statement by statement, so a failed one continues from the failed statement */
+const dsqlMigrateSteps = async (db: Parameters<typeof dsqlMigrationRunner>[0]) => {
+	const { dsqlMigrationRunner } = await import('drizzle-orm/up-migrations/pg');
+	return migrateStepsOf(dsqlMigrationRunner(db));
 };
 
 const prepareDrizzlePostgresDB = async (client: Pool) => {
