@@ -59,10 +59,13 @@ export const effectErrorCause = (error: unknown): unknown => {
 	return Cause.isCause(cause) ? Cause.squash(cause) : error;
 };
 
-export const effectMigrationRunner = (session: EffectMigrationSession): MigrationRunner => ({
+export const effectMigrationRunner = (
+	session: EffectMigrationSession,
+	atomically?: MigrationRunner['atomically'],
+): MigrationRunner => ({
 	execute: (query) => session.execute(query),
 	objects: (query) => session.objects(query),
-	atomically: (statements) =>
-		session.transaction((tx) => Effect.forEach(statements, (statement) => tx.execute(statement), { discard: true })),
-	errorCause: effectErrorCause,
+	atomically: atomically
+		?? ((statements) =>
+			session.transaction((tx) => Effect.forEach(statements, (statement) => tx.execute(statement), { discard: true }))),
 });

@@ -1,6 +1,6 @@
-import { migrate as coreMigrate } from '~/migrations-common/pg/index.ts';
-import { dsqlDriver } from '~/migrations-common/pg/pg-drivers.ts';
 import type { MigrationConfig } from '~/migrator.ts';
+import { readMigrationFiles } from '~/migrator.ts';
+import { migrate as migrateDsql } from '~/pg-core/async/dsql/migrator.ts';
 import type { AnyRelations } from '~/relations.ts';
 import type { PostgresJsDsqlDatabase } from './driver.ts';
 
@@ -9,5 +9,5 @@ export async function migrate<TRelations extends AnyRelations>(
 	db: PostgresJsDsqlDatabase<TRelations>,
 	config: MigrationConfig,
 ) {
-	return await coreMigrate(dsqlDriver(db), config);
+	return await migrateDsql(readMigrationFiles(config), db, config);
 }

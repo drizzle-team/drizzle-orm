@@ -10,8 +10,9 @@ import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~
 import type { QueryRuntimeHKT } from '~/query-builders/runtime.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import type { QueryRuntime } from '~/runtime/core.ts';
-import { effectMigrationRunner, runEffectProgram, tracedEffectQueryRuntime } from '~/runtime/effect.ts';
+import { runEffectProgram, tracedEffectQueryRuntime } from '~/runtime/effect.ts';
 import { type Query, type SQL, sql } from '~/sql/sql.ts';
+import { pgEffectMigrationRunner } from '~/up-migrations/pg-effect.ts';
 import { migrate as migrateProgram } from '~/up-migrations/pg-program.ts';
 import type { PgDialect } from '../dialect.ts';
 import {
@@ -201,7 +202,7 @@ export const migrate = Effect.fn('migrate')(function*<TEffectHKT extends QueryEf
 		void | MigratorInitFailResponse,
 		TEffectHKT['error'] | SqlError | MigrateError,
 		TEffectHKT['context']
-	>(() => migrateProgram(migrations, effectMigrationRunner(session), config));
+	>(() => migrateProgram(migrations, pgEffectMigrationRunner(session), config));
 
 	if (initFailure) return yield* new MigratorInitError({ exitCode: initFailure.exitCode });
 });
