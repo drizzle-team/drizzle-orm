@@ -1,3 +1,4 @@
+import { MigrateError } from '~/errors.ts';
 import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
 import { getMigrationsToRun } from '~/migrator.utils.ts';
 import { perform, type QueryProgram } from '~/runtime/core.ts';
@@ -93,7 +94,7 @@ function* upToV1(
 	// If there are unmatched entries, it means that the local environment is missing migrations that have been applied to the DB,
 	// which can lead to inconsistencies and potential issues when running future migrations
 	if (unmatched.length > 0) {
-		throw Error(
+		throw new MigrateError(
 			`While upgrading your database migrations table we found ${unmatched.length} (${
 				unmatched.map((it) => `[id: ${it.id}, created_at: ${it.created_at}]`).join(', ')
 			}) migrations in the database that do not match any local migration. This means that some migrations were applied to the database but are missing from the local environment`,

@@ -9,6 +9,7 @@ import { EffectDrizzleQueryError, MigratorInitError } from '~/effect-core/errors
 import type { EffectLoggerShape } from '~/effect-core/logger.ts';
 import type { QueryEffectHKTBase } from '~/effect-core/query-effect.ts';
 import { entityKind } from '~/entity.ts';
+import type { MigrateError } from '~/errors.ts';
 import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
 import type { PgDialect } from '~/pg-core/dialect.ts';
 import { PgEffectPreparedQuery, PgEffectSession, type PgEffectTransaction } from '~/pg-core/effect/session.ts';
@@ -16,7 +17,7 @@ import type { PgTransactionConfig, PreparedQueryConfig } from '~/pg-core/session
 import type { PostgresHttpQueryResultHKT as EffectPostgresHttpQueryResultHKT } from '~/postgres/http/session.ts';
 import { buildHttpMulti } from '~/postgres/http/utils.ts';
 import type { AnyRelations } from '~/relations.ts';
-import { runEffectProgram } from '~/runtime/effect.ts';
+import { effectErrorCause, runEffectProgram } from '~/runtime/effect.ts';
 import type { Query, SQL } from '~/sql/sql.ts';
 import { migrate as migrateProgram } from '~/up-migrations/pg-program.ts';
 
@@ -260,15 +261,17 @@ export const migrateHttp = Effect.fn('migrate')(function*(
 	session: HttpMigrationSession,
 	config: MigrationConfig,
 ) {
+	// A `MigrateError` is a typed failure too
 	const initFailure = yield* runEffectProgram<
 		void | MigratorInitFailResponse,
-		Effect.Error<ReturnType<HttpMigrationSession['atomically']>>,
+		Effect.Error<ReturnType<HttpMigrationSession['atomically']>> | MigrateError,
 		never
 	>(() =>
 		migrateProgram(migrations, {
 			execute: (query) => session.execute(query),
 			objects: (query) => session.objects(query),
 			atomically: (statements) => session.atomically(statements),
+			errorCause: effectErrorCause,
 		}, config)
 	);
 

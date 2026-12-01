@@ -1,3 +1,4 @@
+import { MigrateError } from '~/errors.ts';
 import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
 import { getMigrationsToRun } from '~/migrator.utils.ts';
 import { perform, type QueryProgram } from '~/runtime/core.ts';
@@ -69,7 +70,7 @@ function* upToV1(
 	// If there are unmatched entries, it means that the local environment is missing migrations that have been applied to the DB,
 	// which can lead to inconsistencies and potential issues when running future migrations
 	if (unmatchedIds.length > 0) {
-		throw Error(
+		throw new MigrateError(
 			`While upgrading your database migrations table we found ${unmatchedIds.length} migrations (ids: ${
 				unmatchedIds.join(', ')
 			}) in the database that do not match any local migration. This means that some migrations were applied to the database but are missing from the local environment`,
@@ -292,7 +293,7 @@ export function* applyMigration(
 
 	const changed = applied.findIndex((hash, i) => hash !== hashes[i]);
 	if (changed !== -1) {
-		throw new Error(
+		throw new MigrateError(
 			`Migration "${migration.name}" is partially applied, and its statement ${
 				changed + 1
 			} has changed since it was applied. `
@@ -317,11 +318,12 @@ export function* applyMigration(
 		try {
 			yield* perform(runner.execute(sql.raw(statement)));
 		} catch (error) {
+			// The runner gives the driver's error where its runtime wraps it (Effect), so the message is the database's own
 			try {
 				yield* perform(
 					runner.execute(
 						sql`update ${table} set "error_statement" = ${statement}, "error" = ${
-							databaseErrorMessage(error)
+							databaseErrorMessage(runner.errorCause?.(error) ?? error)
 						} where "id" = ${id}`,
 					),
 				);

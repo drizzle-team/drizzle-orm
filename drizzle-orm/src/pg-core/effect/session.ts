@@ -5,6 +5,7 @@ import { EffectTransactionRollbackError } from '~/effect-core/errors.ts';
 import type { EffectLoggerShape } from '~/effect-core/logger.ts';
 import type { QueryEffectHKTBase, QueryEffectKind } from '~/effect-core/query-effect.ts';
 import { entityKind } from '~/entity.ts';
+import type { MigrateError } from '~/errors.ts';
 import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
 import type { QueryRuntimeHKT } from '~/query-builders/runtime.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
@@ -195,10 +196,10 @@ export const migrate = Effect.fn('migrate')(function*<TEffectHKT extends QueryEf
 	config: string | MigrationConfig,
 ) {
 	// The shared Postgres migrator (`up-migrations/pg-program.ts`), run natively by Effect. What the async API
-	// returns as an init failure is a typed failure here
+	// returns as an init failure is a typed failure here, and so is a `MigrateError`
 	const initFailure = yield* runEffectProgram<
 		void | MigratorInitFailResponse,
-		TEffectHKT['error'] | SqlError,
+		TEffectHKT['error'] | SqlError | MigrateError,
 		TEffectHKT['context']
 	>(() => migrateProgram(migrations, effectMigrationRunner(session), config));
 

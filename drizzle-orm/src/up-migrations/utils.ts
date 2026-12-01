@@ -42,13 +42,16 @@ export interface MigrationRunner {
 	objects(query: SQL, columns: string[]): unknown;
 	/** Runs the statements so that all of them apply or none: in a transaction, or the driver's equivalent */
 	atomically(statements: SQL[]): unknown;
+	/**
+	 * The driver's error inside a query error of this runner's runtime, for its message. Not needed where the query
+	 * error's `cause` is already the driver's error (`DrizzleQueryError`)
+	 */
+	errorCause?(error: unknown): unknown;
 }
 
 /** The database's own message of a failed statement: the innermost error of the `cause` chain */
 export function databaseErrorMessage(error: unknown): string {
 	let current = error;
-	// const reason = error instanceof Error && error.cause instanceof Error ? error.cause : error;
-	// 	return reason instanceof Error ? reason.message : String(reason);
 
 	while (current instanceof Error && current.cause instanceof Error) current = current.cause;
 	return current instanceof Error ? current.message : String(current);
