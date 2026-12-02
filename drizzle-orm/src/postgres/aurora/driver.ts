@@ -2,9 +2,8 @@ import { type AuroraClient, type AuroraConfig, createPool } from '#postgres/auro
 import { entityKind } from '~/entity.ts';
 import { DefaultLogger } from '~/logger.ts';
 import { PgAsyncDatabase } from '~/pg-core/async/db.ts';
-import type { DrizzlePgConfig } from '~/pg-core/utils.ts';
+import type { DrizzlePostgresConfig } from '~/postgres/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
 import { postgresAuroraCodecs } from './codecs.ts';
 import { PostgresAuroraDialect } from './dialect.ts';
 import type { PostgresAuroraClient, PostgresAuroraQueryResultHKT } from './session.ts';
@@ -22,14 +21,13 @@ function construct<
 	TClient extends PostgresAuroraClient = PostgresAuroraClient,
 >(
 	client: TClient,
-	config: DrizzlePgConfig<TRelations> = {},
+	config: DrizzlePostgresConfig<TRelations> = {},
 ): PostgresAuroraDatabase<TRelations> & {
 	$client: PostgresAuroraClient extends TClient ? AuroraClient : TClient;
 } {
 	const codecs = config.codecs ?? postgresAuroraCodecs;
 	const dialect = new PostgresAuroraDialect({
 		codecs,
-		useJitMappers: jitCompatCheck(config.jit),
 		shapeGenerator: createShapeGenerator(codecs),
 	});
 	let logger;
@@ -72,7 +70,7 @@ export function drizzle<
 	// The Data API is addressed by cluster + secret ARN, never by a connection string, so there is no
 	// string-URL overload here.
 	...params: [
-		& DrizzlePgConfig<TRelations>
+		& DrizzlePostgresConfig<TRelations>
 		& ({
 			client: TClient;
 		} | {
@@ -84,7 +82,7 @@ export function drizzle<
 } {
 	const { connection, client, ...config } = params[0] as (
 		& ({ connection?: AuroraConfig; client?: TClient })
-		& DrizzlePgConfig<TRelations>
+		& DrizzlePostgresConfig<TRelations>
 	);
 
 	if (client) return construct(client, config);
@@ -98,7 +96,7 @@ export namespace drizzle {
 	export function mock<
 		TRelations extends AnyRelations = EmptyRelations,
 	>(
-		config?: DrizzlePgConfig<TRelations>,
+		config?: DrizzlePostgresConfig<TRelations>,
 	): PostgresAuroraDatabase<TRelations> & {
 		$client: '$client is not available on drizzle.mock()';
 	} {

@@ -1024,7 +1024,7 @@ const testFor = (vendor: Vendor) => {
 					const relations = cb ? defineRelations(schema, cb) : defineRelations(schema);
 
 					if (vendor === 'aurora') {
-						return drizzleAurora({ client: kit.client as any, relations, jit: useJitMappers, paramsInErrors });
+						return drizzleAurora({ client: kit.client as any, relations, paramsInErrors });
 					}
 					if (vendor === 'aws-data-api') {
 						return drizzleAwsDataApi({
@@ -1041,7 +1041,6 @@ const testFor = (vendor: Vendor) => {
 						return drizzlePostgresNeonWs({
 							client: kit.client as any,
 							relations,
-							jit: useJitMappers,
 							paramsInErrors,
 						});
 					}
@@ -1049,12 +1048,11 @@ const testFor = (vendor: Vendor) => {
 						return drizzlePostgresNeonHttp({
 							client: kit.client as any,
 							relations,
-							jit: useJitMappers,
 							paramsInErrors,
 						});
 					}
 					if (vendor === 'http') {
-						return drizzleHttp({ client: kit.client as any, relations, jit: useJitMappers, paramsInErrors });
+						return drizzleHttp({ client: kit.client as any, relations, paramsInErrors });
 					}
 					if (vendor === 'neon-http') {
 						return drizzleNeonHttp({ client: kit.client, relations, jit: useJitMappers, paramsInErrors });
@@ -1069,7 +1067,6 @@ const testFor = (vendor: Vendor) => {
 						return drizzlePostgresPglite({
 							client: kit.client as any,
 							relations,
-							jit: useJitMappers,
 							paramsInErrors,
 						});
 					}
@@ -1082,7 +1079,7 @@ const testFor = (vendor: Vendor) => {
 						});
 					}
 					if (vendor === 'postgres') {
-						return drizzlePostgres({ client: kit.client as any, relations, jit: useJitMappers, paramsInErrors });
+						return drizzlePostgres({ client: kit.client as any, relations, paramsInErrors });
 					}
 					if (vendor === 'postgresjs') {
 						return drizzlePostgresjs({

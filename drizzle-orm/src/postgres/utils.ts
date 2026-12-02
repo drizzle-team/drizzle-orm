@@ -4,11 +4,23 @@ import type { BatchItem } from '~/batch.ts';
 import { is } from '~/entity.ts';
 import type { PgColumn } from '~/pg-core/columns/common.ts';
 import type { PgDialect } from '~/pg-core/dialect.ts';
+import type { EffectDrizzlePgConfig } from '~/pg-core/effect/utils.ts';
 import { PgBasePreparedQuery, PgBoundQuery } from '~/pg-core/session.ts';
 import { PgTable } from '~/pg-core/table.ts';
+import type { DrizzlePgConfig } from '~/pg-core/utils.ts';
+import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { chunkKindOf, chunkKinds, fillPlaceholders, Param, Placeholder } from '~/sql/sql.ts';
 import { Table } from '~/table.ts';
 import type { PostgresMultiPrepared } from './session.ts';
+
+// Rows are mapped by driver-side shapes, so there are no mappers for `jit` to apply to
+export type DrizzlePostgresConfig<
+	TRelations extends AnyRelations = EmptyRelations,
+> = Omit<DrizzlePgConfig<TRelations>, 'jit'>;
+
+export type EffectDrizzlePostgresConfig<
+	TRelations extends AnyRelations = EmptyRelations,
+> = Omit<EffectDrizzlePgConfig<TRelations>, 'jit'>;
 
 // The statements of `batch`, `pipeline`, `parallel` and the bulk writes, built the same way for the async and the
 // Effect driver. They load no runtime of either, so importing one driver does not load the other

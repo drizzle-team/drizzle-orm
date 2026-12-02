@@ -1,8 +1,8 @@
 import { createPool, type Pool, type PoolConfig } from '#postgres/cf';
-import type { DrizzlePgConfig } from '~/pg-core/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { construct, type PostgresDatabase } from './driver-core.ts';
 import type { PostgresClient } from './session.ts';
+import type { DrizzlePostgresConfig } from './utils.ts';
 
 export function drizzle<
 	TRelations extends AnyRelations = EmptyRelations,
@@ -14,10 +14,10 @@ export function drizzle<
 		]
 		| [
 			string,
-			DrizzlePgConfig<TRelations>,
+			DrizzlePostgresConfig<TRelations>,
 		]
 		| [
-			& DrizzlePgConfig<TRelations>
+			& DrizzlePostgresConfig<TRelations>
 			& ({
 				client: TClient;
 			} | {
@@ -34,13 +34,13 @@ export function drizzle<
 
 		return construct(
 			instance,
-			params[1] as DrizzlePgConfig<TRelations> | undefined,
+			params[1] as DrizzlePostgresConfig<TRelations> | undefined,
 		) as any;
 	}
 
 	const { connection, client, ...config } = params[0] as (
 		& ({ connection?: PoolConfig | string; client?: TClient })
-		& DrizzlePgConfig<TRelations>
+		& DrizzlePostgresConfig<TRelations>
 	);
 
 	if (client) return construct(client, config);
@@ -56,7 +56,7 @@ export namespace drizzle {
 	export function mock<
 		TRelations extends AnyRelations = EmptyRelations,
 	>(
-		config?: DrizzlePgConfig<TRelations>,
+		config?: DrizzlePostgresConfig<TRelations>,
 	): PostgresDatabase<TRelations> & {
 		$client: '$client is not available on drizzle.mock()';
 	} {

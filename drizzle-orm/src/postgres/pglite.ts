@@ -1,9 +1,9 @@
 import { createPool, type PGliteLike, type Pool } from '#postgres/pglite';
 import { PGlite, type PGliteOptions } from '@electric-sql/pglite';
-import type { DrizzlePgConfig } from '~/pg-core/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { construct, type PostgresDatabase } from './driver-core.ts';
 import type { PostgresClient } from './session.ts';
+import type { DrizzlePostgresConfig } from './utils.ts';
 
 /** A PGlite instance to run on, or the options of one to create: its data directory, or PGlite's options */
 export type PostgresPgliteConnection = PGliteLike | string | (PGliteOptions & { dataDir?: string });
@@ -45,10 +45,10 @@ export function drizzle<
 		]
 		| [
 			string,
-			DrizzlePgConfig<TRelations>,
+			DrizzlePostgresConfig<TRelations>,
 		]
 		| [
-			& DrizzlePgConfig<TRelations>
+			& DrizzlePostgresConfig<TRelations>
 			& ({
 				client: TClient;
 			} | {
@@ -61,13 +61,13 @@ export function drizzle<
 	if (params[0] === undefined || typeof params[0] === 'string') {
 		return construct(
 			createPool(createInstance(params[0])),
-			params[1] as DrizzlePgConfig<TRelations> | undefined,
+			params[1] as DrizzlePostgresConfig<TRelations> | undefined,
 		) as any;
 	}
 
 	const { connection, client, ...config } = params[0] as (
 		& ({ connection?: PostgresPgliteConnection; client?: TClient })
-		& DrizzlePgConfig<TRelations>
+		& DrizzlePostgresConfig<TRelations>
 	);
 
 	if (client) return construct(client, config) as any;
@@ -80,7 +80,7 @@ export namespace drizzle {
 	export function mock<
 		TRelations extends AnyRelations = EmptyRelations,
 	>(
-		config?: DrizzlePgConfig<TRelations>,
+		config?: DrizzlePostgresConfig<TRelations>,
 	): PostgresDatabase<TRelations> & {
 		$client: '$client is not available on drizzle.mock()';
 	} {

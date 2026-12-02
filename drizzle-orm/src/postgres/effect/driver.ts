@@ -7,12 +7,11 @@ import { EffectLogger } from '~/effect-core/index.ts';
 import { entityKind } from '~/entity.ts';
 import { PgDialect } from '~/pg-core/dialect.ts';
 import { PgEffectDatabase } from '~/pg-core/effect/db.ts';
-import type { EffectDrizzlePgConfig } from '~/pg-core/effect/utils.ts';
 import type { PgTransactionConfig } from '~/pg-core/session.ts';
 import type { PgTable } from '~/pg-core/table.ts';
 import type { PostgresBatchOptions, PostgresBulkInsertValue, PostgresBulkUpdateValue } from '~/postgres/session.ts';
+import type { EffectDrizzlePostgresConfig } from '~/postgres/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
 import { postgresCodecs } from './codecs.ts';
 import {
 	type EffectPostgresBatchItem,
@@ -276,14 +275,13 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
 export const make = Effect.fn('PostgresDrizzle.make')(
 	function*<
 		TRelations extends AnyRelations = EmptyRelations,
-	>(config: EffectDrizzlePgConfig<TRelations> = {}) {
+	>(config: EffectDrizzlePostgresConfig<TRelations> = {}) {
 		const client = yield* Client.DrizzlePostgresClient;
 		const logger = yield* EffectLogger;
 
 		const codecs = config.codecs ?? postgresCodecs;
 		const dialect = new PgDialect({
 			codecs,
-			useJitMappers: jitCompatCheck(config.jit),
 			shapeGenerator: createShapeGenerator(codecs),
 		});
 
@@ -303,4 +301,4 @@ export const make = Effect.fn('PostgresDrizzle.make')(
  */
 export const makeWithDefaults = <
 	TRelations extends AnyRelations = EmptyRelations,
->(config: EffectDrizzlePgConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));
+>(config: EffectDrizzlePostgresConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));

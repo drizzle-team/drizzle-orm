@@ -5,11 +5,10 @@ import { DefaultServices } from '~/effect-core/defaults.ts';
 import { EffectLogger } from '~/effect-core/index.ts';
 import { entityKind } from '~/entity.ts';
 import { PgEffectDatabase } from '~/pg-core/effect/db.ts';
-import type { EffectDrizzlePgConfig } from '~/pg-core/effect/utils.ts';
 import type { PgTransactionConfig } from '~/pg-core/session.ts';
 import { PostgresAuroraDialect } from '~/postgres/aurora/dialect.ts';
+import type { EffectDrizzlePostgresConfig } from '~/postgres/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
 import { postgresAuroraCodecs } from './codecs.ts';
 import {
 	type EffectPostgresAuroraQueryEffectHKT,
@@ -64,14 +63,13 @@ export class EffectPostgresAuroraDatabase<TRelations extends AnyRelations = Empt
 export const make = Effect.fn('PostgresAuroraDrizzle.make')(
 	function*<
 		TRelations extends AnyRelations = EmptyRelations,
-	>(config: EffectDrizzlePgConfig<TRelations> = {}) {
+	>(config: EffectDrizzlePostgresConfig<TRelations> = {}) {
 		const client = yield* Client.DrizzleAuroraClient;
 		const logger = yield* EffectLogger;
 
 		const codecs = config.codecs ?? postgresAuroraCodecs;
 		const dialect = new PostgresAuroraDialect({
 			codecs,
-			useJitMappers: jitCompatCheck(config.jit),
 			shapeGenerator: createShapeGenerator(codecs),
 		});
 
@@ -93,4 +91,4 @@ export const make = Effect.fn('PostgresAuroraDrizzle.make')(
  */
 export const makeWithDefaults = <
 	TRelations extends AnyRelations = EmptyRelations,
->(config: EffectDrizzlePgConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));
+>(config: EffectDrizzlePostgresConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));
