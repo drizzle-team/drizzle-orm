@@ -2,7 +2,6 @@ import { makePgArray, parsePgArray } from '~/pg-core/array.ts';
 import {
 	arrayCompatNormalize,
 	arrayCompatNormalizeInput,
-	castToTextArr,
 	makeBoxArray,
 	makeGeometryArray,
 	parseGeometryArrayAndNormalize,
@@ -66,7 +65,6 @@ export const xataHttpCodecs = refineGenericPgCodecs({
 		normalizeParamArray: (v) => makePgArray(v),
 	},
 	macaddr8: {
-		castArrayInJson: castToTextArr,
 		normalizeParamArray: (v) => makePgArray(v),
 	},
 	bool: { normalizeParamArray: (v) => makePgArray(v) },

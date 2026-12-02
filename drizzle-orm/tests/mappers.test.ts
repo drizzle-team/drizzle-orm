@@ -844,13 +844,13 @@ test('Query mapper: JsonObject uses in-JSON codecs', () => {
 		{
 			rawInput: [
 				[1, {
-					id: '1',
+					id: 1,
 					name: 'First',
 					createdAt: testDateText,
 					extra: '1',
 					nested: { createdAt: testDateText, isBanned: true },
 				}],
-				[2, { id: '2', name: 'Second', createdAt: null, extra: null, nested: { createdAt: null, isBanned: null } }],
+				[2, { id: 2, name: 'Second', createdAt: null, extra: null, nested: { createdAt: null, isBanned: null } }],
 			],
 			expectedOutput: [
 				{
@@ -877,21 +877,20 @@ test('Query mapper: JsonObject uses in-JSON codecs', () => {
 			const mapped = new Array(length);
 			const { codec: codec0 } = columns[0];
 			const { selection: jsel0 } = columns[1];
-			const { codec: jcodec7 } = jsel0[0];
-			const { codec: jcodec10 } = jsel0[2];
-			const { field: { decoder: jdec11 } } = jsel0[3];
-			const { selection: jsel12 } = jsel0[4];
-			const { codec: jcodec16 } = jsel12[0];
+			const { codec: jcodec9 } = jsel0[2];
+			const { field: { decoder: jdec10 } } = jsel0[3];
+			const { selection: jsel11 } = jsel0[4];
+			const { codec: jcodec15 } = jsel11[0];
 			for (let i = 0; i < length; ++i) {
 				const [ c0, c1 ] = rows[i];
 				let o1 = c1;
 				if (o1 !== null) {
 					let { "id": j1, "name": j2, "createdAt": j3, "extra": j4, "nested": j5 } = o1;
 					if (j5 !== null) {
-						let { "createdAt": j13, "isBanned": j14 } = j5;
-						j5 = { "createdAt": j13 === null ? null : jcodec16(j13, 0), "isBanned": j14 };
+						let { "createdAt": j12, "isBanned": j13 } = j5;
+						j5 = { "createdAt": j12 === null ? null : jcodec15(j12, 0), "isBanned": j13 };
 					}
-					o1 = { "id": j1 === null ? null : jcodec7(j1, 0), "name": j2, "createdAt": j3 === null ? null : jcodec10(j3, 0), "extra": j4 === null ? null : jdec11.mapFromDriverValue(j4), "nested": j5 };
+					o1 = { "id": j1, "name": j2, "createdAt": j3 === null ? null : jcodec9(j3, 0), "extra": j4 === null ? null : jdec10.mapFromDriverValue(j4), "nested": j5 };
 				}
 				mapped[i] = {
 					"id": c0 === null ? c0 : codec0(c0, 0),
@@ -1238,21 +1237,9 @@ test('RQB object mode: with relations', () => {
 			const { selection } = this;
 			const { codec: codec6 } = selection[0];
 			const { codec: codec7 } = selection[2];
-			const { selection: s8 } = selection[4];
-			const { codec: codec12 } = s8[1];
-			const { selection: s13 } = selection[5];
-			const { codec: codec17 } = s13[1];
 			for (let i = 0; i < rows.length; ++i) {
 				const row = rows[i];
 				let { "id": c0, "name": c1, "createdAt": c2, "isBanned": c3, "post": c4, "posts": c5 } = row;
-				if (c4 !== null) {
-					let { "id": c9, "authorId": c10, "content": c11 } = c4;
-					c4 = { "id": c9, "authorId": c10 === null ? null : codec12(c10, 0), "content": c11 };
-				}
-				if (c5 !== null) {
-					let { "id": c14, "authorId": c15, "content": c16 } = c5;
-					c5 = { "id": c14, "authorId": c15 === null ? null : codec17(c15, 0), "content": c16 };
-				}
 				rows[i] = { "id": c0 === null ? null : codec6(c0, 0), "name": c1, "createdAt": c2 === null ? null : codec7(c2, 0), "isBanned": c3, "post": c4, "posts": c5 };
 			}
 			return rows;
@@ -1383,12 +1370,10 @@ test('RQB array mode: a nested relation is a json object/array column', () => {
 			const { codec: codec7 } = selection[2];
 			const { field: { decoder: dec8 } } = selection[4];
 			const { selection: s9 } = selection[5];
-			const { codec: codec15 } = s9[1];
-			const { field: { decoder: dec16 } } = s9[3];
-			const { selection: s17 } = s9[4];
-			const { codec: codec24 } = s17[0];
-			const { codec: codec25 } = s17[2];
-			const { field: { decoder: dec26 } } = s17[4];
+			const { field: { decoder: dec15 } } = s9[3];
+			const { selection: s16 } = s9[4];
+			const { codec: codec23 } = s16[2];
+			const { field: { decoder: dec24 } } = s16[4];
 			const { length } = rows;
 			const mapped = new Array(length);
 			for (let i = 0; i < length; ++i) {
@@ -1397,12 +1382,12 @@ test('RQB array mode: a nested relation is a json object/array column', () => {
 				if (c5 !== null) {
 					let { "id": c10, "authorId": c11, "content": c12, "sql": c13, "authors": c14 } = c5;
 					if (c14 !== null) {
-						for (let j18 = 0; j18 < c14.length; ++j18) {
-							let { "id": c19, "name": c20, "createdAt": c21, "isBanned": c22, "sql": c23 } = c14[j18];
-							c14[j18] = { "id": c19 === null ? null : codec24(c19, 0), "name": c20, "createdAt": c21 === null ? null : codec25(c21, 0), "isBanned": c22, "sql": c23 === null ? null : dec26.mapFromDriverValue(c23) };
+						for (let j17 = 0; j17 < c14.length; ++j17) {
+							let { "id": c18, "name": c19, "createdAt": c20, "isBanned": c21, "sql": c22 } = c14[j17];
+							c14[j17] = { "id": c18, "name": c19, "createdAt": c20 === null ? null : codec23(c20, 0), "isBanned": c21, "sql": c22 === null ? null : dec24.mapFromDriverValue(c22) };
 						}
 					}
-					c5 = { "id": c10, "authorId": c11 === null ? null : codec15(c11, 0), "content": c12, "sql": c13 === null ? null : dec16.mapFromDriverValue(c13), "authors": c14 };
+					c5 = { "id": c10, "authorId": c11, "content": c12, "sql": c13 === null ? null : dec15.mapFromDriverValue(c13), "authors": c14 };
 				}
 				mapped[i] = { "id": c0 === null ? null : codec6(c0, 0), "name": c1, "createdAt": c2 === null ? null : codec7(c2, 0), "isBanned": c3, "sql": c4 === null ? null : dec8.mapFromDriverValue(c4), "post": c5 };
 			}

@@ -3,7 +3,6 @@ import { makePgArray, parsePgArray } from '~/pg-core/array.ts';
 import {
 	arrayCompatNormalize,
 	arrayCompatNormalizeInput,
-	castToTextArr,
 	makeBoxArray,
 	makeGeometryArray,
 	parseGeometryArrayAndNormalize,
@@ -101,7 +100,6 @@ export const awsDataApiPgCodecs = refineGenericPgCodecs({
 		normalizeParamArray: (v) => makePgArray(v),
 	},
 	macaddr8: {
-		castArrayInJson: castToTextArr,
 		castParam: (name) => `${name}::macaddr8`,
 		castArrayParam: (name, _column, dim) => `${name}::macaddr8${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
