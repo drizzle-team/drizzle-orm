@@ -395,6 +395,12 @@ export function aliasedTableSQL(table: Table): SQL {
 	return schema ? sql`${sql.identifier(schema)}.${name} ${table}` : sql`${name} ${table}`;
 }
 
+export function aliasedViewSQL(view: View): SQL {
+	const { schema, originalName } = view[ViewBaseConfig];
+	const name = sql.identifier(originalName);
+	return schema ? sql`${sql.identifier(schema)}.${name} ${view}` : sql`${name} ${view}`;
+}
+
 export function aliasedColumn<T extends Column>(column: T, alias: string): T {
 	return new Proxy(column, new ColumnAliasProxyHandler(alias));
 }

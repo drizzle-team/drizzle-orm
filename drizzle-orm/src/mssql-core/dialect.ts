@@ -1,4 +1,4 @@
-import { aliasedTable, getOriginalColumnFromAlias } from '~/alias.ts';
+import { aliasedTable, aliasedTableSQL, aliasedViewSQL, getOriginalColumnFromAlias } from '~/alias.ts';
 import { type CodecIdentifier, CodecsCollection, jsonObjectCodecs } from '~/codecs.ts';
 import { Column } from '~/column.ts';
 import { entityKind, is } from '~/entity.ts';
@@ -749,28 +749,9 @@ export class MsSqlDialect {
 		});
 
 		const tableSql = (() => {
-			if (
-				is(table, Table)
-				&& table[Table.Symbol.OriginalName] !== table[Table.Symbol.Name]
-			) {
-				let fullName = sql`${sql.identifier(table[Table.Symbol.OriginalName])} ${
-					sql.identifier(
-						table[Table.Symbol.Name],
-					)
-				}`;
-				if (table[Table.Symbol.Schema]) {
-					fullName = sql`${sql.identifier(table[Table.Symbol.Schema]!)}.${fullName}`;
-				}
-				return fullName;
-			}
+			if (is(table, Table) && table[Table.Symbol.IsAlias]) return aliasedTableSQL(table);
 
-			if (is(table, View) && table[ViewBaseConfig].isAlias) {
-				let fullName = sql`${sql.identifier(table[ViewBaseConfig].originalName)}`;
-				if (table[ViewBaseConfig].schema) {
-					fullName = sql`${sql.identifier(table[ViewBaseConfig].schema)}.${fullName}`;
-				}
-				return sql`${fullName} ${sql.identifier(table[ViewBaseConfig].name)}`;
-			}
+			if (is(table, View) && table[ViewBaseConfig].isAlias) return aliasedViewSQL(table);
 
 			return table;
 		})();
@@ -789,25 +770,11 @@ export class MsSqlDialect {
 				const onSql = joinMeta.on ? sql` on ${joinMeta.on}` : undefined;
 
 				if (is(table, MsSqlTable)) {
-					const tableName = table[MsSqlTable.Symbol.Name];
-					const tableSchema = table[MsSqlTable.Symbol.Schema];
-					const origTableName = table[MsSqlTable.Symbol.OriginalName];
-					const alias = tableName === origTableName ? undefined : joinMeta.alias;
 					joinsArray.push(
-						sql`${joinKeyword} ${tableSchema ? sql`${sql.identifier(tableSchema)}.` : undefined}${
-							sql.identifier(origTableName)
-						}${alias && sql` ${sql.identifier(alias)}`}${onSql}`,
+						sql`${joinKeyword} ${table[Table.Symbol.IsAlias] ? aliasedTableSQL(table) : table}${onSql}`,
 					);
-				} else if (is(table, View)) {
-					const viewName = table[ViewBaseConfig].name;
-					const viewSchema = table[ViewBaseConfig].schema;
-					const origViewName = table[ViewBaseConfig].originalName;
-					const alias = viewName === origViewName ? undefined : joinMeta.alias;
-					joinsArray.push(
-						sql`${joinKeyword} ${viewSchema ? sql`${sql.identifier(viewSchema)}.` : undefined}${
-							sql.identifier(origViewName)
-						}${alias && sql` ${sql.identifier(alias)}`}${onSql}`,
-					);
+				} else if (is(table, View) && table[ViewBaseConfig].isAlias) {
+					joinsArray.push(sql`${joinKeyword} ${aliasedViewSQL(table)}${onSql}`);
 				} else {
 					joinsArray.push(
 						sql`${joinKeyword} ${table}${onSql}`,

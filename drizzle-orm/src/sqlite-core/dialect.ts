@@ -1,4 +1,4 @@
-import { aliasedTable, aliasedTableSQL, getOriginalColumnFromAlias } from '~/alias.ts';
+import { aliasedTable, aliasedTableSQL, aliasedViewSQL, getOriginalColumnFromAlias } from '~/alias.ts';
 import { type CodecIdentifier, CodecsCollection, jsonObjectCodecs, type NormalizeCodec } from '~/codecs.ts';
 import { Column } from '~/column.ts';
 import { entityKind, is } from '~/entity.ts';
@@ -510,12 +510,7 @@ export class SQLiteDialect {
 						}${onSql}`,
 					);
 				} else if (is(table, View) && table[ViewBaseConfig].isAlias) {
-					const { name, schema, originalName } = table[ViewBaseConfig];
-					joinsArray.push(
-						sql`${new StringChunk(joinMeta.joinType)} join ${schema ? sql`${sql.identifier(schema)}.` : undefined}${
-							sql.identifier(originalName)
-						} ${sql.identifier(name)}${onSql}`,
-					);
+					joinsArray.push(sql`${new StringChunk(joinMeta.joinType)} join ${aliasedViewSQL(table)}${onSql}`);
 				} else {
 					joinsArray.push(
 						sql`${new StringChunk(joinMeta.joinType)} join ${table}${onSql}`,
@@ -561,13 +556,7 @@ export class SQLiteDialect {
 	): SQL | Subquery | SQLiteViewBase | SQLiteTable | undefined {
 		if (is(table, Table) && table[Table.Symbol.IsAlias]) return aliasedTableSQL(table);
 
-		if (is(table, View) && table[ViewBaseConfig].isAlias) {
-			let fullName = sql`${sql.identifier(table[ViewBaseConfig].originalName)}`;
-			if (table[ViewBaseConfig].schema) {
-				fullName = sql`${sql.identifier(table[ViewBaseConfig].schema)}.${fullName}`;
-			}
-			return sql`${fullName} ${sql.identifier(table[ViewBaseConfig].name)}`;
-		}
+		if (is(table, View) && table[ViewBaseConfig].isAlias) return aliasedViewSQL(table);
 
 		return table;
 	}

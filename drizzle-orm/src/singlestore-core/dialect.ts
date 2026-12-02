@@ -1,4 +1,4 @@
-import { aliasedTable, aliasedTableSQL, getOriginalColumnFromAlias } from '~/alias.ts';
+import { aliasedTable, aliasedTableSQL, aliasedViewSQL, getOriginalColumnFromAlias } from '~/alias.ts';
 import { type CodecIdentifier, CodecsCollection, jsonObjectCodecs } from '~/codecs.ts';
 import { Column } from '~/column.ts';
 import { entityKind, is } from '~/entity.ts';
@@ -594,13 +594,7 @@ export class SingleStoreDialect {
 		const tableSql = (() => {
 			if (is(table, Table) && table[Table.Symbol.IsAlias]) return aliasedTableSQL(table);
 
-			if (is(table, View) && table[ViewBaseConfig].isAlias) {
-				let fullName = sql`${sql.identifier(table[ViewBaseConfig].originalName)}`;
-				if (table[ViewBaseConfig].schema) {
-					fullName = sql`${sql.identifier(table[ViewBaseConfig].schema)}.${fullName}`;
-				}
-				return sql`${fullName} ${sql.identifier(table[ViewBaseConfig].name)}`;
-			}
+			if (is(table, View) && table[ViewBaseConfig].isAlias) return aliasedViewSQL(table);
 
 			return table;
 		})();
@@ -622,15 +616,9 @@ export class SingleStoreDialect {
 							table[Table.Symbol.IsAlias] ? aliasedTableSQL(table) : table
 						}${onSql}`,
 					);
-				} else if (is(table, View)) {
-					const viewName = table[ViewBaseConfig].name;
-					const viewSchema = table[ViewBaseConfig].schema;
-					const origViewName = table[ViewBaseConfig].originalName;
-					const alias = viewName === origViewName ? undefined : joinMeta.alias;
+				} else if (is(table, View) && table[ViewBaseConfig].isAlias) {
 					joinsArray.push(
-						sql`${new StringChunk(joinMeta.joinType)} join${lateralSql} ${
-							viewSchema ? sql`${sql.identifier(viewSchema)}.` : undefined
-						}${sql.identifier(origViewName)}${alias && sql` ${sql.identifier(alias)}`}${onSql}`,
+						sql`${new StringChunk(joinMeta.joinType)} join${lateralSql} ${aliasedViewSQL(table)}${onSql}`,
 					);
 				} else {
 					joinsArray.push(

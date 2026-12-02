@@ -1,8 +1,9 @@
 import { assertJsonNodes } from '~/json-nodes';
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import 'dotenv/config';
-import { and, asc, count, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, count, DrizzleQueryError, eq, inArray, sql } from 'drizzle-orm';
 import {
+	alias,
 	bigint,
 	getTableConfig,
 	index,
@@ -19,6 +20,12 @@ import { expect, expectTypeOf } from 'vitest';
 import { type AllTypes, allTypesData, makeAllTypes } from './all-types';
 import type { Test } from './instrumentation';
 import { createCitiesTable, createUsers2Table } from './schema2';
+
+async function expectQueryError(query: PromiseLike<unknown>, message: string) {
+	const error = await Promise.resolve(query).then(() => undefined, (error: unknown) => error);
+	expect(error).toBeInstanceOf(DrizzleQueryError);
+	expect((error as DrizzleQueryError).cause?.message).toContain(message);
+}
 
 export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 	test.beforeEach(async ({ task, skip }) => {
@@ -367,14 +374,14 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 			{ name: 'Eve' },
 		]);
 
-		const result = await db.select()
+		const query = db.select()
 			.from(users, {
 				useIndex: [usersTableNameIndex],
 			})
 			.where(eq(users.name, 'David'));
 
-		expect(result).toHaveLength(1);
-		expect(result).toEqual([{ id: 4, name: 'David' }]);
+		expect(query.toSQL().sql).toContain('from `users_67` USE INDEX (`users_name_index_67`) where');
+		expect(await query).toStrictEqual([{ id: 4, name: 'David' }]);
 	});
 
 	test.concurrent('MySqlTable :: select with `use index` hint on 1 index', async ({ db, push }) => {
@@ -386,14 +393,22 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 
 		await push({ users });
 
+		await db.insert(users).values([
+			{ name: 'Alice' },
+			{ name: 'Bob' },
+			{ name: 'Charlie' },
+			{ name: 'David' },
+			{ name: 'Eve' },
+		]);
+
 		const query = db.select()
 			.from(users, {
 				useIndex: usersTableNameIndex,
 			})
-			.where(eq(users.name, 'David'))
-			.toSQL();
+			.where(eq(users.name, 'David'));
 
-		expect(query.sql).to.include('USE INDEX (`users_name_index_68`)');
+		expect(query.toSQL().sql).toContain('from `users_68` USE INDEX (`users_name_index_68`) where');
+		expect(await query).toStrictEqual([{ id: 4, name: 'David' }]);
 	});
 
 	test.concurrent('MySqlTable :: select with `use index` hint on multiple indexes', async ({ db, push }) => {
@@ -407,14 +422,21 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 
 		await push({ users });
 
+		await db.insert(users).values([
+			{ name: 'Alice', age: 18 },
+			{ name: 'David', age: 21 },
+		]);
+
 		const query = db.select()
 			.from(users, {
 				useIndex: [usersTableNameIndex, usersTableAgeIndex],
 			})
-			.where(eq(users.name, 'David'))
-			.toSQL();
+			.where(eq(users.name, 'David'));
 
-		expect(query.sql).to.include('USE INDEX (`users_name_index_69`, `users_age_index_69`)');
+		expect(query.toSQL().sql).toContain(
+			'from `users_69` USE INDEX (`users_name_index_69`, `users_age_index_69`) where',
+		);
+		expect(await query).toStrictEqual([{ id: 2, name: 'David', age: 21 }]);
 	});
 
 	test.concurrent('MySqlTable :: select with `use index` hint on not existed index', async ({ db, push }) => {
@@ -434,13 +456,14 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 			{ name: 'Eve' },
 		]);
 
-		await expect((async () => {
-			return await db.select()
-				.from(users, {
-					useIndex: ['some_other_index'],
-				})
-				.where(eq(users.name, 'David'));
-		})()).rejects.toThrowError();
+		const query = db.select()
+			.from(users, {
+				useIndex: ['some_other_index'],
+			})
+			.where(eq(users.name, 'David'));
+
+		expect(query.toSQL().sql).toContain('from `users_70` USE INDEX (`some_other_index`) where');
+		await expectQueryError(query, "Key 'some_other_index' doesn't exist");
 	});
 
 	test.concurrent(
@@ -464,14 +487,17 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 				{ name: 'Eve', age: 22 },
 			]);
 
-			await expect((async () => {
-				return await db.select()
-					.from(users, {
-						useIndex: [usersTableNameIndex],
-						forceIndex: [usersTableAgeIndex],
-					})
-					.where(eq(users.name, 'David'));
-			})()).rejects.toThrowError();
+			const query = db.select()
+				.from(users, {
+					useIndex: [usersTableNameIndex],
+					forceIndex: [usersTableAgeIndex],
+				})
+				.where(eq(users.name, 'David'));
+
+			expect(query.toSQL().sql).toContain(
+				'from `users_71` USE INDEX (`users_name_index_71`) FORCE INDEX (`users_age_index_71`) where',
+			);
+			await expectQueryError(query, 'Incorrect usage of USE INDEX and FORCE INDEX');
 		},
 	);
 
@@ -506,7 +532,7 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 			{ text: 'Eve post', userId: 5 },
 		]);
 
-		const result = await db.select({
+		const query = db.select({
 			userId: users.id,
 			name: users.name,
 			postId: posts.id,
@@ -521,8 +547,40 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 				eq(posts.text, 'David post'),
 			));
 
-		expect(result).toHaveLength(1);
-		expect(result).toEqual([{ userId: 4, name: 'David', postId: 4, text: 'David post' }]);
+		expect(query.toSQL().sql).toContain('left join `posts_72` USE INDEX (`posts_user_id_index_72`) on');
+		expect(await query).toStrictEqual([{ userId: 4, name: 'David', postId: 4, text: 'David post' }]);
+	});
+
+	// Index hints go after the alias in MySQL's syntax, in `from` and joins alike
+	test.concurrent('MySqlTable :: select with `use index` hints on aliased tables', async ({ db, push }) => {
+		const users = mysqlTable('users_aliased_hints', {
+			id: serial('id').primaryKey(),
+			name: varchar('name', { length: 100 }).notNull(),
+		}, () => [usersTableNameIndex]);
+		const usersTableNameIndex = index('users_name_index_aliased_hints').on(users.name);
+
+		const posts = mysqlTable('posts_aliased_hints', {
+			id: serial('id').primaryKey(),
+			text: varchar('text', { length: 100 }).notNull(),
+			userId: bigint('user_id', { mode: 'number', unsigned: true }).notNull(),
+		}, () => [postsTableUserIdIndex]);
+		const postsTableUserIdIndex = index('posts_user_id_index_aliased_hints').on(posts.userId);
+
+		await push({ users, posts });
+		await db.insert(users).values([{ name: 'Alice' }, { name: 'Bob' }]);
+		await db.insert(posts).values([{ text: 'Alice post', userId: 1 }, { text: 'Bob post', userId: 2 }]);
+
+		const u = alias(users, 'u');
+		const p = alias(posts, 'p');
+		const query = db.select({ name: u.name, text: p.text })
+			.from(u, { useIndex: [usersTableNameIndex] })
+			.leftJoin(p, eq(u.id, p.userId), { useIndex: [postsTableUserIdIndex] })
+			.where(eq(u.name, 'Bob'));
+
+		expect(query.toSQL().sql).toBe(
+			'select `u`.`name`, `p`.`text` from `users_aliased_hints` `u` USE INDEX (`users_name_index_aliased_hints`) left join `posts_aliased_hints` `p` USE INDEX (`posts_user_id_index_aliased_hints`) on `u`.`id` = `p`.`user_id` where `u`.`name` = ?',
+		);
+		expect(await query).toStrictEqual([{ name: 'Bob', text: 'Bob post' }]);
 	});
 
 	test.concurrent('MySqlTable :: select with join `use index` hint on 1 index', async ({ db, push }) => {
@@ -541,6 +599,22 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 
 		await push({ users, posts });
 
+		await db.insert(users).values([
+			{ name: 'Alice' },
+			{ name: 'Bob' },
+			{ name: 'Charlie' },
+			{ name: 'David' },
+			{ name: 'Eve' },
+		]);
+
+		await db.insert(posts).values([
+			{ text: 'Alice post', userId: 1 },
+			{ text: 'Bob post', userId: 2 },
+			{ text: 'Charlie post', userId: 3 },
+			{ text: 'David post', userId: 4 },
+			{ text: 'Eve post', userId: 5 },
+		]);
+
 		const query = db.select({
 			userId: users.id,
 			name: users.name,
@@ -554,9 +628,10 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 			.where(and(
 				eq(users.name, 'David'),
 				eq(posts.text, 'David post'),
-			)).toSQL();
+			));
 
-		expect(query.sql).to.include('USE INDEX (`posts_user_id_index_73`)');
+		expect(query.toSQL().sql).toContain('left join `posts_73` USE INDEX (`posts_user_id_index_73`) on');
+		expect(await query).toStrictEqual([{ userId: 4, name: 'David', postId: 4, text: 'David post' }]);
 	});
 
 	test.concurrent('MySqlTable :: select with cross join `use index` hint', async ({ db, push }) => {
@@ -585,14 +660,15 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 			{ id: 2, text: 'Bob post', userId: 2 },
 		]);
 
-		const result = await db.select()
+		const query = db.select()
 			.from(users)
 			.crossJoin(posts, {
 				useIndex: [postsTableUserIdIndex],
 			})
 			.orderBy(users.id, posts.id);
 
-		expect(result).toStrictEqual([{
+		expect(query.toSQL().sql).toContain('cross join `posts_74` USE INDEX (`posts_user_id_index_74`) order by');
+		expect(await query).toStrictEqual([{
 			users_74: { id: 1, name: 'Alice' },
 			posts_74: { id: 1, text: 'Alice post', userId: 1 },
 		}, {
@@ -623,6 +699,22 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 
 		await push({ users, posts });
 
+		await db.insert(users).values([
+			{ name: 'Alice' },
+			{ name: 'Bob' },
+			{ name: 'Charlie' },
+			{ name: 'David' },
+			{ name: 'Eve' },
+		]);
+
+		await db.insert(posts).values([
+			{ text: 'Alice post', userId: 1 },
+			{ text: 'Bob post', userId: 2 },
+			{ text: 'Charlie post', userId: 3 },
+			{ text: 'David post', userId: 4 },
+			{ text: 'Eve post', userId: 5 },
+		]);
+
 		const query = db.select({
 			userId: users.id,
 			name: users.name,
@@ -636,9 +728,10 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 			.where(and(
 				eq(users.name, 'David'),
 				eq(posts.text, 'David post'),
-			)).toSQL();
+			));
 
-		expect(query.sql).to.include('USE INDEX (`posts_user_id_index_75`)');
+		expect(query.toSQL().sql).toContain('cross join `posts_75` USE INDEX (`posts_user_id_index_75`) where');
+		expect(await query).toStrictEqual([{ userId: 4, name: 'David', postId: 4, text: 'David post' }]);
 	});
 
 	test.concurrent('MySqlTable :: select with join `use index` hint on multiple indexes', async ({ db, push }) => {
@@ -658,6 +751,22 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 
 		await push({ users, posts });
 
+		await db.insert(users).values([
+			{ name: 'Alice' },
+			{ name: 'Bob' },
+			{ name: 'Charlie' },
+			{ name: 'David' },
+			{ name: 'Eve' },
+		]);
+
+		await db.insert(posts).values([
+			{ text: 'Alice post', userId: 1 },
+			{ text: 'Bob post', userId: 2 },
+			{ text: 'Charlie post', userId: 3 },
+			{ text: 'David post', userId: 4 },
+			{ text: 'Eve post', userId: 5 },
+		]);
+
 		const query = db.select({
 			userId: users.id,
 			name: users.name,
@@ -671,9 +780,12 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 			.where(and(
 				eq(users.name, 'David'),
 				eq(posts.text, 'David post'),
-			)).toSQL();
+			));
 
-		expect(query.sql).to.include('USE INDEX (`posts_user_id_index_76`, `posts_text_index_76`)');
+		expect(query.toSQL().sql).toContain(
+			'left join `posts_76` USE INDEX (`posts_user_id_index_76`, `posts_text_index_76`) on',
+		);
+		expect(await query).toStrictEqual([{ userId: 4, name: 'David', postId: 4, text: 'David post' }]);
 	});
 
 	test.concurrent('MySqlTable :: select with join `use index` hint on not existed index', async ({ db, push }) => {
@@ -708,22 +820,23 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 			{ text: 'Eve post', userId: 5 },
 		]);
 
-		await expect((async () => {
-			return await db.select({
-				userId: users.id,
-				name: users.name,
-				postId: posts.id,
-				text: posts.text,
+		const query = db.select({
+			userId: users.id,
+			name: users.name,
+			postId: posts.id,
+			text: posts.text,
+		})
+			.from(users)
+			.leftJoin(posts, eq(users.id, posts.userId), {
+				useIndex: ['some_other_index'],
 			})
-				.from(users)
-				.leftJoin(posts, eq(users.id, posts.userId), {
-					useIndex: ['some_other_index'],
-				})
-				.where(and(
-					eq(users.name, 'David'),
-					eq(posts.text, 'David post'),
-				));
-		})()).rejects.toThrowError();
+			.where(and(
+				eq(users.name, 'David'),
+				eq(posts.text, 'David post'),
+			));
+
+		expect(query.toSQL().sql).toContain('left join `posts_77` USE INDEX (`some_other_index`) on');
+		await expectQueryError(query, "Key 'some_other_index' doesn't exist");
 	});
 
 	test.concurrent(
@@ -763,23 +876,26 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 				{ text: 'Eve post', userId: 5 },
 			]);
 
-			await expect((async () => {
-				return await db.select({
-					userId: users.id,
-					name: users.name,
-					postId: posts.id,
-					text: posts.text,
+			const query = db.select({
+				userId: users.id,
+				name: users.name,
+				postId: posts.id,
+				text: posts.text,
+			})
+				.from(users)
+				.leftJoin(posts, eq(users.id, posts.userId), {
+					useIndex: [postsTableUserIdIndex],
+					forceIndex: [postsTableTextIndex],
 				})
-					.from(users)
-					.leftJoin(posts, eq(users.id, posts.userId), {
-						useIndex: [postsTableUserIdIndex],
-						forceIndex: [postsTableTextIndex],
-					})
-					.where(and(
-						eq(users.name, 'David'),
-						eq(posts.text, 'David post'),
-					));
-			})()).rejects.toThrowError();
+				.where(and(
+					eq(users.name, 'David'),
+					eq(posts.text, 'David post'),
+				));
+
+			expect(query.toSQL().sql).toContain(
+				'left join `posts_78` USE INDEX (`posts_user_id_index_78`) FORCE INDEX (`posts_text_index_78`) on',
+			);
+			await expectQueryError(query, 'Incorrect usage of USE INDEX and FORCE INDEX');
 		},
 	);
 
@@ -817,7 +933,7 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 
 		const sq = db.select().from(posts, { useIndex: [postsTableUserIdIndex] }).where(eq(posts.userId, 1)).as('sq');
 
-		const result = await db.select({
+		const query = db.select({
 			userId: users.id,
 			name: users.name,
 			postId: sq.id,
@@ -827,8 +943,8 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 			.leftJoin(sq, eq(users.id, sq.userId))
 			.where(eq(users.name, 'Alice'));
 
-		expect(result).toHaveLength(1);
-		expect(result).toEqual([{ userId: 1, name: 'Alice', postId: 1, text: 'Alice post' }]);
+		expect(query.toSQL().sql).toContain('from `posts_79` USE INDEX (`posts_user_id_index_79`) where');
+		expect(await query).toStrictEqual([{ userId: 1, name: 'Alice', postId: 1, text: 'Alice post' }]);
 	});
 
 	test.concurrent('MySqlTable :: select with Subquery join with `use index` in join', async ({ db, push }) => {
@@ -847,6 +963,22 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 
 		await push({ users, posts });
 
+		await db.insert(users).values([
+			{ name: 'Alice' },
+			{ name: 'Bob' },
+			{ name: 'Charlie' },
+			{ name: 'David' },
+			{ name: 'Eve' },
+		]);
+
+		await db.insert(posts).values([
+			{ text: 'Alice post', userId: 1 },
+			{ text: 'Bob post', userId: 2 },
+			{ text: 'Charlie post', userId: 3 },
+			{ text: 'David post', userId: 4 },
+			{ text: 'Eve post', userId: 5 },
+		]);
+
 		const sq = db.select().from(posts).where(eq(posts.userId, 1)).as('sq');
 
 		const query = db.select({
@@ -858,10 +990,10 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 			.from(users)
 			// @ts-expect-error
 			.leftJoin(sq, eq(users.id, sq.userId, { useIndex: [postsTableUserIdIndex] }))
-			.where(eq(users.name, 'Alice'))
-			.toSQL();
+			.where(eq(users.name, 'Alice'));
 
-		expect(query.sql).not.include('USE INDEX');
+		expect(query.toSQL().sql).not.toContain('USE INDEX');
+		expect(await query).toStrictEqual([{ userId: 1, name: 'Alice', postId: 1, text: 'Alice post' }]);
 	});
 
 	test.concurrent('View :: select with `use index` hint', async ({ db, push }) => {
@@ -876,12 +1008,15 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 
 		await push({ users, usersView });
 
+		await db.insert(users).values([{ name: 'Alice' }, { name: 'Bob' }]);
+
 		// @ts-expect-error
 		const query = db.select().from(usersView, {
 			useIndex: [usersTableNameIndex],
-		}).toSQL();
+		});
 
-		expect(query.sql).not.include('USE INDEX');
+		expect(query.toSQL().sql).not.toContain('USE INDEX');
+		expect(await query).toStrictEqual([{ id: 1, name: 'Alice' }, { id: 2, name: 'Bob' }]);
 	});
 
 	test.concurrent('Subquery :: select with `use index` hint', async ({ db, push }) => {
@@ -893,14 +1028,17 @@ export function tests(test: Test, exclude: Set<string> = new Set<string>([])) {
 
 		await push({ users });
 
+		await db.insert(users).values([{ name: 'Alice' }, { name: 'Bob' }]);
+
 		const sq = db.select().from(users).as('sq');
 
 		// @ts-expect-error
 		const query = db.select().from(sq, {
 			useIndex: [usersTableNameIndex],
-		}).toSQL();
+		});
 
-		expect(query.sql).not.include('USE INDEX');
+		expect(query.toSQL().sql).not.toContain('USE INDEX');
+		expect(await query).toStrictEqual([{ id: 1, name: 'Alice' }, { id: 2, name: 'Bob' }]);
 	});
 
 	test.concurrent('sql operator as cte', async ({ db, push }) => {
