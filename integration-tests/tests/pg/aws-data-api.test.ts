@@ -23,10 +23,15 @@ import {
 	uuid,
 } from 'drizzle-orm/pg-core';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { drizzle as drizzleOrm045 } from 'orm045/aws-data-api/pg';
+import { migrate as migrateOrm045 } from 'orm045/aws-data-api/pg/migrator';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/aws-data-api/pg';
+import { migrate as migrateOrmRc6 } from 'ormRc6/aws-data-api/pg/migrator';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import { tests } from './common';
-import { awsDataApiTest as test } from './instrumentation';
+import { awsDataApiConfig, awsDataApiTest as test, realDataApi } from './instrumentation';
+import { tests as migratorTests } from './migrator';
 import { usersMigratorTable } from './schema';
 import { assertSnapshotIsolatesTransaction } from './snapshot';
 import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from './unsupported-types';
@@ -58,10 +63,28 @@ const skips = [
 	// Data API has no representation for `null` array elements
 	'all types ~codecs~ - null array elements',
 	'all types ~codecs~ - custom type null array elements',
+	// local-data-api runs every statement in a transaction, a request without a `transactionId` too: it turns autocommit
+	// off and commits after the statement. Postgres refuses `CREATE INDEX CONCURRENTLY` inside a transaction block, so
+	// these migrations without a transaction fail there. The real Data API commits each such statement on its own
+	...(realDataApi ? [] : [
+		'migrator : applied migrations are recorded, second run does nothing',
+		'migrator : CONCURRENTLY with the directive',
+		'migrator : failure stores how far the migration got. and next run continues after the last applied statement',
+		'migrator : merged migration in the middle runs before the partially applied one continues',
+	]),
 ];
+
+const { resourceArn, secretArn } = awsDataApiConfig;
 
 describe('aws-data-api/pg', () => {
 	tests(test, skips);
+	migratorTests(test, {
+		migrate,
+		migrateV0: (client, config, database) =>
+			migrateOrm045(drizzleOrm045({ client, database: database!, resourceArn, secretArn }), config),
+		migrateV1: (client, config, database) =>
+			migrateOrmRc6(drizzleOrmRc6({ client, database: database!, resourceArn, secretArn }), config),
+	});
 	allTypesWithReplacementsTests(test, {
 		// Data API converts `timestamptz` to UTC dropping the session's offset
 		// and has no binary arrays: those column types throw an unsupported column type error, `null`s never reach a decoder

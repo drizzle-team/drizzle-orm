@@ -558,12 +558,29 @@ export const prepareNetlifyDb = async (name: string) => {
 	return { client, query, batch, database: db };
 };
 
-export const awsDataApiConfig = {
-	resourceArn: 'arn:aws:rds:us-east-1:123456789012:cluster:dummy',
-	secretArn: 'arn:aws:secretsmanager:us-east-1:123456789012:secret:dummy',
-	region: 'us-east-1',
-	credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
-};
+/**
+ * `AWS_DATA_API_REAL=true`: the aws-data-api tests run on a real Aurora cluster (`AWS_DATA_API_RESOURCE_ARN`,
+ * `AWS_DATA_API_SECRET_ARN`) through the Data API alone. Otherwise on local-data-api (compose/aws-data-api.yml), which
+ * sits on the Postgres of `PG_CONNECTION_STRING`, so the setup goes there directly
+ */
+export const realDataApi = process.env['AWS_DATA_API_REAL'] === 'true';
+
+export const awsDataApiConfig = realDataApi
+	? {
+		resourceArn: process.env['AWS_DATA_API_RESOURCE_ARN']!,
+		secretArn: process.env['AWS_DATA_API_SECRET_ARN']!,
+		credentials: {
+			accessKeyId: process.env['AWS_ACCESS_KEY'],
+			secretAccessKey: process.env['AWS_SECRET_ACCESS_KEY'],
+		},
+		// Region and credentials come from the SDK's default chain: AWS_REGION, AWS_PROFILE, AWS_ACCESS_KEY_ID…, SSO
+	}
+	: {
+		resourceArn: 'arn:aws:rds:us-east-1:123456789012:cluster:dummy',
+		secretArn: 'arn:aws:secretsmanager:us-east-1:123456789012:secret:dummy',
+		region: 'us-east-1',
+		credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
+	};
 
 const prepareDataApiDatabase = async (db: string) => {
 	const endpoint = requireEnv('AWS_DATA_API_URL');
@@ -600,7 +617,7 @@ export const prepareAurora = async (db: string) => {
 };
 
 export const prepareAwsDataApi = async (db: string) => {
-	const { endpoint, query, batch } = await prepareDataApiDatabase(db);
+	const { endpoint, query, batch } = await (realDataApi ? prepareRealDataApiDatabase(db) : prepareDataApiDatabase(db));
 	const { resourceArn: _, secretArn: __, ...rdsConfig } = awsDataApiConfig;
 	const client = new RDSDataClient({ ...rdsConfig, endpoint });
 	// local-data-api opens its connection to a database on first use, which takes long enough to break timing assertions
@@ -614,6 +631,52 @@ export const prepareAwsDataApi = async (db: string) => {
 	);
 
 	return { client, query, batch, database: db };
+};
+
+/**
+ * Setup queries on a real cluster, through the Data API: the cluster may not be reachable otherwise. Each statement
+ * commits on its own, so `create database` works. Only for setup and `push`, whose statements have no params
+ */
+const realDataApiQuery = (database: string) => {
+	requireEnv('AWS_DATA_API_RESOURCE_ARN');
+	requireEnv('AWS_DATA_API_SECRET_ARN');
+
+	const { resourceArn, secretArn, ...rdsConfig } = awsDataApiConfig;
+	const client = new RDSDataClient(rdsConfig);
+
+	return async (sql: string, params: any[] = []) => {
+		if (params.length > 0) throw new Error('Setup queries on the real Data API take no params');
+		const res = await client.send(
+			new ExecuteStatementCommand({ resourceArn, secretArn, database, sql, formatRecordsAs: 'JSON' }),
+		);
+		return res.formattedRecords ? JSON.parse(res.formattedRecords) : [];
+	};
+};
+
+/** {@link recreateDatabases} on a real cluster, from its `postgres` database */
+const recreateRealDataApiDatabases = async (dbs: string[]) => {
+	const query = realDataApiQuery('postgres');
+	for (const db of dbs) {
+		await query(`drop database if exists ${db} with (force)`);
+		await query(`create database ${db}`);
+	}
+};
+
+/** {@link prepareDataApiDatabase} on a real cluster. No `endpoint`: the SDK uses the region's */
+const prepareRealDataApiDatabase = async (db: string) => {
+	const query = realDataApiQuery(db);
+
+	const batch = async (statements: string[]) => {
+		const results = [];
+		for (const statement of statements) results.push(await query(statement));
+		return [results] as any;
+	};
+
+	await query('drop schema if exists public, "mySchema" cascade');
+	await query('create schema public');
+	await query('create schema "mySchema"');
+
+	return { endpoint: undefined, query, batch };
 };
 
 /** A second independent connection to the same database for transaction snapsot tests */
@@ -820,7 +883,7 @@ export const provideForAurora = async () => {
 
 export const provideForAwsDataApi = async () => {
 	const dbs = ['db35', 'db36', 'db37', 'db38', 'db39'].map(testDatabase);
-	await recreateDatabases(dbs);
+	await (realDataApi ? recreateRealDataApiDatabases(dbs) : recreateDatabases(dbs));
 
 	return createProvider(await prepareSequentially(dbs, prepareAwsDataApi));
 };
