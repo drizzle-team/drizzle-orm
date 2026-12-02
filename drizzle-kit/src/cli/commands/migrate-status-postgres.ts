@@ -17,18 +17,6 @@ export interface MigrationRow {
 	applied_statements: string[] | null;
 }
 
-/** Column names of the migrations table. `satisfies` keeps them the same as the fields of `MigrationRow` */
-export const drizzleMigrationsTable = {
-	id: 'id',
-	name: 'name',
-	created_at: 'created_at',
-	hash: 'hash',
-	applied_at: 'applied_at',
-	error_statement: 'error_statement',
-	error: 'error',
-	applied_statements: 'applied_statements',
-} as const satisfies { [K in keyof MigrationRow]: K };
-
 const literal = (it: string) => `'${it.replaceAll("'", "''")}'`;
 const identifier = (it: string) => `"${it.replaceAll('"', '""')}"`;
 
@@ -47,20 +35,20 @@ const readMigrationRows = async (
 	);
 	if (columns.length === 0) return [];
 
-	const appliedStatements = columns.find((it) => it.column_name === drizzleMigrationsTable.applied_statements);
+	const appliedStatements = columns.find((it) => it.column_name === 'applied_statements');
 	if (!appliedStatements) return 'old_format';
 
 	const rows = await db.query<Omit<MigrationRow, 'applied_statements'> & { applied_statements: string | null }>(
 		`select
-			${identifier(drizzleMigrationsTable.id)},
-			${identifier(drizzleMigrationsTable.name)},
-			${identifier(drizzleMigrationsTable.hash)},
-			${identifier(drizzleMigrationsTable.created_at)},
-			${identifier(drizzleMigrationsTable.applied_at)},
-			${identifier(drizzleMigrationsTable.error)},
-			${identifier(drizzleMigrationsTable.error_statement)},
-			${identifier(drizzleMigrationsTable.applied_statements)}
-		from ${identifier(schema)}.${identifier(table)} order by ${identifier(drizzleMigrationsTable.id)}`,
+			${identifier('id')},
+			${identifier('name')},
+			${identifier('hash')},
+			${identifier('created_at')},
+			${identifier('applied_at')},
+			${identifier('error')},
+			${identifier('error_statement')},
+			${identifier('applied_statements')}
+		from ${identifier(schema)}.${identifier(table)} order by ${identifier('id')}`,
 	);
 
 	return rows.map((it) => ({

@@ -42,6 +42,19 @@ export interface MigrationRunner {
 	objects(query: SQL, columns: string[]): unknown;
 	/** Runs the statements so that all of them apply or none: in a transaction, or the driver's equivalent */
 	atomically(statements: SQL[]): unknown;
+}
+
+export interface PGMigrationRunner extends MigrationRunner {
+	/**
+	 * `false` where `atomically` can't apply several statements all or none, and runs them one by one (DSQL: one DDL
+	 * statement per transaction). Every migration then runs statement by statement, so a failed one continues from the
+	 * failed statement on the next run
+	 */
+	atomic?: boolean;
+	/** The types of the migrations table's columns that differ by database: `id` is `serial`, or `integer` on DSQL */
+	tableSchema: { id: SQL };
+	/** Where the database has no sequences (DSQL): the next `id` of the migrations table, as a value of an insert */
+	nextId?(table: SQL): SQL;
 	/**
 	 * The driver's error inside a query error of this runner's runtime, for its message. Not needed where the query
 	 * error's `cause` is already the driver's error (`DrizzleQueryError`)

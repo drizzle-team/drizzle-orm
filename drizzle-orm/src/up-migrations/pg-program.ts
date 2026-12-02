@@ -3,7 +3,7 @@ import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~
 import { getMigrationsToRun } from '~/migrator.utils.ts';
 import { perform, type QueryProgram } from '~/runtime/core.ts';
 import { type SQL, sql } from '~/sql/sql.ts';
-import { databaseErrorMessage, GET_VERSION_FOR, type MigrationRunner, type UpgradeResult } from './utils.ts';
+import { databaseErrorMessage, GET_VERSION_FOR, type PGMigrationRunner, type UpgradeResult } from './utils.ts';
 
 /**
  * Upgrade from version 0 to version 1:
@@ -15,7 +15,7 @@ import { databaseErrorMessage, GET_VERSION_FOR, type MigrationRunner, type Upgra
  * 5. Create extra column and backfill names for matched migrations
  */
 function* upToV1(
-	runner: MigrationRunner,
+	runner: PGMigrationRunner,
 	localMigrations: MigrationMeta[],
 	table: SQL,
 ): QueryProgram<void> {
@@ -99,12 +99,13 @@ function* upToV1(
  * Upgrade from version 1 to version 2: adds the columns that store how far a migration without a transaction got and
  * where it failed. Existing rows keep NULL in all of them: version 1 recorded a migration only once it was fully applied
  */
-function* upToV2(runner: MigrationRunner, table: SQL): QueryProgram<void> {
-	// One statement, so it's atomic on every driver
-	yield* perform(runner.execute(sql`ALTER TABLE ${table}
-		ADD COLUMN IF NOT EXISTS "error_statement" text,
-		ADD COLUMN IF NOT EXISTS "error" text,
-		ADD COLUMN IF NOT EXISTS "applied_statements" text`));
+function* upToV2(runner: PGMigrationRunner, table: SQL): QueryProgram<void> {
+	// One column per statement, as DSQL runs them one by one. `IF NOT EXISTS` lets an upgrade that stopped run again
+	yield* perform(runner.atomically([
+		sql`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS "error_statement" text`,
+		sql`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS "error" text`,
+		sql`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS "applied_statements" text`,
+	]));
 }
 
 /**
@@ -117,7 +118,7 @@ function* upToV2(runner: MigrationRunner, table: SQL): QueryProgram<void> {
 export function* upgradeIfNeeded(
 	migrationsSchema: string,
 	migrationsTable: string,
-	runner: MigrationRunner,
+	runner: PGMigrationRunner,
 	localMigrations: MigrationMeta[],
 	/** How statements reference the table: qualified with `migrationsSchema` by default */
 	table: SQL = sql`${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)}`,
@@ -185,11 +186,15 @@ export interface PreparedMigrations {
 	qualifiedMigrationsTable: SQL;
 }
 
+/** The `"id"` column of an insert, where the database has no sequences (DSQL); `id` is `SERIAL` elsewhere */
+const idColumn = (runner: PGMigrationRunner) => runner.nextId ? sql`"id", ` : sql.empty();
+const idValue = (runner: PGMigrationRunner, table: SQL) => runner.nextId ? sql`${runner.nextId(table)}, ` : sql.empty();
+
 /** Records a migration as fully applied */
-const recordApplied = (table: SQL, migration: MigrationMeta) =>
-	sql`insert into ${table} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${
-		migration.name ?? null
-	})`;
+const recordApplied = (runner: PGMigrationRunner, table: SQL, migration: MigrationMeta) =>
+	sql`insert into ${table} (${idColumn(runner)}"hash", "created_at", "name") values(${
+		idValue(runner, table)
+	}${migration.hash}, ${migration.folderMillis}, ${migration.name ?? null})`;
 
 /**
  * Creates the migrations table, or upgrades it to the current version, and reads its rows.
@@ -199,7 +204,7 @@ const recordApplied = (table: SQL, migration: MigrationMeta) =>
  */
 export function* prepareMigrate(
 	localMigrations: MigrationMeta[],
-	runner: MigrationRunner,
+	runner: PGMigrationRunner,
 	config: string | Omit<MigrationConfig, 'migrationsFolder'>,
 	schemaless?: boolean,
 ): QueryProgram<PreparedMigrations> {
@@ -234,7 +239,7 @@ export function* prepareMigrate(
 		yield* perform(
 			runner.execute(sql`
 				CREATE TABLE IF NOT EXISTS ${qualifiedMigrationsTable} (
-					id SERIAL PRIMARY KEY,
+					id ${runner.tableSchema.id} PRIMARY KEY,
 					name text,
 					created_at bigint,
 					hash text NOT NULL,
@@ -274,15 +279,18 @@ export function* prepareMigrate(
 
 /**
  * Applies one migration: in its own transaction (or the driver's equivalent), or statement by statement when it's
- * marked with `NO_TRANSACTION_DIRECTIVE`. A partially applied one continues after its last applied statement
+ * marked with `NO_TRANSACTION_DIRECTIVE` or the runner isn't atomic (DSQL). A partially applied one continues after its
+ * last applied statement
  */
 export function* applyMigration(
 	migration: MigrationMeta,
-	runner: MigrationRunner,
+	runner: PGMigrationRunner,
 	{ dbMigrations, qualifiedMigrationsTable: table }: PreparedMigrations,
 ): QueryProgram<void> {
-	if (!migration.noTransaction) {
-		yield* perform(runner.atomically([...migration.sql.map((it) => sql.raw(it)), recordApplied(table, migration)]));
+	if (!migration.noTransaction && runner.atomic !== false) {
+		yield* perform(
+			runner.atomically([...migration.sql.map((it) => sql.raw(it)), recordApplied(runner, table, migration)]),
+		);
 		return;
 	}
 
@@ -305,7 +313,11 @@ export function* applyMigration(
 	if (id === undefined) {
 		const [started] = yield* perform<{ id: number }[]>(
 			runner.objects(
-				sql`insert into ${table} ("hash", "created_at", "name", "applied_at", "applied_statements") values(${migration.hash}, ${migration.folderMillis}, ${migration.name}, null, ${'[]'}) returning "id"`,
+				sql`insert into ${table} (${
+					idColumn(runner)
+				}"hash", "created_at", "name", "applied_at", "applied_statements") values(${
+					idValue(runner, table)
+				}${migration.hash}, ${migration.folderMillis}, ${migration.name}, null, ${'[]'}) returning "id"`,
 				['id'],
 			),
 		);
@@ -357,7 +369,7 @@ export function* applyMigration(
  */
 export function* migrate(
 	migrations: MigrationMeta[],
-	runner: MigrationRunner,
+	runner: PGMigrationRunner,
 	config: string | Omit<MigrationConfig, 'migrationsFolder'>,
 	schemaless?: boolean,
 ): QueryProgram<void | MigratorInitFailResponse> {
@@ -370,7 +382,7 @@ export function* migrate(
 		const [migration] = migrations;
 		if (!migration) return;
 
-		yield* perform(runner.atomically([recordApplied(prepared.qualifiedMigrationsTable, migration)]));
+		yield* perform(runner.atomically([recordApplied(runner, prepared.qualifiedMigrationsTable, migration)]));
 		return;
 	}
 

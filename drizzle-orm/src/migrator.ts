@@ -24,7 +24,10 @@ export interface MigrationMeta {
 	name: string;
 	/** The file starts with {@link NO_TRANSACTION_DIRECTIVE}: its statements run one by one, without a transaction */
 	noTransaction?: boolean;
-	/** Hashes of the statements of a migration without a transaction, as `st<num>:<sha256>` */
+	/**
+	 * Hashes of the statements, as `st<num>:<sha256>`: what a migration that runs statement by statement (without a
+	 * transaction, or on DSQL) keeps of the statements it applied
+	 */
 	statementHashes?: string[];
 }
 
@@ -99,7 +102,8 @@ export function readMigrationFiles(config: MigrationConfig): MigrationMeta[] {
 			name: migration.name,
 		};
 		// Hashed here, where `node:crypto` is: the migrator itself also runs where it isn't
-		if (noTransaction) meta.statementHashes = hashStatements(meta);
+		// Every migration: on DSQL all of them run statement by statement
+		meta.statementHashes = hashStatements(meta);
 		migrationQueries.push(meta);
 	}
 
