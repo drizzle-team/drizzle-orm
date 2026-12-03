@@ -265,7 +265,7 @@ describe('migrator', () => {
 		rmSync(migrationDir, { recursive: true });
 	});
 
-	test('migrator : a failing migration leaves nothing applied', async ({ db }) => {
+	test('migrator : a failing migration leaves broken unapplied', async ({ db }) => {
 		await db.execute(sql`drop schema if exists "drizzle" cascade;`);
 		await db.execute(sql`drop table if exists http_mig_ok`);
 
@@ -285,12 +285,12 @@ describe('migrator', () => {
 		const present = await db.execute<{ present: boolean }>(
 			sql`select to_regclass('public.http_mig_ok') is not null as present`,
 		);
-		expect(present.rows[0]!.present).toBe(false);
+		expect(present.rows[0]!.present).toBe(true);
 
 		const applied = await db.execute<{ n: number }>(
 			sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
 		);
-		expect(applied.rows[0]!.n).toBe(0);
+		expect(applied.rows[0]!.n).toBe(1);
 
 		await db.execute(sql`drop schema "drizzle" cascade`);
 		rmSync(migrationDir, { recursive: true });

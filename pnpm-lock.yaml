@@ -356,8 +356,8 @@ importers:
         specifier: 0.7.1
         version: 0.7.1
       '@tursodatabase/serverless':
-        specifier: ^1.4.0
-        version: 1.4.1
+        specifier: 1.4.0
+        version: 1.4.0
       '@types/better-sqlite3':
         specifier: ^9.6.0
         version: 9.6.0
@@ -519,7 +519,7 @@ importers:
         version: 3.914.0
       '@aws/aurora-dsql-node-postgres-connector':
         specifier: ^0.1.9
-        version: 0.1.9(pg-connection-string@2.14.1)(pg@8.23.1)
+        version: 0.1.9(pg-connection-string@2.14.1)(pg@8.11.0)
       '@aws/aurora-dsql-postgresjs-connector':
         specifier: ^0.3.0
         version: 0.3.1(postgres@4.1.1)
@@ -620,8 +620,8 @@ importers:
         specifier: ^25.4.0
         version: 25.9.12
       '@types/pg':
-        specifier: ^8.10.1
-        version: 8.23.1
+        specifier: 8.10.1
+        version: 8.10.1
       '@types/react':
         specifier: ^18.2.45
         version: 18.3.32
@@ -656,11 +656,11 @@ importers:
         specifier: ^11.0.1
         version: 11.0.3(supports-color@10.2.2)
       mysql2:
-        specifier: ^3.14.1
-        version: 3.24.6(@types/node@25.9.12)
+        specifier: 3.14.1
+        version: 3.14.1
       pg:
-        specifier: ^8.11.0
-        version: 8.23.1
+        specifier: 8.11.0
+        version: 8.11.0
       postgres:
         specifier: ^4.1.1
         version: 4.1.1
@@ -5264,9 +5264,6 @@ packages:
   '@tursodatabase/serverless@1.4.0':
     resolution: {integrity: sha512-ZU3T76NG/E0NTKULqJ9TggJfbdPgRaChOS4HDOu3Srds7w7fSPie7jbPHzz+CLGrxs2TtMYtYB1lH5Bh6q1w7A==}
 
-  '@tursodatabase/serverless@1.4.1':
-    resolution: {integrity: sha512-kcbGx0zb0Js4WnIrIF4AlsK3gzryRdTyUQev/9UbxtcH/iyk7u0Rk+l7dWdPC/5Ymu1WlbSyn4oUb02eNbn6Mw==}
-
   '@tursodatabase/sync-common@0.7.2':
     resolution: {integrity: sha512-cme6b5EeYQ4YbPtILpfJQyIrv39FSEAMhk5614MKBpeb2Auv1K89k22lEKvC8uARuXptFDbs5iFplIoXpcQHTg==}
 
@@ -5387,6 +5384,9 @@ packages:
 
   '@types/node@26.6.11':
     resolution: {integrity: sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ==}
+
+  '@types/pg@8.10.1':
+    resolution: {integrity: sha512-AmEHA/XxMxemQom5iDwP62FYNkv+gDDnetRG7v2N2dPtju7UKI7FknUimcZo7SodKTHtckYPzaTqUEvUKbVJEA==}
 
   '@types/pg@8.11.6':
     resolution: {integrity: sha512-/2WmmBXHLsfRqzfHW7BNZ8SbYzE8OSk7i3WjFYvfgRHj7S1xj+16Je5fUKv3lVdVzk/zn9TXOqf+avFCFIE0yQ==}
@@ -6225,6 +6225,10 @@ packages:
 
   buffer-from@1.1.2:
     resolution: {integrity: sha512-E+XQCRwSbaaiChtv6k6Dwgc+bx+Bs6vuKJHHl5kox/BaKbhiXzqQOwK4cO22yElGp2OCmjwVhT3HmxgyPGnJfQ==}
+
+  buffer-writer@2.0.0:
+    resolution: {integrity: sha512-a7ZpuTZU1TRtnwyCNW3I5dc0wWNC3VR9S++Ewyk2HHZdrO3CQJqSpd+95Us590V6AL7JqUAH2IwZ/398PmNFgw==}
+    engines: {node: '>=4'}
 
   buffer@4.9.2:
     resolution: {integrity: sha512-xq+q3SRMOxGivLhBNaUdC64hDTQwejJ+H0T/NB1XMtTVEwNTrfFF3gAxiyW0Bu/xWEGhjVKgUcMhCrUy2+uCWg==}
@@ -9496,6 +9500,9 @@ packages:
   package-manager-detector@1.9.0:
     resolution: {integrity: sha512-zAMfbta9nPA8AKkA4WdmNAT8R8s6Dk0/xwPsqNnRidMFcLo1YkLuPDTgs2f64XdzS8vbLNnoJ+uUIkgbz7oRHA==}
 
+  packet-reader@1.0.0:
+    resolution: {integrity: sha512-HAKu/fG3HpHFO0AA8WE8q2g+gBJaZ9MG7fcKk+IJPLTGAD6Psw4443l+9DGRbOIh3/aXr7Phy0TjilYivJo5XQ==}
+
   parent-module@1.0.1:
     resolution: {integrity: sha512-GQ2EWRpQV8/o+Aw8YqtfZZPfNRWZYkbidE9k5rpl/hC3vtHHBfGm2Ifi6qWV+coDGkrUKZAxE3Lot5kcsRlh+g==}
     engines: {node: '>=6'}
@@ -9619,6 +9626,15 @@ packages:
   pg-types@4.1.0:
     resolution: {integrity: sha512-o2XFanIMy/3+mThw69O8d4n1E5zsLhdO+OPqswezu7Z5ekP4hYDqlDjlmOpYMbzY2Br0ufCwJLdDIXeNVwcWFg==}
     engines: {node: '>=10'}
+
+  pg@8.11.0:
+    resolution: {integrity: sha512-meLUVPn2TWgJyLmy7el3fQQVwft4gU5NGyvV0XbD41iU9Jbg8lCH4zexhIkihDzVHJStlt6r088G6/fWeNjhXA==}
+    engines: {node: '>= 8.0.0'}
+    peerDependencies:
+      pg-native: '>=3.0.1'
+    peerDependenciesMeta:
+      pg-native:
+        optional: true
 
   pg@8.16.3:
     resolution: {integrity: sha512-enxc1h0jA/aq5oSDMvqyW3q89ra6XIIDZgCX9vkMrnz5DFTw/Ny3Li2lFQ+pt3L6MCgm/5o2o8HW9hiJji+xvw==}
@@ -12190,6 +12206,14 @@ snapshots:
     dependencies:
       '@smithy/types': 4.20.0
       tslib: 2.9.1
+
+  '@aws/aurora-dsql-node-postgres-connector@0.1.9(pg-connection-string@2.14.1)(pg@8.11.0)':
+    dependencies:
+      '@aws-sdk/credential-providers': 3.1179.0
+      '@aws-sdk/dsql-signer': 3.1179.0
+      '@smithy/types': 4.20.0
+      pg: 8.11.0
+      pg-connection-string: 2.14.1
 
   '@aws/aurora-dsql-node-postgres-connector@0.1.9(pg-connection-string@2.14.1)(pg@8.23.1)':
     dependencies:
@@ -15458,8 +15482,6 @@ snapshots:
 
   '@tursodatabase/serverless@1.4.0': {}
 
-  '@tursodatabase/serverless@1.4.1': {}
-
   '@tursodatabase/sync-common@0.7.2':
     dependencies:
       '@tursodatabase/database-common': 0.7.2
@@ -15602,6 +15624,12 @@ snapshots:
   '@types/node@26.6.11':
     dependencies:
       undici-types: 8.9.0
+
+  '@types/pg@8.10.1':
+    dependencies:
+      '@types/node': 25.9.12
+      pg-protocol: 1.16.1
+      pg-types: 4.1.0
 
   '@types/pg@8.11.6':
     dependencies:
@@ -16444,6 +16472,8 @@ snapshots:
   buffer-equal-constant-time@1.0.1: {}
 
   buffer-from@1.1.2: {}
+
+  buffer-writer@2.0.0: {}
 
   buffer@4.9.2:
     dependencies:
@@ -19855,6 +19885,8 @@ snapshots:
 
   package-manager-detector@1.9.0: {}
 
+  packet-reader@1.0.0: {}
+
   parent-module@1.0.1:
     dependencies:
       callsites: 3.1.0
@@ -19930,6 +19962,10 @@ snapshots:
 
   pg-numeric@1.0.2: {}
 
+  pg-pool@3.14.0(pg@8.11.0):
+    dependencies:
+      pg: 8.11.0
+
   pg-pool@3.14.0(pg@8.16.3):
     dependencies:
       pg: 8.16.3
@@ -19961,6 +19997,18 @@ snapshots:
       postgres-date: 2.1.0
       postgres-interval: 3.0.0
       postgres-range: 1.1.4
+
+  pg@8.11.0:
+    dependencies:
+      buffer-writer: 2.0.0
+      packet-reader: 1.0.0
+      pg-connection-string: 2.14.1
+      pg-pool: 3.14.0(pg@8.11.0)
+      pg-protocol: 1.16.1
+      pg-types: 2.2.0
+      pgpass: 1.0.5
+    optionalDependencies:
+      pg-cloudflare: 1.4.1
 
   pg@8.16.3:
     dependencies:
