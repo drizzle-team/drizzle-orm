@@ -49,6 +49,8 @@ export default defineConfig({
 				: []),
 			'tests/pg/awsdatapi.test.ts',
 			'tests/awsdatapi.alltypes.test.ts',
+			// Vitest under the Bun runtime: `test:bun-vitest`, with vitest-bun.config.ts
+			'tests/bun-vitest/**',
 			// todo: remove
 			'js-tests/driver-init/module/vercel.test.mjs',
 			'js-tests/driver-init/commonjs/vercel.test.cjs',

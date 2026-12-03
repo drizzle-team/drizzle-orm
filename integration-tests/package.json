@@ -19,7 +19,8 @@
 		"test:seeder": "vitest run tests/seeder",
 		"test:imports": "vitest run tests/imports",
 		"test:packed": "vitest --reporter=verbose --silent=false run tests/packed",
-		"test:dsql": "vitest --reporter=verbose --silent=false run tests/dsql/"
+		"test:dsql": "vitest --reporter=verbose --silent=false run tests/dsql/",
+		"test:bun-vitest": "bun --bun vitest --reporter=verbose --silent=false run --config vitest-bun.config.ts"
 	},
 	"keywords": [],
 	"author": "Drizzle Team",

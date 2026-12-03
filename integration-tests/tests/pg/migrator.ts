@@ -25,13 +25,17 @@ export const migrationConfig = { migrationsFolder, migrationsSchema: migrationsS
 
 export const schemasFolder = './migrations/pg-migrator-schemas';
 
-/** Schema file for drizzle-kit. Other tables are another path, because drizzle-kit may cache the file by its path */
+/**
+ * Schema file for drizzle-kit. Other tables or indexes are another path: on Bun drizzle-kit loads the file with
+ * `import()`, which keeps the first content of a path for the whole test file
+ */
 const writeSchema = (
 	orm: 'orm045' | 'drizzle-orm',
 	tables: string[],
 	indexes?: GenerateConfig['indexes'],
 ) => {
-	const path = `${schemasFolder}/${orm}-${tables.join('-')}.ts`;
+	const indexNames = (indexes ?? []).map((it) => `-${it.table}.${it.name}`).join('');
+	const path = `${schemasFolder}/${orm}-${tables.join('-')}${indexNames}.ts`;
 	mkdirSync(schemasFolder, { recursive: true });
 	writeFileSync(
 		path,
@@ -69,7 +73,8 @@ export type GenerateConfig = {
 export const generateV0 = ({ name, tables, when }: GenerateConfig) => {
 	const schema = writeSchema('orm045', tables);
 	const args = ['--dialect=postgresql', `--schema=${schema}`, `--out=${migrationsFolder}`, `--name=${name}`];
-	execSync(`node ./node_modules/kit031/bin.cjs generate ${args.join(' ')}`);
+	// `env` as it is now, with `TEST_CONFIG_PATH_PREFIX` above: without it, Bun passes the env the process started with
+	execSync(`node ./node_modules/kit031/bin.cjs generate ${args.join(' ')}`, { env: { ...process.env } });
 
 	if (!when) return;
 

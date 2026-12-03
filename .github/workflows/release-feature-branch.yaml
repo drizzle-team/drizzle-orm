@@ -154,7 +154,7 @@ jobs:
             dbs: [mysql, postgres, postgres-postgis, postgres-vector]
           - shard: int:cockroach+int:cockroach-rqb
             dbs: [cockroach]
-          - shard: int:bun+int:seeder+int:mssql
+          - shard: int:bun+int:bun-vitest+int:seeder+int:mssql
             dbs: [postgres, postgres-vector, postgres-postgis, mysql, mssql]
           - shard: orm
             dbs: []
