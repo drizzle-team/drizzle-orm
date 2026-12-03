@@ -24,6 +24,8 @@ import {
 import { drizzle as drizzleAurora, type PostgresAuroraDatabase } from 'drizzle-orm/postgres/aurora';
 import { migrate } from 'drizzle-orm/postgres/aurora/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres/aurora';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/aurora/migrator';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import {
@@ -42,7 +44,8 @@ import {
 	makeAllTypes,
 } from './all-types';
 import { tests } from './common';
-import { awsDataApiConfig, postgresAuroraTest as test } from './instrumentation';
+import { awsDataApiConfig, postgresAuroraTest as test, realDataApi } from './instrumentation';
+import { tests as migratorTests } from './migrator';
 import { usersMigratorTable } from './schema';
 import {
 	assertMalformedSnapshotRejected,
@@ -74,6 +77,12 @@ const skips = [
 	'time zones are preserved',
 	'time zones are preserved - non-UTC session',
 	'all types ~codecs~ - non-UTC session',
+	...(realDataApi ? [] : [
+		'migrator : applied migrations are recorded, second run does nothing',
+		'migrator : CONCURRENTLY with the directive',
+		'migrator : failure stores how far the migration got. and next run continues after the last applied statement',
+		'migrator : merged migration in the middle runs before the partially applied one continues',
+	]),
 ];
 
 const stringTemporalDb = (database: string) =>
@@ -81,13 +90,19 @@ const stringTemporalDb = (database: string) =>
 		client: createAuroraClient({
 			...awsDataApiConfig,
 			database,
-			endpoint: process.env['AWS_DATA_API_URL']!,
+			// On AWS the client uses the region's endpoint
+			endpoint: realDataApi ? undefined : process.env['AWS_DATA_API_URL']!,
 			temporal: 'string',
 		}),
 	});
 
 describe('postgres/aurora', () => {
 	tests(test, skips);
+	// drizzle-orm 0.45 has no `postgres/aurora`
+	migratorTests(test, {
+		migrate,
+		migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+	});
 	allTypesWithReplacementsTests(test, {
 		// Data API converts `timestamptz` to UTC dropping the session's offset
 		// and has no binary arrays: those column types throw an unsupported column type error, `null`s never reach a decoder

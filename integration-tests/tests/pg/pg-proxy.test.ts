@@ -3,9 +3,14 @@ import { getTableConfig, integer, pgTable, serial, text, timestamp } from 'drizz
 import type { PgRemoteDatabase } from 'drizzle-orm/pg-proxy';
 import { migrate } from 'drizzle-orm/pg-proxy/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { drizzle as drizzleOrm045 } from 'orm045/pg-proxy';
+import { migrate as migrateOrm045 } from 'orm045/pg-proxy/migrator';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/pg-proxy';
+import { migrate as migrateOrmRc6 } from 'ormRc6/pg-proxy/migrator';
 import { expect, expectTypeOf } from 'vitest';
 import { tests } from './common';
 import { proxyTest as test } from './instrumentation';
+import { tests as migratorTests } from './migrator';
 import { usersMigratorTable, usersTable } from './schema';
 
 const skips = [
@@ -26,6 +31,52 @@ const skips = [
 	'transaction with an empty options object',
 ];
 tests(test, skips);
+
+/** The old versions' proxy and migrations callback, on the server's connection: the fixture's `client` */
+const oldProxy = (client: any) => ({
+	query: async (sql: string, params: any[], method: 'all' | 'execute') => {
+		const result = await client.query({ text: sql, values: params, rowMode: method === 'all' ? 'array' : undefined });
+		return { rows: result.rows };
+	},
+	migrations: async (queries: string[]) => {
+		await client.query('begin');
+		try {
+			for (const query of queries) await client.query(query);
+			await client.query('commit');
+		} catch (error) {
+			await client.query('rollback');
+			throw error;
+		}
+	},
+});
+
+migratorTests(test, {
+	// The callback is the server. The proxy's server is one connection, so the statements run there through `db`: in a
+	// transaction when the migrator asks for one, as they are otherwise
+	migrate: (db: PgRemoteDatabase, config) =>
+		migrate(db, async (queries, transaction) => {
+			if (transaction) await db.execute(sql`begin`);
+			try {
+				for (const query of queries) await db.execute(sql.raw(query));
+				if (transaction) await db.execute(sql`commit`);
+			} catch (error) {
+				if (transaction) await db.execute(sql`rollback`);
+				throw error;
+			}
+		}, config),
+	migrateV0: async (client, config) => {
+		const proxy = oldProxy(client);
+		await migrateOrm045(drizzleOrm045(proxy.query), proxy.migrations, config);
+		// 0.45's pg-proxy migrator always uses `drizzle.__drizzle_migrations`, whatever the config. Its users' table is
+		// there, where the current migrator finds it with the default config: it moves to where the tests look for it
+		await client.query(`create schema if not exists "${config.migrationsSchema}"`);
+		await client.query(`alter table drizzle.__drizzle_migrations set schema "${config.migrationsSchema}"`);
+	},
+	migrateV1: (client, config) => {
+		const proxy = oldProxy(client);
+		return migrateOrmRc6(drizzleOrmRc6(proxy.query), proxy.migrations, config);
+	},
+});
 
 // https://github.com/drizzle-team/drizzle-orm/issues/661
 test('raw db.execute type matches returned data', async ({ db: fixtureDb }) => {

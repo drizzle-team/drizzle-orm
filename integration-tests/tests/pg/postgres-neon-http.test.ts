@@ -4,6 +4,8 @@ import { boolean, getTableConfig, integer, jsonb, pgTable, serial, text, timesta
 import { drizzle as drizzleNeonHttp, type PostgresNeonHttpDatabase } from 'drizzle-orm/postgres/neon-http';
 import { migrate } from 'drizzle-orm/postgres/neon-http/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres/neon-http';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/neon-http/migrator';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import {
@@ -22,6 +24,7 @@ import {
 } from './all-types';
 import { tests } from './common';
 import { localNeonHttpOptions, postgresNeonHttpTest as test } from './instrumentation';
+import { tests as migratorTests } from './migrator';
 import { usersMigratorTable } from './schema';
 
 const skips = [
@@ -45,6 +48,13 @@ const skips = [
 ];
 
 tests(test, skips);
+// drizzle-orm 0.45 has no `postgres/neon-http`
+migratorTests(test, {
+	migrate,
+	// db.batch throws the client's error as it is (postgres/neon-http/session.ts)
+	rawBatchErrors: true,
+	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
 
 // https://github.com/drizzle-team/drizzle-orm/issues/661
 test('raw db.execute type matches returned data', async ({ db: fixtureDb }) => {

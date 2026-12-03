@@ -30,6 +30,7 @@
 		"@drizzle/test-utils": "workspace:*",
 		"@libsql/client": "^0.10.0",
 		"@neondatabase/serverless": "0.10.0",
+		"@netlify/db": "^0.4.0",
 		"@originjs/vite-plugin-commonjs": "^1.0.3",
 		"@paralleldrive/cuid2": "^2.2.2",
 		"@types/async-retry": "^1.4.8",

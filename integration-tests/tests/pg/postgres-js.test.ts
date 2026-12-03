@@ -21,11 +21,16 @@ import { drizzle, postgresJsCodecs } from 'drizzle-orm/postgres-js';
 import type { PostgresJsDatabase, PostgresJsRawExecuteResult } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { drizzle as drizzleOrm045 } from 'orm045/postgres-js';
+import { migrate as migrateOrm045 } from 'orm045/postgres-js/migrator';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres-js';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres-js/migrator';
 import postgres, { type RowList } from 'postgres';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import { tests } from './common';
 import { postgresjsTest as test } from './instrumentation';
+import { tests as migratorTests } from './migrator';
 import { usersMigratorTable } from './schema';
 import {
 	assertMalformedSnapshotRejected,
@@ -41,6 +46,11 @@ tests(test, [
 	'all types ~codecs~ - null array elements',
 	'all types ~codecs~ - custom type null array elements',
 ]);
+migratorTests(test, {
+	migrate,
+	migrateV0: (client, config) => migrateOrm045(drizzleOrm045({ client }), config),
+	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
 
 test('custom codecs for client with custom types (changelog example)', async ({ kit, push }) => {
 	type Line = [a: number, b: number, c: number];

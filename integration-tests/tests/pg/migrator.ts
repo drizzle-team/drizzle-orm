@@ -12,18 +12,18 @@ import type { Test } from './instrumentation';
 // Empty instead of deleted: drizzle-kit 0.31 loads `.env` again, and dotenv doesn't override a variable that is set
 process.env['TEST_CONFIG_PATH_PREFIX'] = '';
 
-const BREAKPOINT = '\n--> statement-breakpoint\n';
+export const BREAKPOINT = '\n--> statement-breakpoint\n';
 
 // Migrations create their tables in `dataSchema`, the migrations table is in `ledgerSchema`
-const dataSchema = 'migrator_data';
-const migrationsSchema = 'migrator_ledger';
-const migrationsTable = '__drizzle_migrations';
-const migrationsWithSchema = sql`${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)}`;
+export const dataSchema = 'migrator_data';
+export const migrationsSchema = 'migrator_ledger';
+export const migrationsTable = '__drizzle_migrations';
+export const migrationsWithSchema = sql`${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)}`;
 
-const migrationsFolder = './migrations/pg-migrator';
-const migrationConfig = { migrationsFolder, migrationsSchema: migrationsSchema };
+export const migrationsFolder = './migrations/pg-migrator';
+export const migrationConfig = { migrationsFolder, migrationsSchema: migrationsSchema };
 
-const schemasFolder = './migrations/pg-migrator-schemas';
+export const schemasFolder = './migrations/pg-migrator-schemas';
 
 /** Schema file for drizzle-kit. Other tables are another path, because drizzle-kit may cache the file by its path */
 const writeSchema = (
@@ -53,7 +53,7 @@ const writeSchema = (
 	return path;
 };
 
-type GenerateConfig = {
+export type GenerateConfig = {
 	name: string;
 	tables: string[];
 	when?: number;
@@ -66,7 +66,7 @@ type GenerateConfig = {
 };
 
 /** CLI of drizzle-kit 0.31. It writes the current time to the journal, so `when` is set there afterwards */
-const generateV0 = ({ name, tables, when }: GenerateConfig) => {
+export const generateV0 = ({ name, tables, when }: GenerateConfig) => {
 	const schema = writeSchema('orm045', tables);
 	const args = ['--dialect=postgresql', `--schema=${schema}`, `--out=${migrationsFolder}`, `--name=${name}`];
 	execSync(`node ./node_modules/kit031/bin.cjs generate ${args.join(' ')}`);
@@ -84,14 +84,14 @@ const generateV0 = ({ name, tables, when }: GenerateConfig) => {
 const importKit = () => import('drizzle-kit/cli');
 
 /** `drizzle-kit up` of this repo: moves the folder of 0.31 to the current layout */
-const up = async () => {
+export const up = async () => {
 	const kit = await importKit();
 	const result = await kit.up({ dialect: 'postgresql', out: migrationsFolder });
 	if (result.status !== 'ok') throw new Error(`drizzle-kit up: ${JSON.stringify(result)}`);
 };
 
 /** `drizzle-kit generate` of this repo. Returns the content of the new migration */
-const generate = async (
+export const generate = async (
 	config: GenerateConfig,
 ): Promise<string> => {
 	const { name, custom, when, tables, indexes, hints } = config;
@@ -110,21 +110,29 @@ const generate = async (
 	return readFileSync(result.migration_path, 'utf8');
 };
 
-const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+export const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
-type Config = { migrationsFolder: string; migrationsSchema: string; migrationsTable?: string };
+export type Config = { migrationsFolder: string; migrationsSchema: string; migrationsTable?: string };
 
-/** An old version of drizzle-orm on the same database. It gets the client, because `db` is of the current version */
-type OldMigrate = (client: any, config: Config) => Promise<unknown>;
+/**
+ * An old version of drizzle-orm on the same database. It gets the client, because `db` is of the current version, and
+ * the database's name for a client that isn't bound to one (aws-data-api)
+ */
+type OldMigrate = (client: any, config: Config, database: string | undefined) => Promise<unknown>;
 
 export function tests(
 	test: Test,
-	{ migrate, migrateV0, migrateV1 }: {
+	{ migrate, migrateV0, migrateV1, rawBatchErrors }: {
 		migrate: (db: any, config: MigrationConfig) => Promise<unknown>;
 		/** drizzle-orm 0.45 */
 		migrateV0?: OldMigrate;
 		/** drizzle-orm 1.0.0-rc.5 */
 		migrateV1?: OldMigrate;
+		/**
+		 * A migration's transaction runs as `db.batch`, which fails with the database's error as it is, not a
+		 * `DrizzleQueryError` with the failed query and the database's error as `cause` (neon-http)
+		 */
+		rawBatchErrors?: boolean;
 	},
 ) {
 	describe('migrator', () => {
@@ -318,7 +326,7 @@ export function tests(
 		});
 
 		describe('migrations table upgrade', () => {
-			test.skipIf(!migrateV0)('migrator : v0 -> v2', async ({ db, client }) => {
+			test.skipIf(!migrateV0)('migrator : v0 -> v2', async ({ db, client, kit }) => {
 				// v0 stored milliseconds, the names of the folders have only seconds
 				const firstWhen = Date.UTC(2025, 0, 1) + 123;
 				const secondWhen = Date.UTC(2025, 0, 2) + 999;
@@ -328,7 +336,7 @@ export function tests(
 				const first = readFileSync(`${migrationsFolder}/0000_first.sql`, 'utf8');
 				const second = readFileSync(`${migrationsFolder}/0001_second.sql`, 'utf8');
 
-				await migrateV0!(client, migrationConfig);
+				await migrateV0!(client, migrationConfig, kit.database);
 				await db.execute(sql`insert into ${sql.identifier(dataSchema)}.second values (1)`);
 
 				const columnsV0 = await db.execute<{ column_name: string }>(
@@ -416,7 +424,7 @@ export function tests(
 
 			test.skipIf(!migrateV0)(
 				'migrator : v0 -> v2, migrations of the same second are matched by hash',
-				async ({ db, client }) => {
+				async ({ db, client, kit }) => {
 					const firstWhen = Date.UTC(2025, 0, 1) + 100;
 					const secondWhen = Date.UTC(2025, 0, 1) + 200;
 					generateV0({ name: 'first', tables: ['first'], when: firstWhen });
@@ -425,7 +433,7 @@ export function tests(
 					const first = readFileSync(`${migrationsFolder}/0000_first.sql`, 'utf8');
 					const second = readFileSync(`${migrationsFolder}/0001_second.sql`, 'utf8');
 
-					await migrateV0!(client, migrationConfig);
+					await migrateV0!(client, migrationConfig, kit.database);
 
 					await up();
 
@@ -478,7 +486,7 @@ export function tests(
 
 			test.skipIf(!migrateV0)(
 				'migrator : v0 row without a local migration fails and changes nothing',
-				async ({ db, client }) => {
+				async ({ db, client, kit }) => {
 					const firstWhen = Date.UTC(2025, 0, 1) + 123;
 					const secondWhen = Date.UTC(2025, 0, 2) + 999;
 					generateV0({ name: 'first', tables: ['first'], when: firstWhen });
@@ -487,7 +495,7 @@ export function tests(
 					const first = readFileSync(`${migrationsFolder}/0000_first.sql`, 'utf8');
 					const second = readFileSync(`${migrationsFolder}/0001_second.sql`, 'utf8');
 
-					await migrateV0!(client, migrationConfig);
+					await migrateV0!(client, migrationConfig, kit.database);
 					await db.execute(sql`insert into ${sql.identifier(dataSchema)}.second values (1)`);
 
 					await up();
@@ -619,12 +627,12 @@ export function tests(
 				},
 			);
 
-			test.skipIf(!migrateV1)('migrator : v1 -> v2', async ({ db, client }) => {
+			test.skipIf(!migrateV1)('migrator : v1 -> v2', async ({ db, client, kit }) => {
 				// rc.5 wrote the same migration files as the current version
 				const firstWhen = Date.UTC(2025, 0, 1);
 				const first = await generate({ name: 'first', tables: ['first'], when: firstWhen });
 
-				await migrateV1!(client, migrationConfig);
+				await migrateV1!(client, migrationConfig, kit.database);
 				await db.execute(sql`insert into ${sql.identifier(dataSchema)}.first values (1)`);
 
 				const columnsV1 = await db.execute<{ column_name: string }>(
@@ -731,7 +739,11 @@ export function tests(
 
 				await generate({ name: 'third', tables: ['first', 'second', 'third'], when: Date.UTC(2025, 0, 2, 3, 4, 6) });
 
-				await expect(migrate(db, migrationConfig)).rejects.toThrow(`insert into ${dataSchema}.missing values (1);`);
+				await expect(migrate(db, migrationConfig)).rejects.toThrow(
+					rawBatchErrors
+						? `relation "${dataSchema}.missing" does not exist`
+						: `insert into ${dataSchema}.missing values (1);`,
+				);
 
 				const tables = await db.execute(
 					sql`select table_name from information_schema.tables where table_schema = ${dataSchema} order by table_name`,
@@ -768,14 +780,15 @@ export function tests(
 				await generate({ name: 'users', tables: ['users'], when: Date.UTC(2025, 0, 1) });
 				appendFileSync(
 					`${migrationsFolder}/20250101000000_users/migration.sql`,
-					`\nCREATE INDEX CONCURRENTLY "test_idx" ON users(id);`,
+					`\n${BREAKPOINT}\nCREATE INDEX CONCURRENTLY "test_idx" ON users(id);`,
 				);
 
-				await expect(migrate(db, migrationConfig)).rejects.toMatchObject({
-					cause: expect.objectContaining({
-						message: expect.stringContaining('cannot run inside a transaction block'),
-					}),
+				const inTransaction = expect.objectContaining({
+					message: expect.stringContaining('cannot run inside a transaction block'),
 				});
+				await expect(migrate(db, migrationConfig)).rejects.toMatchObject(
+					rawBatchErrors ? inTransaction : { cause: inTransaction },
+				);
 
 				const indexes = await db.execute(
 					sql`select indexname from pg_indexes where schemaname = ${dataSchema}`,
@@ -839,12 +852,12 @@ export function tests(
 					`\n${NO_TRANSACTION_DIRECTIVE}\ncreate index concurrently users_id on ${dataSchema}.users (id);`,
 				);
 
-				// TODO
-				await expect(migrate(db, migrationConfig)).rejects.toMatchObject({
-					cause: expect.objectContaining({
-						message: expect.stringContaining('cannot run inside a transaction block'),
-					}),
+				const inTransaction = expect.objectContaining({
+					message: expect.stringContaining('cannot run inside a transaction block'),
 				});
+				await expect(migrate(db, migrationConfig)).rejects.toMatchObject(
+					rawBatchErrors ? inTransaction : { cause: inTransaction },
+				);
 
 				const rows = await db.execute(sql`select name from ${migrationsWithSchema} order by id`, 'objects');
 				expect(rows).toEqual([{ name: '20250101000000_users' }]);
@@ -947,7 +960,7 @@ export function tests(
 						name: '20250102000000_second',
 						applied: false,
 						error_statement: statement2,
-						error: 'could not create unique index "users_2"',
+						error: expect.stringContaining('could not create unique index "users_2"'),
 						// All hashes are trimmed
 						applied_statements: JSON.stringify([
 							`st1:${sha256(createIndex.replace(NO_TRANSACTION_DIRECTIVE, '').trim())}`,
@@ -1172,7 +1185,8 @@ export function tests(
 					{
 						id: 2,
 						applied: false,
-						error: `relation "missing" does not exist`,
+						// The Data API wraps the database's message: `Database error code: 0. Message: ERROR: relation …`
+						error: expect.stringContaining(`relation "missing" does not exist`),
 						applied_statements: '[]',
 					},
 				]);

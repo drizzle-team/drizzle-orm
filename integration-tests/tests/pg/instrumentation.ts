@@ -559,7 +559,7 @@ export const prepareNetlifyDb = async (name: string) => {
 };
 
 /**
- * `AWS_DATA_API_REAL=true`: the aws-data-api tests run on a real Aurora cluster (`AWS_DATA_API_RESOURCE_ARN`,
+ * `AWS_DATA_API_REAL=true`: the aws-data-api and postgres/aurora tests (Promise and Effect) run on a real Aurora cluster (`AWS_DATA_API_RESOURCE_ARN`,
  * `AWS_DATA_API_SECRET_ARN`) through the Data API alone. Otherwise on local-data-api (compose/aws-data-api.yml), which
  * sits on the Postgres of `PG_CONNECTION_STRING`, so the setup goes there directly
  */
@@ -570,10 +570,9 @@ export const awsDataApiConfig = realDataApi
 		resourceArn: process.env['AWS_DATA_API_RESOURCE_ARN']!,
 		secretArn: process.env['AWS_DATA_API_SECRET_ARN']!,
 		credentials: {
-			accessKeyId: process.env['AWS_ACCESS_KEY'],
-			secretAccessKey: process.env['AWS_SECRET_ACCESS_KEY'],
+			accessKeyId: process.env['AWS_ACCESS_KEY']!,
+			secretAccessKey: process.env['AWS_SECRET_ACCESS_KEY']!,
 		},
-		// Region and credentials come from the SDK's default chain: AWS_REGION, AWS_PROFILE, AWS_ACCESS_KEY_ID…, SSO
 	}
 	: {
 		resourceArn: 'arn:aws:rds:us-east-1:123456789012:cluster:dummy',
@@ -608,7 +607,7 @@ const prepareDataApiDatabase = async (db: string) => {
 };
 
 export const prepareAurora = async (db: string) => {
-	const { endpoint, query, batch } = await prepareDataApiDatabase(db);
+	const { endpoint, query, batch } = await (realDataApi ? prepareRealDataApiDatabase(db) : prepareDataApiDatabase(db));
 	const client = createAuroraClient({ ...awsDataApiConfig, database: db, endpoint });
 	// local-data-api opens its connection to a database on first use, which takes long enough to break timing assertions
 	await client.query('select 1');
@@ -654,7 +653,7 @@ const realDataApiQuery = (database: string) => {
 };
 
 /** {@link recreateDatabases} on a real cluster, from its `postgres` database */
-const recreateRealDataApiDatabases = async (dbs: string[]) => {
+export const recreateRealDataApiDatabases = async (dbs: string[]) => {
 	const query = realDataApiQuery('postgres');
 	for (const db of dbs) {
 		await query(`drop database if exists ${db} with (force)`);
@@ -876,7 +875,7 @@ export const recreateDatabases = async (dbs: string[]) => {
 
 export const provideForAurora = async () => {
 	const dbs = ['db30', 'db31', 'db32', 'db33', 'db34'].map(testDatabase);
-	await recreateDatabases(dbs);
+	await (realDataApi ? recreateRealDataApiDatabases(dbs) : recreateDatabases(dbs));
 
 	return createProvider(await prepareSequentially(dbs, prepareAurora));
 };
