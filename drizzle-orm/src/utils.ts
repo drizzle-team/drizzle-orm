@@ -2,7 +2,7 @@ import { View } from '~/view.ts';
 import { type CodecsCollection, jsonObjectCodecs } from './codecs.ts';
 import type { AnyColumn } from './column.ts';
 import { Column } from './column.ts';
-import { is } from './entity.ts';
+import { entityKind, is } from './entity.ts';
 import type { Logger } from './logger.ts';
 import type {
 	SelectedFieldsFlat,
@@ -12,7 +12,17 @@ import type {
 } from './operations.ts';
 import type { TableLike } from './query-builders/select.types.ts';
 import type { AnyRelations, EmptyRelations } from './relations.ts';
-import { chunkKindOf, chunkKinds, isChunk, type JsonArray, type JsonObject, Param, type SQL } from './sql/sql.ts';
+import { StringChunk } from './sql/common-chunks.ts';
+import {
+	chunkKindOf,
+	chunkKinds,
+	isChunk,
+	type JsonArray,
+	type JsonObject,
+	type JsonObjectSelectionField,
+	Param,
+	type SQL,
+} from './sql/sql.ts';
 import type { DriverValueDecoder, SQLWrapper } from './sql/sql.ts';
 import type { Subquery } from './subquery.ts';
 import { getTableName, Table } from './table.ts';
@@ -119,6 +129,8 @@ function jsonFieldDecoderSource(
 			return item.field.sql.decoder;
 		case 'Subquery':
 			return item.field._.sql.decoder;
+		default:
+			return assertUnreachable(item, `Unknown JSON field type: ${(item as JsonPlainItem).fieldType}`);
 	}
 }
 
@@ -228,6 +240,8 @@ function makeJitJsonLeaf(
 		case 'Subquery':
 			destructure = `field: { _: { sql: { decoder: ${decVar} } } }`;
 			break;
+		default:
+			assertUnreachable(item, `Unknown JSON field type: ${(item as JsonPlainItem).fieldType}`);
 	}
 
 	let decoderExpr = '';
@@ -702,6 +716,14 @@ function topLevelJsonObjectCodec(codecs: CodecsCollection | undefined) {
 	return identifier && codecs.get(identifier, 'normalize');
 }
 
+/** Nested selections are plain objects - any other object is an entity, which has to be handled by its kind */
+function isNestedSelection(field: unknown, kind: number): field is Record<string, unknown> {
+	if (kind !== chunkKinds.other || typeof field !== 'object' || field === null) return false;
+
+	const proto = Object.getPrototypeOf(field);
+	return proto === Object.prototype || proto === null;
+}
+
 /** @internal */
 export function orderSelectedFields<TColumn extends AnyColumn>(
 	fields: Record<string, unknown>,
@@ -783,14 +805,7 @@ export function orderSelectedFields<TColumn extends AnyColumn>(
 			);
 		} else if (isChunk(field, kind, chunkKinds.subquery)) {
 			let column: Column | undefined;
-			const entries = Object.values(field._.selectedFields) as (
-				| SQL.Aliased
-				| Column
-				| SQL
-				| JsonObject
-				| JsonArray
-			)[];
-			const entry = entries[0]!;
+			const entry = firstFieldOf(field._.selectedFields) as SQL.Aliased | Column | SQL | JsonObject | JsonArray;
 			const entryKind = chunkKindOf(entry);
 
 			if (isChunk(entry, entryKind, chunkKinds.jsonObject)) {
@@ -822,9 +837,11 @@ export function orderSelectedFields<TColumn extends AnyColumn>(
 			} else if (isChunk(entry, entryKind, chunkKinds.sql)) {
 				column = getColumnFromDecoder(entry);
 				fieldDecoder = entry.decoder;
-			} else {
+			} else if (isChunk(entry, entryKind, chunkKinds.aliased)) {
 				column = getColumnFromDecoder(entry);
 				fieldDecoder = entry.sql.decoder;
+			} else {
+				assertUnreachable(entry, `Unknown subquery field type: ${describeUnknown(entry)}`);
 			}
 
 			if (fieldDecoder) {
@@ -865,8 +882,10 @@ export function orderSelectedFields<TColumn extends AnyColumn>(
 				element: orderSelectedJsonField('', field.item, codecs),
 				codec: topLevelJsonObjectCodec(codecs),
 			});
+		} else if (isNestedSelection(field, kind)) {
+			orderSelectedFields(field, newPath, codecs, result);
 		} else {
-			orderSelectedFields(field as Record<string, unknown>, newPath, codecs, result);
+			throw new Error(`Unknown selection field type at "${newPath.join('.')}": ${describeUnknown(field)}`);
 		}
 	}
 
@@ -877,12 +896,13 @@ function orderSelectedJsonFields<TColumn extends AnyColumn>(
 	object: JsonObject,
 	codecs?: CodecsCollection,
 ): SelectedJsonFieldsOrdered<TColumn> {
-	const entries = Object.entries(object.selection);
-	const result: SelectedJsonFieldsOrdered<AnyColumn> = new Array(entries.length);
+	const { selection } = object;
+	const keys = Object.keys(selection);
+	const result: SelectedJsonFieldsOrdered<AnyColumn> = new Array(keys.length);
 
-	for (let i = 0; i < entries.length; ++i) {
-		const [key, field] = entries[i]!;
-		result[i] = orderSelectedJsonField(key, field, codecs);
+	for (let i = 0; i < keys.length; ++i) {
+		const key = keys[i]!;
+		result[i] = orderSelectedJsonField(key, selection[key]!, codecs);
 	}
 
 	return result as SelectedJsonFieldsOrdered<TColumn>;
@@ -891,7 +911,7 @@ function orderSelectedJsonFields<TColumn extends AnyColumn>(
 /** 'JsonArray' items get empty key */
 function orderSelectedJsonField(
 	key: string,
-	field: unknown,
+	field: JsonObjectSelectionField,
 	codecs?: CodecsCollection,
 ): SelectedJsonField<AnyColumn> {
 	const kind = chunkKindOf(field);
@@ -945,14 +965,7 @@ function orderSelectedJsonField(
 
 	if (isChunk(field, kind, chunkKinds.subquery)) {
 		let column: Column | undefined;
-		const entries = Object.values(field._.selectedFields) as (
-			| SQL.Aliased
-			| Column
-			| SQL
-			| JsonObject
-			| JsonArray
-		)[];
-		const entry = entries[0]!;
+		const entry = firstFieldOf(field._.selectedFields) as SQL.Aliased | Column | SQL | JsonObject | JsonArray;
 		const entryKind = chunkKindOf(entry);
 
 		if (isChunk(entry, entryKind, chunkKinds.jsonObject)) {
@@ -980,9 +993,11 @@ function orderSelectedJsonField(
 		} else if (isChunk(entry, entryKind, chunkKinds.sql)) {
 			column = getColumnFromDecoder(entry);
 			fieldDecoder = entry.decoder;
-		} else {
+		} else if (isChunk(entry, entryKind, chunkKinds.aliased)) {
 			column = getColumnFromDecoder(entry);
 			fieldDecoder = entry.sql.decoder;
+		} else {
+			assertUnreachable(entry, `Unknown subquery field type: ${describeUnknown(entry)}`);
 		}
 
 		if (fieldDecoder) {
@@ -1023,7 +1038,7 @@ function orderSelectedJsonField(
 		};
 	}
 
-	throw new Error(`Unknown JSON field type`);
+	assertUnreachable(field, `Unknown JSON field type: ${describeUnknown(field)}`);
 }
 
 export function getColumnFromDecoder(source: SQL | SQL.Aliased | SQLWrapper): Column | undefined {
@@ -1459,8 +1474,42 @@ export function memoizeEscape(escape: (name: string) => string, limit = 4096): (
 	};
 }
 
-export function assertUnreachable(_x: never | undefined): never {
-	throw new Error("Didn't expect to get here");
+/**
+ * @internal
+ * Chunks are immutable, so ones of strings repeated across query builds (e.g. JSON object keys) are shared
+ */
+export function memoizeStringChunk(toString: (str: string) => string, limit = 4096): (str: string) => StringChunk {
+	const cache = new Map<string, StringChunk>();
+	return (str) => {
+		let chunk = cache.get(str);
+		if (chunk === undefined) {
+			if (cache.size >= limit) cache.clear();
+			chunk = new StringChunk(toString(str));
+			cache.set(str, chunk);
+		}
+		return chunk;
+	};
+}
+
+/**
+ * @internal
+ * Single field of scalar subquery's selection - doesn't collect values of the whole selection, which may be a proxy
+ */
+export function firstFieldOf(selection: Record<string, unknown>): unknown {
+	for (const key in selection) return selection[key];
+	return undefined;
+}
+
+/** Describes a value of unexpected type for error messages - by its entity kind for drizzle entities */
+export function describeUnknown(value: unknown): string {
+	if (value === null || typeof value !== 'object') return String(value);
+
+	const kind: unknown = (value.constructor as { [entityKind]?: unknown } | undefined)?.[entityKind];
+	return typeof kind === 'string' ? kind : (value.constructor?.name ?? 'object');
+}
+
+export function assertUnreachable(_value: never, message?: string): never {
+	throw new Error(message ?? "Didn't expect to get here");
 }
 
 export function isWithEnum(column: Column<any>): column is typeof column & { enumValues: [string, ...string[]] };

@@ -2,6 +2,8 @@ import type {
 	SelectedFields as SelectedFieldsBase,
 	SelectedFieldsFlat as SelectedFieldsFlatBase,
 	SelectedFieldsOrdered as SelectedFieldsOrderedBase,
+	SelectedFieldsReturning as SelectedFieldsReturningBase,
+	SelectedFieldsReturningNested as SelectedFieldsReturningNestedBase,
 } from '~/operations.ts';
 import type { PgColumn } from '~/pg-core/columns/index.ts';
 import type { PgTable, PgTableWithColumns } from '~/pg-core/table.ts';
@@ -164,6 +166,10 @@ export type PgSelectCrossJoinFn<
 ) => PgSelectJoin<T, TDynamic, 'cross', TJoinedTable, TJoinedName>;
 
 export type SelectedFieldsFlat = SelectedFieldsFlatBase<PgColumn>;
+
+export type SelectedFieldsReturning = SelectedFieldsReturningBase<PgColumn>;
+
+export type SelectedFieldsReturningNested = SelectedFieldsReturningNestedBase<PgColumn, PgTable>;
 
 export type SelectedFields = SelectedFieldsBase<PgColumn, PgTable>;
 

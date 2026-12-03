@@ -10,6 +10,8 @@ import type {
 	SelectedFields as SelectedFieldsBase,
 	SelectedFieldsFlat as SelectedFieldsFlatBase,
 	SelectedFieldsOrdered as SelectedFieldsOrderedBase,
+	SelectedFieldsReturning as SelectedFieldsReturningBase,
+	SelectedFieldsReturningNested as SelectedFieldsReturningNestedBase,
 } from '~/operations.ts';
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
 import type {
@@ -165,6 +167,10 @@ export type CockroachSelectCrossJoinFn<
 ) => CockroachSelectJoin<T, TDynamic, 'cross', TJoinedTable, TJoinedName>;
 
 export type SelectedFieldsFlat = SelectedFieldsFlatBase<CockroachColumn>;
+
+export type SelectedFieldsReturning = SelectedFieldsReturningBase<CockroachColumn>;
+
+export type SelectedFieldsReturningNested = SelectedFieldsReturningNestedBase<CockroachColumn, CockroachTable>;
 
 export type SelectedFields = SelectedFieldsBase<CockroachColumn, CockroachTable>;
 

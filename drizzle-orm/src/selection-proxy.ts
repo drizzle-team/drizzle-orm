@@ -4,6 +4,7 @@ import { entityKind, is } from './entity.ts';
 import { chunkKindOf, chunkKinds, isChunk, JsonArray, JsonObject, SQL, sql } from './sql/sql.ts';
 import type { Subquery } from './subquery.ts';
 import { TableColumns } from './table.utils.ts';
+import { firstFieldOf } from './utils.ts';
 import { ViewBaseConfig } from './view-common.ts';
 
 export class SelectionProxyHandler<T extends Subquery | Record<string, unknown> | View>
@@ -46,6 +47,14 @@ export class SelectionProxyHandler<T extends Subquery | Record<string, unknown> 
 
 	constructor(config: SelectionProxyHandler<T>['config']) {
 		this.config = { ...config };
+	}
+
+	private jsonHandler: SelectionProxyHandler<Record<string, unknown>> | undefined;
+
+	private jsonFieldsHandler(): SelectionProxyHandler<Record<string, unknown>> {
+		if (this.config.sqlBehavior === 'sql') return this as SelectionProxyHandler<Record<string, unknown>>;
+
+		return this.jsonHandler ??= new SelectionProxyHandler({ ...this.config, sqlBehavior: 'sql' });
 	}
 
 	get(subquery: T, prop: string | symbol, receiver: any): any {
@@ -115,10 +124,7 @@ export class SelectionProxyHandler<T extends Subquery | Record<string, unknown> 
 				if (alias === undefined) return value;
 
 				return new JsonObject(
-					new Proxy(
-						value.selection,
-						new SelectionProxyHandler({ ...this.config, sqlBehavior: 'sql' }),
-					) as typeof value.selection,
+					new Proxy(value.selection, this.jsonFieldsHandler()) as typeof value.selection,
 					value.alias,
 					alias,
 				);
@@ -134,11 +140,7 @@ export class SelectionProxyHandler<T extends Subquery | Record<string, unknown> 
 				const { alias } = this.config;
 				if (alias === undefined) return value;
 
-				const item = new Proxy(
-					{ item: value.item },
-					new SelectionProxyHandler({ ...this.config, sqlBehavior: 'sql' }),
-				).item as typeof value.item;
-				return new JsonArray(item, value.alias, alias);
+				return new JsonArray(this.jsonArrayItem(value.item), value.alias, alias);
 			}
 
 			throw new Error(
@@ -171,7 +173,7 @@ export class SelectionProxyHandler<T extends Subquery | Record<string, unknown> 
 		if (isChunk(value, valueKind, chunkKinds.table)) {
 			return new Proxy(
 				value[TableColumns as keyof typeof value] as Record<string, unknown>,
-				new SelectionProxyHandler(this.config),
+				this as ProxyHandler<Record<string, unknown>>,
 			);
 		}
 
@@ -179,24 +181,27 @@ export class SelectionProxyHandler<T extends Subquery | Record<string, unknown> 
 			return value;
 		}
 
-		return new Proxy(value, new SelectionProxyHandler(this.config));
+		return new Proxy(value, this);
+	}
+
+	private jsonArrayItem<TItem>(item: TItem): TItem {
+		const holder = { item };
+		return this.jsonFieldsHandler().get(holder, 'item', holder) as TItem;
 	}
 
 	/** Field of the source referencing scalar subquery by its alias, decoded as subquery's single field */
 	private scalarSubqueryField(subquery: Subquery): unknown {
 		const origin = this.config.alias!;
 		const { alias } = subquery._;
-		const entry = Object.values(subquery._.selectedFields)[0];
+		const entry = firstFieldOf(subquery._.selectedFields);
 		const entryKind = chunkKindOf(entry);
-		const config = { ...this.config, sqlBehavior: 'sql' as const };
 
 		if (isChunk(entry, entryKind, chunkKinds.jsonObject)) {
-			const selection = new Proxy(entry.selection, new SelectionProxyHandler(config)) as typeof entry.selection;
+			const selection = new Proxy(entry.selection, this.jsonFieldsHandler()) as typeof entry.selection;
 			return new JsonObject(selection, alias, origin);
 		}
 		if (isChunk(entry, entryKind, chunkKinds.jsonArray)) {
-			const item = new Proxy({ item: entry.item }, new SelectionProxyHandler(config)).item as typeof entry.item;
-			return new JsonArray(item, alias, origin);
+			return new JsonArray(this.jsonArrayItem(entry.item), alias, origin);
 		}
 
 		const decoder = isChunk(entry, entryKind, chunkKinds.column)
@@ -206,7 +211,9 @@ export class SelectionProxyHandler<T extends Subquery | Record<string, unknown> 
 			: isChunk(entry, entryKind, chunkKinds.aliased)
 			? entry.sql.decoder
 			: undefined;
-		const field = sql`${subquery}`;
-		return new SQL.Aliased(decoder ? field.mapWith(decoder) : field, alias).bindToOrigin(origin);
+		const sqlField = sql`${subquery}`;
+		const field = new SQL.Aliased(decoder ? sqlField.mapWith(decoder) : sqlField, alias, origin);
+		field.isSelectionField = true;
+		return field;
 	}
 }

@@ -20,7 +20,7 @@ import type { PgColumn } from '~/pg-core/columns/common.ts';
 import type { PreparedQuerySelection } from '~/pg-core/dialect.ts';
 import { type DriverValueDecoder, noopDecoder } from '~/sql/sql.ts';
 import { Table } from '~/table.ts';
-import { getColumnFromDecoder, getColumns, orderSelectedFields } from '~/utils.ts';
+import { assertUnreachable, getColumnFromDecoder, getColumns, orderSelectedFields } from '~/utils.ts';
 import type { View } from '~/view.ts';
 
 type ShapeType = [element: string, as?: string];
@@ -117,8 +117,10 @@ function getDecoder(
 			return item.field.decoder;
 		case 'SQL.Aliased':
 			return item.field.sql.decoder;
-		default:
+		case 'Subquery':
 			return item.field._.sql.decoder;
+		default:
+			return assertUnreachable(item, `Unknown selection field type: ${(item as PlainItem).fieldType}`);
 	}
 }
 
@@ -134,8 +136,11 @@ function getRqbDecoder(item: RelationalItem): DriverValueDecoder<any, any> {
 			return item.subqueryDecoder ?? noopDecoder;
 		case 'Nested':
 			return noopDecoder;
-		default:
+		case 'SQLWrapper':
+		case 'AggregatedField':
 			return item.field.getSQL().decoder;
+		default:
+			return assertUnreachable(item, `Unknown relational query field type: ${(item as RelationalItem).fieldType}`);
 	}
 }
 
@@ -151,8 +156,11 @@ function getRqbColumn(item: RelationalItem): Column | undefined {
 			return is(item.subqueryDecoder, Column) ? item.subqueryDecoder : undefined;
 		case 'Nested':
 			return undefined;
-		default:
+		case 'SQLWrapper':
+		case 'AggregatedField':
 			return getColumnFromDecoder(item.field);
+		default:
+			return assertUnreachable(item, `Unknown relational query field type: ${(item as RelationalItem).fieldType}`);
 	}
 }
 
@@ -333,20 +341,56 @@ function jsonSpecFor(selection: RelationalSelection): JsonSpec {
 	return spec;
 }
 
-function jsonObjectSpecFor(selection: SelectedJsonFieldsOrdered<Column>): JsonSpec {
-	const spec: [string, TypeSpec | JsonMarker | TransformMarker][] = new Array(selection.length);
+interface JsonInternNode {
+	next?: Map<unknown, JsonInternNode>;
+	marker?: JsonMarker;
+}
 
-	for (let i = 0; i < selection.length; ++i) {
+/**
+ * Structurally equal JSON nodes share a marker - JSON objects are usually built anew per query call,
+ * while shapes are memoized by their leaves' identity
+ */
+interface JsonInterner {
+	objects: JsonInternNode;
+	arrays: JsonInternNode;
+}
+
+function internStep(node: JsonInternNode, part: unknown): JsonInternNode {
+	const next = node.next ??= new Map();
+	let child = next.get(part);
+	if (child === undefined) next.set(part, child = {});
+	return child;
+}
+
+type JsonValueSpec = TypeSpec | JsonMarker | TransformMarker;
+
+function jsonValueSpecFor(item: JsonObjectItem, interner: JsonInterner | undefined): JsonValueSpec {
+	return isJsonNodeItem(item)
+		? jsonNodeSpecFor(item, interner)
+		: jsonLeaf(item, getDecoder(item as Exclude<JsonObjectItem, { fieldType: JsonNodeType }>), item.column);
+}
+
+function jsonObjectMarkerFor(
+	selection: SelectedJsonFieldsOrdered<Column>,
+	interner: JsonInterner | undefined,
+): JsonMarker {
+	const { length } = selection;
+	const values = new Array<JsonValueSpec>(length);
+	// Keys and values alternate along the path, so a key can't be mistaken for a value
+	let node = interner?.objects;
+	for (let i = 0; i < length; ++i) {
 		const item = selection[i]!;
-		spec[i] = [
-			item.key,
-			isJsonNodeItem(item)
-				? jsonNodeSpecFor(item)
-				: jsonLeaf(item, getDecoder(item as Exclude<JsonObjectItem, { fieldType: JsonNodeType }>), item.column),
-		];
+		const value = values[i] = jsonValueSpecFor(item, interner);
+		if (node) node = internStep(internStep(node, item.key), value);
 	}
 
-	return spec;
+	if (node?.marker) return node.marker;
+
+	const spec: [string, JsonValueSpec][] = new Array(length);
+	for (let i = 0; i < length; ++i) spec[i] = [selection[i]!.key, values[i]!];
+	const marker = Json(spec);
+	if (node) node.marker = marker;
+	return marker;
 }
 
 function isJsonNodeItem<TItem extends PlainItem | JsonObjectItem>(
@@ -358,15 +402,15 @@ function isJsonNodeItem<TItem extends PlainItem | JsonObjectItem>(
 
 function jsonNodeSpecFor(
 	item: { selection?: SelectedJsonFieldsOrdered<Column>; element?: JsonObjectItem },
+	interner: JsonInterner | undefined,
 ): JsonMarker {
-	if (item.selection) return Json(jsonObjectSpecFor(item.selection));
+	if (item.selection) return jsonObjectMarkerFor(item.selection, interner);
 
-	const element = item.element!;
-	return JsonArray(
-		isJsonNodeItem(element)
-			? jsonNodeSpecFor(element)
-			: jsonLeaf(element, getDecoder(element as Exclude<JsonObjectItem, { fieldType: JsonNodeType }>), element.column),
-	);
+	const element = jsonValueSpecFor(item.element!, interner);
+	if (!interner) return JsonArray(element);
+
+	const node = internStep(interner.arrays, element);
+	return node.marker ??= JsonArray(element);
 }
 
 function jsonMarkerFor(item: RelationalItem): JsonMarker {
@@ -406,7 +450,7 @@ export function buildShape(
 type PlainLeafSpec = WireSpec | TransformMarker | JsonMarker;
 
 function plainLeaf(item: PlainItem, codecs: PgCodecs | undefined): PlainLeafSpec {
-	if (isJsonNodeItem(item)) return jsonNodeSpecFor(item);
+	if (isJsonNodeItem(item)) return jsonNodeSpecFor(item, undefined);
 
 	return wireLeaf(
 		getDecoder(item as Exclude<PlainItem, { fieldType: JsonNodeType }>),
@@ -485,15 +529,16 @@ const MAX_MEMOIZED_SHAPES = 2048;
 export const createShapeGenerator = (codecs: PgCodecs) => {
 	// A column's leaf depends only on the column and the codecs (its arrayDimensions is column.dimensions).
 	const columnLeaves = new WeakMap<Column, PlainLeafSpec>();
-	// JSON markers are built anew per call: cached by the selected object or array to keep shapes memoizable
+	// Reused JSON object or array skips interning
 	const jsonNodeLeaves = new WeakMap<object, PlainLeafSpec>();
+	let jsonInterner: JsonInterner = { objects: {}, arrays: {} };
 	let root: ShapeNode = {};
 	let memoized = 0;
 
 	const leafOf = (item: PlainItem): PlainLeafSpec => {
 		if (isJsonNodeItem(item)) {
 			let leaf = jsonNodeLeaves.get(item.field);
-			if (leaf === undefined) jsonNodeLeaves.set(item.field, leaf = plainLeaf(item, codecs));
+			if (leaf === undefined) jsonNodeLeaves.set(item.field, leaf = jsonNodeSpecFor(item, jsonInterner));
 			return leaf;
 		}
 		if (item.fieldType !== 'Column' || item.codecOverride !== undefined) return plainLeaf(item, codecs);
@@ -507,6 +552,7 @@ export const createShapeGenerator = (codecs: PgCodecs) => {
 
 		if (memoized >= MAX_MEMOIZED_SHAPES) {
 			root = {};
+			jsonInterner = { objects: {}, arrays: {} };
 			memoized = 0;
 		}
 		const { fields } = selection;

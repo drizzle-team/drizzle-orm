@@ -27,7 +27,7 @@ import {
 	type RqbCustomColumn,
 } from '~/relations.ts';
 import { commonStringChunks, StringChunk } from '~/sql/common-chunks.ts';
-import type { JsonArray, JsonObject } from '~/sql/sql.ts';
+import type { JsonArray, JsonObject, JsonObjectSelectionField } from '~/sql/sql.ts';
 import { type Query, SQL, sql, type SQLChunk } from '~/sql/sql.ts';
 import { chunkKindOf, chunkKinds, isChunk, isSQLWrapper, unqualifyColumns } from '~/sql/sql.ts';
 import { ValueRows } from '~/sql/sql.ts';
@@ -35,10 +35,14 @@ import type { Subquery } from '~/subquery.ts';
 import { getTableName, Qualifier, Table, TableColumns } from '~/table.ts';
 import { upgradeIfNeeded } from '~/up-migrations/mssql.ts';
 import {
+	assertUnreachable,
+	describeUnknown,
+	firstFieldOf,
 	getColumnFromDecoder,
 	makeDefaultQueryMapper,
 	makeJitQueryMapper,
 	memoizeEscape,
+	memoizeStringChunk,
 	type RowsMapperGenerator,
 	type UpdateSet,
 } from '~/utils.ts';
@@ -52,6 +56,7 @@ import type {
 	AnyMsSqlSelectQueryBuilder,
 	MsSqlSelectConfig,
 	SelectedFieldsOrdered,
+	SelectedFieldsOrderedOutput,
 } from './query-builders/select.types.ts';
 import type { MsSqlUpdateConfig } from './query-builders/update.ts';
 import type { MsSqlSession } from './session.ts';
@@ -253,7 +258,7 @@ export class MsSqlDialect {
 		);
 	}
 
-	private buildJsonField(field: unknown, collectTo: SQLChunk[]): void {
+	private buildJsonField(field: JsonObjectSelectionField, collectTo: SQLChunk[]): void {
 		const kind = chunkKindOf(field);
 		if (isChunk(field, kind, chunkKinds.column)) {
 			this.collectJsonValue(collectTo, field, field);
@@ -265,7 +270,7 @@ export class MsSqlDialect {
 			const value = field._.isWith
 				? field
 				: new SQL([commonStringChunks['('], field._.sql, commonStringChunks[')']]);
-			const innerField = Object.values(field._.selectedFields)[0];
+			const innerField = firstFieldOf(field._.selectedFields);
 			const innerKind = chunkKindOf(innerField);
 
 			if (
@@ -302,19 +307,24 @@ export class MsSqlDialect {
 			);
 		} else if (isSQLWrapper(field)) {
 			this.collectJsonValue(collectTo, field, getColumnFromDecoder(field));
+		} else {
+			assertUnreachable(field, `Unknown JSON field type: ${describeUnknown(field)}`);
 		}
 	}
 
+	/** Key of JSON object with its separator - prefixed with `N` for unicode support */
+	private jsonKeyChunk = memoizeStringChunk((key) => `N${this.escapeString(key)}: `);
+
 	buildJsonObject = (object: JsonObject, collectTo: SQLChunk[] = []): SQLChunk[] => {
-		const entries = Object.entries(object.selection);
+		const { selection } = object;
 
 		collectTo.push(mssqlCommonStringChunks.jsonObjectOpen);
-		for (let i = 0; i < entries.length; ++i) {
-			const [key, field] = entries[i]!;
-			if (i > 0) collectTo.push(commonStringChunks[', ']);
-			// Prefix key string with `N` for unicode support
-			collectTo.push(new StringChunk(`N${this.escapeString(key)}: `));
-			this.buildJsonField(field, collectTo);
+		let first = true;
+		for (const key in selection) {
+			if (first) first = false;
+			else collectTo.push(commonStringChunks[', ']);
+			collectTo.push(this.jsonKeyChunk(key));
+			this.buildJsonField(selection[key]!, collectTo);
 		}
 		collectTo.push(commonStringChunks[')']);
 
@@ -597,6 +607,9 @@ export class MsSqlDialect {
 					if (field.alias !== undefined) chunks.push(commonStringChunks[' as '], sql.identifier(field.alias));
 					break;
 				}
+				default: {
+					assertUnreachable(fieldType, `Unknown selection field type: ${fieldType}`);
+				}
 			}
 
 			if (i < columnsLen - 1) {
@@ -608,7 +621,7 @@ export class MsSqlDialect {
 	}
 
 	private buildSelectionOutput(
-		fields: SelectedFieldsOrdered,
+		fields: SelectedFieldsOrderedOutput,
 		{ type }: { type: 'INSERTED' | 'DELETED' },
 	): SQL {
 		const { length: columnsLen } = fields;
@@ -632,45 +645,24 @@ export class MsSqlDialect {
 
 						chunks.push(query);
 					} else {
-						const query = field.sql;
-
-						chunks.push(
-							new SQL(
-								query.queryChunks.map((c) => {
-									if (is(c, MsSqlColumn)) {
-										return sql.join([
-											new StringChunk(`${type}.`),
-											sql.identifier(c.name),
-										]);
-									}
-									return c;
-								}),
-							),
-						);
-
-						chunks.push(sql` as ${sql.identifier(field.fieldAlias)}`);
+						chunks.push(this.outputSQL(field.sql, type), sql` as ${sql.identifier(field.fieldAlias)}`);
 					}
 
 					break;
 				}
 				case 'SQL': {
-					const query = field;
-
-					chunks.push(
-						new SQL(
-							query.queryChunks.map((c) => {
-								if (is(c, MsSqlColumn)) {
-									return sql.join([
-										new StringChunk(`${type}.`),
-										sql.identifier(c.name),
-									]);
-								}
-								return c;
-							}),
-						),
-					);
+					chunks.push(this.outputSQL(field, type));
 
 					break;
+				}
+				case 'JsonObject': {
+					chunks.push(new SQL(this.outputChunks(this.buildJsonObject(field), type)));
+					if (field.alias !== undefined) chunks.push(commonStringChunks[' as '], sql.identifier(field.alias));
+
+					break;
+				}
+				default: {
+					assertUnreachable(fieldType, `Unknown selection field type: ${fieldType}`);
 				}
 			}
 
@@ -680,6 +672,34 @@ export class MsSqlDialect {
 		}
 
 		return new SQL(chunks);
+	}
+
+	/** Columns of `output` clause have to be referenced via `INSERTED` or `DELETED` pseudo-tables */
+	private outputSQL(query: SQL, type: 'INSERTED' | 'DELETED'): SQL {
+		const result = new SQL(this.outputChunks(query.queryChunks, type));
+		if (query.shouldInlineParams) result.inlineParams();
+
+		return result;
+	}
+
+	private outputChunks(chunks: SQLChunk[], type: 'INSERTED' | 'DELETED'): SQLChunk[] {
+		const { length } = chunks;
+		const result: SQLChunk[] = new Array(length);
+		for (let i = 0; i < length; ++i) {
+			const chunk = chunks[i]!;
+			const kind = chunkKindOf(chunk);
+			if (isChunk(chunk, kind, chunkKinds.column)) {
+				result[i] = sql`${new StringChunk(`${type}.`)}${
+					sql.identifier(chunk.isAlias ? getOriginalColumnFromAlias(chunk).name : chunk.name)
+				}`;
+			} else if (isChunk(chunk, kind, chunkKinds.sql)) {
+				result[i] = this.outputSQL(chunk, type);
+			} else {
+				result[i] = chunk;
+			}
+		}
+
+		return result;
 	}
 
 	buildSelectQuery({

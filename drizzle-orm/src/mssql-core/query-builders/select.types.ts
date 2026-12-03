@@ -19,7 +19,7 @@ import type {
 	SelectResult,
 	SetOperator,
 } from '~/query-builders/select.types.ts';
-import type { ColumnsSelection, Placeholder, SQL } from '~/sql/sql.ts';
+import type { ColumnsSelection, JsonObject, Placeholder, SQL } from '~/sql/sql.ts';
 import type { Subquery } from '~/subquery.ts';
 import type { Table, UpdateTableConfig } from '~/table.ts';
 import type { Assume, ValidateShape } from '~/utils.ts';
@@ -158,14 +158,31 @@ export type MsSqlApplyFn<
 
 export type SelectedFieldsFlat = SelectedFieldsFlatBase<MsSqlColumn>;
 
+/** JSON object fields valid in `output` clause - neither aggregates nor subqueries are allowed there */
+export interface OutputJsonObjectSelection {
+	[key: string]: MsSqlColumn | SQL | SQL.Aliased | JsonObject<OutputJsonObjectSelection>;
+}
+
+/** Fields of `output` clause - neither aggregates nor subqueries are allowed there */
+export type SelectedFieldsOutput = Record<
+	string,
+	MsSqlColumn | SQL | SQL.Aliased | JsonObject<OutputJsonObjectSelection>
+>;
+
 export type SelectedFieldsFlatUpdate = {
-	inserted?: SelectedFieldsFlat | true;
-	deleted?: SelectedFieldsFlat | true;
+	inserted?: SelectedFieldsOutput | true;
+	deleted?: SelectedFieldsOutput | true;
 };
 
 export type SelectedFields = SelectedFieldsBase<MsSqlColumn, MsSqlTable>;
 
 export type SelectedFieldsOrdered = SelectedFieldsOrderedBase<MsSqlColumn>;
+
+/** Ordered `SelectedFieldsOutput` - aggregates and subqueries are not allowed in `output` */
+export type SelectedFieldsOrderedOutput = Exclude<
+	SelectedFieldsOrdered[number],
+	{ fieldType: 'JsonArray' | 'Subquery' }
+>[];
 
 export interface MsSqlSelectHKTBase {
 	tableName: string | undefined;

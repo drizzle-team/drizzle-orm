@@ -27,7 +27,7 @@ import {
 } from '~/relations.ts';
 import { asyncMigrationRunner, runAsyncProgram } from '~/runtime/async.ts';
 import { commonStringChunks, StringChunk } from '~/sql/common-chunks.ts';
-import type { JsonArray, JsonObject } from '~/sql/sql.ts';
+import type { JsonArray, JsonObject, JsonObjectSelectionField } from '~/sql/sql.ts';
 import type { Name, Placeholder, Query, SQLChunk } from '~/sql/sql.ts';
 import { SQL, sql } from '~/sql/sql.ts';
 import { chunkKindOf, chunkKinds, isChunk, isSQLWrapper, unqualifyColumns } from '~/sql/sql.ts';
@@ -36,11 +36,15 @@ import type { Subquery } from '~/subquery.ts';
 import { getTableName, Qualifier, Table, TableColumns } from '~/table.ts';
 import { migrate as migrateProgram } from '~/up-migrations/singlestore-program.ts';
 import {
+	assertUnreachable,
+	describeUnknown,
+	firstFieldOf,
 	getColumnFromDecoder,
 	make$ReturningResponseMapper,
 	makeDefaultQueryMapper,
 	makeJitQueryMapper,
 	memoizeEscape,
+	memoizeStringChunk,
 	type RowsMapperGenerator,
 	type UpdateSet,
 } from '~/utils.ts';
@@ -165,7 +169,7 @@ export class SingleStoreDialect {
 		);
 	}
 
-	private buildJsonField(field: unknown, collectTo: SQLChunk[]): void {
+	private buildJsonField(field: JsonObjectSelectionField, collectTo: SQLChunk[]): void {
 		const kind = chunkKindOf(field);
 		if (isChunk(field, kind, chunkKinds.column)) {
 			this.collectJsonValue(collectTo, field, field);
@@ -177,7 +181,7 @@ export class SingleStoreDialect {
 			const value = field._.isWith
 				? field
 				: new SQL([commonStringChunks['('], field._.sql, commonStringChunks[')']]);
-			const innerField = Object.values(field._.selectedFields)[0];
+			const innerField = firstFieldOf(field._.selectedFields);
 			const innerKind = chunkKindOf(innerField);
 
 			if (
@@ -216,18 +220,24 @@ export class SingleStoreDialect {
 			);
 		} else if (isSQLWrapper(field)) {
 			this.collectJsonValue(collectTo, field, getColumnFromDecoder(field));
+		} else {
+			assertUnreachable(field, `Unknown JSON field type: ${describeUnknown(field)}`);
 		}
 	}
 
+	/** Key of JSON object with its separator */
+	private jsonKeyChunk = memoizeStringChunk((key) => `${this.escapeString(key)}, `);
+
 	buildJsonObject = (object: JsonObject, collectTo: SQLChunk[] = []): SQLChunk[] => {
-		const entries = Object.entries(object.selection);
+		const { selection } = object;
 
 		collectTo.push(singlestoreCommonStringChunks.jsonObjectOpen);
-		for (let i = 0; i < entries.length; ++i) {
-			const [key, field] = entries[i]!;
-			if (i > 0) collectTo.push(commonStringChunks[', ']);
-			collectTo.push(new StringChunk(this.escapeString(key)), commonStringChunks[', ']);
-			this.buildJsonField(field, collectTo);
+		let first = true;
+		for (const key in selection) {
+			if (first) first = false;
+			else collectTo.push(commonStringChunks[', ']);
+			collectTo.push(this.jsonKeyChunk(key));
+			this.buildJsonField(selection[key]!, collectTo);
 		}
 		collectTo.push(commonStringChunks[')']);
 
@@ -503,6 +513,9 @@ export class SingleStoreDialect {
 
 					if (field.alias !== undefined) chunks.push(commonStringChunks[' as '], sql.identifier(field.alias));
 					break;
+				}
+				default: {
+					assertUnreachable(fieldType, `Unknown selection field type: ${fieldType}`);
 				}
 			}
 

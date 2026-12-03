@@ -51,6 +51,7 @@ import {
 import { chunkKindOf, chunkKinds, isChunk } from './sql/sql.ts';
 import { Subquery } from './subquery.ts';
 import {
+	assertUnreachable,
 	type Assume,
 	type DrizzleTypeError,
 	type Equal,
@@ -964,8 +965,12 @@ export function mapRelationalRow(
 				case 'Nested':
 					decoder = noopDecoder;
 					break;
-				default:
+				case 'SQLWrapper':
+				case 'AggregatedField':
 					decoder = field.getSQL().decoder;
+					break;
+				default:
+					assertUnreachable(fieldType, `Unknown relational query field type: ${fieldType}`);
 			}
 
 			// Support for old custom column JSON field API
@@ -1063,8 +1068,12 @@ export function mapRelationalRowFromArrays(
 				case 'Nested':
 					decoder = noopDecoder;
 					break;
-				default:
+				case 'SQLWrapper':
+				case 'AggregatedField':
 					decoder = field.getSQL().decoder;
+					break;
+				default:
+					assertUnreachable(fieldType, `Unknown relational query field type: ${fieldType}`);
 			}
 
 			return decoder.mapFromDriverValue.isNoop
@@ -1347,7 +1356,8 @@ function makeJitRqbMapperInner(
 				// no decoder
 				break;
 			}
-			default: {
+			case 'SQLWrapper':
+			case 'AggregatedField': {
 				const sqlExpr = field.getSQL();
 
 				if (useJsonMappers && (<any> sqlExpr.decoder).mapFromJsonValue) {
@@ -1360,6 +1370,10 @@ function makeJitRqbMapperInner(
 					preFn.push(`const dec${id} = ${sel}.field.getSQL().decoder;`);
 					decoderExpr = `dec${id}.mapFromDriverValue`;
 				}
+				break;
+			}
+			default: {
+				assertUnreachable(fieldType, `Unknown relational query field type: ${fieldType}`);
 			}
 		}
 

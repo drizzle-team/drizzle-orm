@@ -3112,6 +3112,72 @@ for (const jit of [false, true]) {
 			]);
 	});
 
+	test(`Mappers - JsonObject: output${jit ? ' - Jit mappers' : ''}`, async ({ createDB, push }) => {
+		const users = mappersTable(jit)('jo_output_users', (t) => ({
+			id: t.int('id').primaryKey(),
+			name: t.varchar('name', { length: 100 }).notNull(),
+			bio: t.varchar('bio', { length: 100 }),
+			createdAt: t.datetime2('created_at', { mode: 'date', precision: 3 }).notNull(),
+			meta: t.nvarchar('meta', { mode: 'json', length: 'max' }).$type<{ tags: string[] }>(),
+		}));
+
+		await push({ users });
+		const db = createDB({ users }, () => ({}), jit);
+
+		// Neither aggregates nor subqueries are allowed in `output`
+		const fields = {
+			id: users.id,
+			object: sql.jsonObject({
+				id: users.id,
+				name: users.name,
+				bio: users.bio,
+				createdAt: users.createdAt,
+				meta: users.meta,
+				upperName: sql<string>`upper(${users.name})`,
+				nested: sql.jsonObject({ createdAt: users.createdAt }),
+			}),
+			aliased: sql.jsonObject({ name: users.name }).as('aliased'),
+		};
+
+		type Output = {
+			id: number;
+			object: {
+				id: number;
+				name: string;
+				bio: string | null;
+				createdAt: Date;
+				meta: { tags: string[] } | null;
+				upperName: string;
+				nested: { createdAt: Date };
+			};
+			aliased: { name: string };
+		};
+		const expected = (user: Omit<Output['object'], 'upperName' | 'nested'>): Output => ({
+			id: user.id,
+			object: { ...user, upperName: user.name.toUpperCase(), nested: { createdAt: user.createdAt } },
+			aliased: { name: user.name },
+		});
+		// Order of output rows is up to the database
+		const sorted = <T extends { id: number }>(rows: T[]) => [...rows].sort((a, b) => a.id - b.id);
+
+		const inserted = await db.insert(users).output(fields).values(jsonObjectUsers);
+		expectTypeOf(inserted).toEqualTypeOf<Output[]>();
+		expect(sorted(inserted)).toStrictEqual(jsonObjectUsers.map(expected));
+
+		const updated = await db.update(users).set({ bio: 'Updated' }).output({ inserted: fields, deleted: fields }).where(
+			eq(users.id, 2),
+		);
+		expectTypeOf(updated).toEqualTypeOf<{ inserted: Output; deleted: Output }[]>();
+		expect(updated).toStrictEqual([{
+			inserted: expected({ ...jsonObjectUsers[1]!, bio: 'Updated' }),
+			deleted: expected(jsonObjectUsers[1]!),
+		}]);
+
+		const deleted = await db.delete(users).output(fields).where(eq(users.id, 1));
+		expectTypeOf(deleted).toEqualTypeOf<Output[]>();
+		expect(deleted).toStrictEqual([expected(jsonObjectUsers[0]!)]);
+	});
+
 	test(`Mappers - JsonArray: field kinds${jit ? ' - Jit mappers' : ''}`, async ({ createDB, push }) => {
 		const users = mappersTable(jit)('ja_kinds_users', (t) => ({
 			id: t.int('id').primaryKey(),

@@ -31,6 +31,26 @@ export type SelectedFieldsFlat<TColumn extends Column> = Record<
 	TColumn | SQL | SQL.Aliased | Subquery | JsonObject | JsonArray
 >;
 
+/**
+ * JSON object fields valid outside of aggregation -
+ * JSON arrays are aggregates, which can only be nested in scalar subqueries there
+ */
+export interface NonAggregateJsonObjectSelection {
+	[key: string]: Column | SQL | SQL.Aliased | Subquery | JsonObject<NonAggregateJsonObjectSelection>;
+}
+
+/** Fields of `returning` clause - aggregates are not allowed there */
+export type SelectedFieldsReturning<TColumn extends Column> = Record<
+	string,
+	TColumn | SQL | SQL.Aliased | Subquery | JsonObject<NonAggregateJsonObjectSelection>
+>;
+
+/** `returning` of `update` allows for nested selection shape */
+export type SelectedFieldsReturningNested<TColumn extends Column, TTable extends Table> = Record<
+	string,
+	SelectedFieldsReturning<TColumn>[string] | TTable | SelectedFieldsReturning<TColumn>
+>;
+
 export type SelectedFieldsFlatFull<TColumn extends Column> = Record<
 	string,
 	TColumn | SQL | SQL.Aliased

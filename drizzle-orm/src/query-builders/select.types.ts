@@ -333,6 +333,7 @@ export type SelectResultField<T, TDeep extends boolean = true> = T extends Drizz
 	: T extends Table ? Equal<TDeep, true> extends true ? SelectResultField<T['_']['columns'], false> : never
 	: T extends Column<any> ? GetColumnData<T>
 	: T extends SQL | SQL.Aliased ? T['_']['type']
+	: T extends Subquery ? SubqueryResultField<T>
 	: T extends JsonObject ? SelectResultFields<T['selection'], TDeep>
 	: T extends JsonArray ? SelectResultField<T['item'], TDeep>[]
 	: T extends Record<string, any> ? SelectResultFields<T, true>

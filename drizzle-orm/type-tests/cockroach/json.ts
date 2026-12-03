@@ -649,3 +649,82 @@ type User = { id: number; name: string; bio: string | null; role: 'admin' | 'use
 
 	Expect<Equal<typeof joinedView, { titles: string[] | null; wrapped: { titles: string[] | null } }[]>>;
 }
+
+// Returning
+{
+	const scalar = db.select({ title: posts.title }).from(posts).where(eq(posts.authorId, users.id)).as('scalar');
+	const titles = db.select({ titles: sql.jsonArray(posts.title).as('titles') }).from(posts).where(
+		eq(posts.authorId, users.id),
+	).as('titles');
+
+	type Returned = {
+		id: number;
+		scalar: string | null;
+		object: {
+			id: number;
+			role: 'admin' | 'user';
+			scalar: string | null;
+			titles: string[] | null;
+			nested: { name: string };
+		};
+		aliased: { bio: string | null };
+	};
+
+	const fields = {
+		id: users.id,
+		scalar,
+		object: sql.jsonObject({
+			id: users.id,
+			role: users.role,
+			scalar,
+			titles,
+			nested: sql.jsonObject({ name: users.name }),
+		}),
+		aliased: sql.jsonObject({ bio: users.bio }).as('aliased'),
+	};
+
+	const inserted = await db.insert(users).values({ id: 1, name: 'a', role: 'user' }).returning(fields);
+	// `update` also accepts tables and nested selections
+	const updated = await db.update(users).set({ name: 'b' }).returning({
+		user: users,
+		nested: {
+			scalar,
+			object: sql.jsonObject({ scalar, titles }),
+			aliased: sql.jsonObject({ bio: users.bio }).as('aliased'),
+		},
+	});
+	const deleted = await db.delete(users).returning(fields);
+
+	Expect<Equal<typeof inserted, Returned[]>>;
+	Expect<
+		Equal<typeof updated, {
+			user: User;
+			nested: {
+				scalar: string | null;
+				object: { scalar: string | null; titles: string[] | null };
+				aliased: { bio: string | null };
+			};
+		}[]>
+	>;
+	Expect<Equal<typeof deleted, Returned[]>>;
+
+	// JSON arrays are aggregates, not allowed in `returning` outside of scalar subqueries
+	db.insert(users).values({ id: 1, name: 'a', role: 'user' }).returning({
+		// @ts-expect-error
+		titles: sql.jsonArray(users.name),
+	});
+	db.update(users).set({ name: 'b' }).returning({
+		// @ts-expect-error
+		object: sql.jsonObject({ titles: sql.jsonArray(users.name) }),
+	});
+	db.update(users).set({ name: 'b' }).returning({
+		nested: {
+			// @ts-expect-error
+			titles: sql.jsonArray(users.name),
+		},
+	});
+	db.delete(users).returning({
+		// @ts-expect-error
+		object: sql.jsonObject({ nested: sql.jsonObject({ titles: sql.jsonArray(users.name) }) }),
+	});
+}

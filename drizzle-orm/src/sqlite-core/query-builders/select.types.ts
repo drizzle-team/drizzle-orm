@@ -8,6 +8,8 @@ import type {
 	SelectedFields as SelectFieldsBase,
 	SelectedFieldsFlat as SelectFieldsFlatBase,
 	SelectedFieldsOrdered as SelectFieldsOrderedBase,
+	SelectedFieldsReturning as SelectedFieldsReturningBase,
+	SelectedFieldsReturningNested as SelectedFieldsReturningNestedBase,
 } from '~/operations.ts';
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
 import type {
@@ -128,6 +130,10 @@ export type SQLiteSelectCrossJoinFn<
 >(table: TJoinedTable) => SQLiteSelectJoin<T, TDynamic, 'cross', TJoinedTable, TJoinedName>;
 
 export type SelectedFieldsFlat = SelectFieldsFlatBase<SQLiteColumn>;
+
+export type SelectedFieldsReturning = SelectedFieldsReturningBase<SQLiteColumn>;
+
+export type SelectedFieldsReturningNested = SelectedFieldsReturningNestedBase<SQLiteColumn, SQLiteTable>;
 
 export type SelectedFields = SelectFieldsBase<SQLiteColumn, SQLiteTable>;
 

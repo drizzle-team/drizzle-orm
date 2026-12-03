@@ -612,3 +612,48 @@ type User = { id: number; name: string; bio: string | null; role: 'admin' | 'use
 
 	Expect<Equal<typeof joinedView, { titles: string[] | null; wrapped: { titles: string[] | null } }[]>>;
 }
+
+// Output
+{
+	type Output = {
+		id: number;
+		object: { id: number; role: 'admin' | 'user'; nested: { name: string } };
+		aliased: { bio: string | null };
+	};
+
+	const fields = {
+		id: users.id,
+		object: sql.jsonObject({ id: users.id, role: users.role, nested: sql.jsonObject({ name: users.name }) }),
+		aliased: sql.jsonObject({ bio: users.bio }).as('aliased'),
+	};
+
+	const inserted = await db.insert(users).output(fields).values({ id: 1, name: 'a', role: 'user' });
+	const updated = await db.update(users).set({ name: 'b' }).output({ inserted: fields, deleted: fields });
+	const deleted = await db.delete(users).output(fields);
+
+	Expect<Equal<typeof inserted, Output[]>>;
+	Expect<Equal<typeof updated, { inserted: Output; deleted: Output }[]>>;
+	Expect<Equal<typeof deleted, Output[]>>;
+
+	const scalar = db.select({ title: posts.title }).from(posts).where(eq(posts.authorId, users.id)).as('scalar');
+
+	// Neither aggregates nor subqueries are allowed in `output`
+	db.insert(users).output({
+		// @ts-expect-error
+		titles: sql.jsonArray(users.name),
+	});
+	db.insert(users).output({
+		// @ts-expect-error
+		scalar,
+	});
+	db.update(users).set({ name: 'b' }).output({
+		inserted: {
+			// @ts-expect-error
+			object: sql.jsonObject({ titles: sql.jsonArray(users.name) }),
+		},
+	});
+	db.delete(users).output({
+		// @ts-expect-error
+		object: sql.jsonObject({ nested: sql.jsonObject({ scalar }) }),
+	});
+}

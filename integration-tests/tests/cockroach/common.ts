@@ -10562,6 +10562,122 @@ export function tests(getDb: () => CockroachDatabase<any>) {
 					]);
 			});
 
+			test(`Mappers - JsonObject: returning${jit ? ' - Jit mappers' : ''}`, async ({ createDB, push }) => {
+				const users = mappersTable(jit)('jo_returning_users', (t) => ({
+					id: t.int4('id').primaryKey(),
+					name: t.text('name').notNull(),
+					bio: t.text('bio'),
+					createdAt: t.timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+					meta: t.jsonb('meta').$type<{ tags: string[] }>(),
+				}));
+				const posts = mappersTable(jit)('jo_returning_posts', (t) => ({
+					id: t.int4('id').primaryKey(),
+					authorId: t.int4('author_id'),
+					title: t.text('title').notNull(),
+				}));
+
+				await push({ users, posts });
+				const db = createDB({ users, posts }, () => ({}), jit);
+				await db.insert(posts).values(jsonObjectPosts);
+
+				// Aggregates are only allowed in scalar subqueries in `returning`
+				const postCount = db.select({ count: count().as('count') }).from(posts).where(eq(posts.authorId, users.id)).as(
+					'post_count',
+				);
+				const titles = db.select({ titles: sql.jsonArray(posts.title).as('titles') }).from(posts).where(
+					eq(posts.authorId, users.id),
+				).as('titles');
+				const fields = {
+					id: users.id,
+					postCount,
+					object: sql.jsonObject({
+						id: users.id,
+						name: users.name,
+						bio: users.bio,
+						createdAt: users.createdAt,
+						meta: users.meta,
+						postCount,
+						titles,
+						nested: sql.jsonObject({ createdAt: users.createdAt }),
+					}),
+					aliased: sql.jsonObject({ name: users.name }).as('aliased'),
+				};
+
+				type Returned = {
+					id: number;
+					postCount: number | null;
+					object: {
+						id: number;
+						name: string;
+						bio: string | null;
+						createdAt: Date;
+						meta: { tags: string[] } | null;
+						postCount: number | null;
+						titles: string[] | null;
+						nested: { createdAt: Date };
+					};
+					aliased: { name: string };
+				};
+				const expected = (
+					user: Omit<Returned['object'], 'postCount' | 'titles' | 'nested'>,
+					titles: string[],
+				): Returned => ({
+					id: user.id,
+					postCount: titles.length,
+					object: { ...user, postCount: titles.length, titles, nested: { createdAt: user.createdAt } },
+					aliased: { name: user.name },
+				});
+				// Order of aggregated elements and of returned rows is up to the database
+				const sorted = (rows: Returned[]) =>
+					rows.map((row) => ({ ...row, object: { ...row.object, titles: [...row.object.titles!].sort() } })).sort((
+						a,
+						b,
+					) => a.id - b.id);
+
+				const inserted = await db.insert(users).values(jsonObjectUsers).returning(fields);
+				expectTypeOf(inserted).toEqualTypeOf<Returned[]>();
+				expect(sorted(inserted)).toStrictEqual([
+					expected(jsonObjectUsers[0]!, ['P1', 'P2']),
+					expected(jsonObjectUsers[1]!, []),
+				]);
+
+				// `update` also accepts tables and nested selections
+				const updated = await db.update(users).set({ bio: 'Updated' }).where(eq(users.id, 2)).returning({
+					user: users,
+					nested: {
+						postCount,
+						object: sql.jsonObject({ name: users.name, titles }),
+						aliased: sql.jsonObject({ bio: users.bio }).as('aliased'),
+					},
+				});
+				expectTypeOf(updated).toEqualTypeOf<{
+					user: {
+						id: number;
+						name: string;
+						bio: string | null;
+						createdAt: Date;
+						meta: { tags: string[] } | null;
+					};
+					nested: {
+						postCount: number | null;
+						object: { name: string; titles: string[] | null };
+						aliased: { bio: string | null };
+					};
+				}[]>();
+				expect(updated).toStrictEqual([{
+					user: { ...jsonObjectUsers[1]!, bio: 'Updated' },
+					nested: {
+						postCount: 0,
+						object: { name: 'Second', titles: [] },
+						aliased: { bio: 'Updated' },
+					},
+				}]);
+
+				const deleted = await db.delete(users).where(eq(users.id, 1)).returning(fields);
+				expectTypeOf(deleted).toEqualTypeOf<Returned[]>();
+				expect(sorted(deleted)).toStrictEqual([expected(jsonObjectUsers[0]!, ['P1', 'P2'])]);
+			});
+
 			test(`Mappers - JsonArray: field kinds${jit ? ' - Jit mappers' : ''}`, async ({ createDB, push }) => {
 				const users = mappersTable(jit)('ja_kinds_users', (t) => ({
 					id: t.int4('id').primaryKey(),

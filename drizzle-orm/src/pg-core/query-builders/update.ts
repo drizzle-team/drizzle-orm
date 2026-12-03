@@ -50,8 +50,8 @@ import { prepareMutation } from './prepare.ts';
 import type {
 	CheckTableLikeSelection,
 	PgSelectJoinConfig,
-	SelectedFields,
 	SelectedFieldsOrdered,
+	SelectedFieldsReturningNested,
 } from './select.types.ts';
 
 export interface PgUpdateConfig {
@@ -60,7 +60,7 @@ export interface PgUpdateConfig {
 	table: PgTable;
 	from?: PgTable | Subquery | PgViewBase | SQL;
 	joins: PgSelectJoinConfig[];
-	returningFields?: SelectedFields;
+	returningFields?: SelectedFieldsReturningNested;
 	returning?: SelectedFieldsOrdered;
 	shape?: any;
 	withList?: Subquery[];
@@ -287,7 +287,7 @@ export type PgUpdateReturningAll<T extends AnyPgUpdate, TDynamic extends boolean
 export type PgUpdateReturning<
 	T extends AnyPgUpdate,
 	TDynamic extends boolean,
-	TSelectedFields extends SelectedFields,
+	TSelectedFields extends SelectedFieldsReturningNested,
 > = T extends any ? PgUpdateWithout<
 		PgUpdateKind<
 			T['_']['hkt'],
@@ -638,12 +638,12 @@ export class PgUpdateBase<
 	 * ```
 	 */
 	returning(): PgUpdateReturningAll<this, TDynamic>;
-	returning<TSelectedFields extends SelectedFields>(
+	returning<TSelectedFields extends SelectedFieldsReturningNested>(
 		fields: TSelectedFields,
 	): PgUpdateReturning<this, TDynamic, TSelectedFields>;
 	returning(
-		fields?: SelectedFields,
-	): PgUpdateReturningAll<this, TDynamic> | PgUpdateReturning<this, TDynamic, SelectedFields> {
+		fields?: SelectedFieldsReturningNested,
+	): PgUpdateReturningAll<this, TDynamic> | PgUpdateReturning<this, TDynamic, SelectedFieldsReturningNested> {
 		if (!fields) {
 			fields = Object.assign({}, this.config.table[Table.Symbol.Columns]);
 
