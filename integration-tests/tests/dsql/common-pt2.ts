@@ -60,6 +60,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import type { DsqlAsyncDatabase, DsqlAsyncSession } from 'drizzle-orm/pg-core/async/dsql';
 import { PostgresJsDsqlDatabase } from 'drizzle-orm/postgres-js/dsql';
+import postgres from 'postgres';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { jsonRows, parseStoredJson } from '~/json-values';
 import { normalizeDataWithDbCodecs } from '../pg/utils';
@@ -1455,8 +1456,9 @@ export function tests(test: Test) {
 					params: [
 						1,
 						'John',
+						// `postgres-js` json params are wrapped with client's `json(value)`
 						is(db, PostgresJsDsqlDatabase)
-							? ['foo', 'bar']
+							? postgres('').json(['foo', 'bar'])
 							: JSON.stringify(['foo', 'bar']),
 						'John1',
 					],
@@ -1490,8 +1492,9 @@ export function tests(test: Test) {
 					params: [
 						1,
 						'John',
+						// `postgres-js` json params are wrapped with client's `json(value)`
 						is(db, PostgresJsDsqlDatabase)
-							? ['foo', 'bar']
+							? postgres('').json(['foo', 'bar'])
 							: JSON.stringify(['foo', 'bar']),
 					],
 				});
@@ -3594,14 +3597,22 @@ export function tests(test: Test) {
 				})[0]
 			);
 
-			const { relationRes, rootRes } = await session.objects<AllTypes & { self: AllTypes[] }>(
-				db.query.allTypesTable.findFirst({
-					with: {
-						self: true,
-					},
-				}).getSQL(),
-			).then((e) => {
-				const { self: relationRaw, ...rootRaw } = e[0]!;
+			const columnCount = Object.keys(getColumns(allTypesTable)).length;
+			const { relationRes, rootRes } = await session.prepareQuery<any>(
+				(<any> db).dialect.sqlToQuery(
+					db.query.allTypesTable.findFirst({
+						with: {
+							self: true,
+						},
+					}).getSQL(),
+				),
+				'arrays',
+				false,
+				(rows: unknown[][]) => rows,
+			).execute().then((e: unknown[][]) => {
+				// root columns come first in table order, followed by the relation
+				const rootRaw = e[0]!.slice(0, columnCount);
+				const relationRaw = e[0]![columnCount] as Record<string, unknown>[];
 
 				return {
 					relationRes: normalizeDataWithDbCodecs({

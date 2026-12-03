@@ -1,8 +1,10 @@
-import { and, eq, getColumns, inArray, not, sql } from 'drizzle-orm';
+import { and, eq, getColumns, gt, inArray, not, sql } from 'drizzle-orm';
 import type { AwsDataApiPgDatabase, AwsDataApiPgQueryResult } from 'drizzle-orm/aws-data-api/pg';
 import { migrate } from 'drizzle-orm/aws-data-api/pg/migrator';
 import {
+	bigint,
 	boolean,
+	date,
 	foreignKey,
 	getTableConfig,
 	index,
@@ -18,6 +20,7 @@ import {
 	serial,
 	snakeCase,
 	text,
+	time,
 	timestamp,
 	uniqueIndex,
 	uuid,
@@ -25,11 +28,16 @@ import {
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
-import { tests } from './common';
-import { awsDataApiTest as test } from './instrumentation';
-import { usersMigratorTable } from './schema';
-import { assertSnapshotIsolatesTransaction } from './snapshot';
-import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from './unsupported-types';
+import { tests } from '../common';
+import { awsDataApiTest as test, hostedDataApiConfig } from '../instrumentation';
+import { usersMigratorTable } from '../schema';
+import { assertSnapshotIsolatesTransaction } from '../snapshot';
+import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from '../unsupported-types';
+import { dataApiRejectedColumns, dataApiReplacements, dataApiTemporalBoundsData } from './all-types';
+import { dataApiNoLongerUnsupported } from './unsupported';
+
+// Local only: the suite runs on a hosted Aurora cluster and throws without its credentials
+hostedDataApiConfig();
 
 const skips = [
 	// Data API dialect uses `:N` placeholders with type casts instead of `$N`, redefined below
@@ -41,42 +49,38 @@ const skips = [
 	'comments',
 	'RQB v2 find many - $count',
 	'issue #4169',
-	// string-mode `timestamptz` and `bytea[]` throw an unsupported column type error with Data API, tests holding their
-	// values are redefined with `null`s below
+	// Data API rejects results holding all-types tables' `interval`, `line`, `macaddr`, `macaddr8`, `point` columns,
+	// whatever their values, and some of their arrays; redefined as `all types (with replacements)` below
 	...allTypesWithReplacementsSkips,
-	// local-data-api fails (HTTP 500) reading `timestamptz` arrays in non-UTC sessions and `timetz` arrays; these tests also
-	// hold `timetz`, string-mode `timestamptz` values, which throw an unsupported column type error
+	// Null-element tables also hold multidimensional arrays and custom-type arrays, whose params Data API types as `text`
+	'all types ~codecs~ - null array elements',
+	'all types ~codecs~ - custom type null array elements',
 	'time zones are preserved',
 	'time zones are preserved - non-UTC session',
 	'all types ~codecs~ - non-UTC session',
-	// local-data-api ignores `longReturnType`, returning `int8` as JSON numbers that lose precision past 2^53
-	'issue 5760. bigint precision',
-	// Data API returns json as text, results without codecs (raw, untyped `sql`) keep it as a string, redefined below
+	'network types',
+	'array types',
+	'array mapping and parsing',
+	// Data API returns json as text, results without codecs (raw, untyped `sql`) keep it as a string, redefined in
+	// `driver-specific`
 	'raw jsons',
 	'set json/jsonb fields with objects and retrieve with the -> operator',
 	'set json/jsonb fields with strings and retrieve with the -> operator',
-	// Data API has no representation for `null` array elements
-	'all types ~codecs~ - null array elements',
-	'all types ~codecs~ - custom type null array elements',
+	// Queries decoded by codecs request `longReturnType: 'STRING'`, integer `sql` fields without `.mapWith()` are text,
+	// redefined in `driver-specific`
+	'select count()',
+	'with ... select',
+	'having',
+	// Data API types string params as `text`: untyped `sql` params don't convert to the column's or operator's type
+	'set json/jsonb fields with strings and retrieve with the ->> operator',
+	'placeholder + sql dates',
+	'arrayContains',
+	// Hundreds of sequential round trips to the hosted Data API exceed the test timeout
+	'RQB v2 values that change the query, in sequences',
 ];
 
 describe('aws-data-api/pg', () => {
 	tests(test, skips);
-	allTypesWithReplacementsTests(test, {
-		// Data API converts `timestamptz` to UTC dropping the session's offset
-		// and has no binary arrays: those column types throw an unsupported column type error, `null`s never reach a decoder
-		timestampTzstr: null,
-		arrtimestampTzstr: null,
-		arrbytea: null,
-		mtxbytea: null,
-		// local-data-api ignores `longReturnType`, returning `int8` as JSON numbers that lose precision past 2^53;
-		// `serial` types can't be `null`
-		bigserial: 1n,
-		bigint: 1n,
-		bigintstr: '1',
-		arrbigint: [1n],
-		arrbigintstr: ['1'],
-	});
 
 	// https://github.com/drizzle-team/drizzle-orm/issues/661
 	test('raw db.execute type matches returned data', async ({ db: fixtureDb }) => {
@@ -463,125 +467,6 @@ describe('aws-data-api/pg', () => {
 		});
 	});
 
-	describe('json as text', () => {
-		test('raw jsons - json as text', async ({ db, push }) => {
-			const allTypesTable = pgTable('all_types_raw_jsons', {
-				json: json('json'),
-				jsonb: jsonb('jsonb'),
-				arrjson: json('arrjson').array(),
-				arrjsonb: jsonb('arrjsonb').array(),
-			});
-
-			await push({ allTypesTable });
-
-			await db.insert(allTypesTable).values({
-				json: { str: 'strval', arr: ['str', 10] },
-				jsonb: { str: 'strvalb', arr: ['strb', 11] },
-				arrjson: [{ str: 'strval', arr: ['str', 10] }],
-				arrjsonb: [{ str: 'strvalb', arr: ['strb', 11] }],
-			});
-
-			const queryRes1 = await db.execute(sql`select * from ${allTypesTable};`);
-
-			expect(queryRes1.rows).toStrictEqual([
-				{
-					json: '{"str":"strval","arr":["str",10]}',
-					jsonb: '{"arr": ["strb", 11], "str": "strvalb"}',
-					arrjson: ['{"str":"strval","arr":["str",10]}'],
-					arrjsonb: ['{"arr": ["strb", 11], "str": "strvalb"}'],
-				},
-			]);
-
-			await db.update(allTypesTable).set({
-				json: { str: 'strval', arr: ['str', 100] },
-				jsonb: { str: 'strvalb', arr: ['strb', 110] },
-				arrjson: [{ str: 'strval', arr: ['str', 100] }],
-				arrjsonb: [{ str: 'strvalb', arr: ['strb', 110] }],
-			});
-
-			const queryRes2 = await db.execute(sql`select * from ${allTypesTable};`);
-
-			expect(queryRes2.rows).toStrictEqual([
-				{
-					json: '{"str":"strval","arr":["str",100]}',
-					jsonb: '{"arr": ["strb", 110], "str": "strvalb"}',
-					arrjson: ['{"str":"strval","arr":["str",100]}'],
-					arrjsonb: ['{"arr": ["strb", 110], "str": "strvalb"}'],
-				},
-			]);
-		});
-
-		test('set json/jsonb fields with objects and retrieve with the -> operator - json as text', async ({ db, push }) => {
-			const jsonTestTable = pgTable('json_test_26', {
-				id: serial('id').primaryKey(),
-				json: json('json').notNull(),
-				jsonb: jsonb('jsonb').notNull(),
-			});
-
-			await push({ jsonTestTable });
-
-			const obj = { string: 'test', number: 123 };
-
-			await db.insert(jsonTestTable).values({
-				json: obj,
-				jsonb: obj,
-			});
-
-			const result = await db
-				.select({
-					jsonStringField: sql<string>`${jsonTestTable.json}->'string'`,
-					jsonNumberField: sql<number>`${jsonTestTable.json}->'number'`,
-					jsonbStringField: sql<string>`${jsonTestTable.jsonb}->'string'`,
-					jsonbNumberField: sql<number>`${jsonTestTable.jsonb}->'number'`,
-				})
-				.from(jsonTestTable);
-
-			expect(result).toStrictEqual([
-				{
-					jsonStringField: '"test"',
-					jsonNumberField: '123',
-					jsonbStringField: '"test"',
-					jsonbNumberField: '123',
-				},
-			]);
-		});
-
-		test('set json/jsonb fields with strings and retrieve with the -> operator - json as text', async ({ db, push }) => {
-			const jsonTestTable = pgTable('json_test_27', {
-				id: serial('id').primaryKey(),
-				json: json('json').notNull(),
-				jsonb: jsonb('jsonb').notNull(),
-			});
-
-			await push({ jsonTestTable });
-
-			const obj = { string: 'test', number: 123 };
-
-			await db.insert(jsonTestTable).values({
-				json: sql`${JSON.stringify(obj)}`,
-				jsonb: sql`${JSON.stringify(obj)}`,
-			});
-
-			const result = await db
-				.select({
-					jsonStringField: sql<string>`${jsonTestTable.json}->'string'`,
-					jsonNumberField: sql<number>`${jsonTestTable.json}->'number'`,
-					jsonbStringField: sql<string>`${jsonTestTable.jsonb}->'string'`,
-					jsonbNumberField: sql<number>`${jsonTestTable.jsonb}->'number'`,
-				})
-				.from(jsonTestTable);
-
-			expect(result).toStrictEqual([
-				{
-					jsonStringField: '"test"',
-					jsonNumberField: '123',
-					jsonbStringField: '"test"',
-					jsonbNumberField: '123',
-				},
-			]);
-		});
-	});
-
 	describe('migrator', () => {
 		test('migrator : default migration strategy', async ({ db }) => {
 			await db.execute(sql`drop table if exists all_columns`);
@@ -846,6 +731,315 @@ describe('aws-data-api/pg', () => {
 	});
 
 	describe('driver-specific', () => {
+		test('raw jsons - json as text', async ({ db, push }) => {
+			const allTypesTable = pgTable('all_types_raw_jsons', {
+				json: json('json'),
+				jsonb: jsonb('jsonb'),
+				arrjson: json('arrjson').array(),
+				arrjsonb: jsonb('arrjsonb').array(),
+			});
+
+			await push({ allTypesTable });
+
+			await db.insert(allTypesTable).values({
+				json: { str: 'strval', arr: ['str', 10] },
+				jsonb: { str: 'strvalb', arr: ['strb', 11] },
+				arrjson: [{ str: 'strval', arr: ['str', 10] }],
+				arrjsonb: [{ str: 'strvalb', arr: ['strb', 11] }],
+			});
+
+			const queryRes1 = await db.execute(sql`select * from ${allTypesTable};`);
+
+			expect(queryRes1.rows).toStrictEqual([
+				{
+					json: '{"str":"strval","arr":["str",10]}',
+					// Data API writes `jsonb` compact, `jsonb[]` elements in the binary format: PostgreSQL's text prefixed with the
+					// format version byte
+					jsonb: '{"arr":["strb",11],"str":"strvalb"}',
+					arrjson: ['{"str":"strval","arr":["str",10]}'],
+					arrjsonb: ['\x01{"arr": ["strb", 11], "str": "strvalb"}'],
+				},
+			]);
+
+			await db.update(allTypesTable).set({
+				json: { str: 'strval', arr: ['str', 100] },
+				jsonb: { str: 'strvalb', arr: ['strb', 110] },
+				arrjson: [{ str: 'strval', arr: ['str', 100] }],
+				arrjsonb: [{ str: 'strvalb', arr: ['strb', 110] }],
+			});
+
+			const queryRes2 = await db.execute(sql`select * from ${allTypesTable};`);
+
+			expect(queryRes2.rows).toStrictEqual([
+				{
+					json: '{"str":"strval","arr":["str",100]}',
+					jsonb: '{"arr":["strb",110],"str":"strvalb"}',
+					arrjson: ['{"str":"strval","arr":["str",100]}'],
+					arrjsonb: ['\x01{"arr": ["strb", 110], "str": "strvalb"}'],
+				},
+			]);
+		});
+
+		test('set json/jsonb fields with objects and retrieve with the -> operator - json as text', async ({ db, push }) => {
+			const jsonTestTable = pgTable('json_test_26', {
+				id: serial('id').primaryKey(),
+				json: json('json').notNull(),
+				jsonb: jsonb('jsonb').notNull(),
+			});
+
+			await push({ jsonTestTable });
+
+			const obj = { string: 'test', number: 123 };
+
+			await db.insert(jsonTestTable).values({
+				json: obj,
+				jsonb: obj,
+			});
+
+			const result = await db
+				.select({
+					jsonStringField: sql<string>`${jsonTestTable.json}->'string'`,
+					jsonNumberField: sql<number>`${jsonTestTable.json}->'number'`,
+					jsonbStringField: sql<string>`${jsonTestTable.jsonb}->'string'`,
+					jsonbNumberField: sql<number>`${jsonTestTable.jsonb}->'number'`,
+				})
+				.from(jsonTestTable);
+
+			expect(result).toStrictEqual([
+				{
+					jsonStringField: '"test"',
+					jsonNumberField: '123',
+					jsonbStringField: '"test"',
+					jsonbNumberField: '123',
+				},
+			]);
+		});
+
+		test('set json/jsonb fields with strings and retrieve with the -> operator - json as text', async ({ db, push }) => {
+			const jsonTestTable = pgTable('json_test_27', {
+				id: serial('id').primaryKey(),
+				json: json('json').notNull(),
+				jsonb: jsonb('jsonb').notNull(),
+			});
+
+			await push({ jsonTestTable });
+
+			const obj = { string: 'test', number: 123 };
+
+			// Data API types string params as `text`
+			await db.insert(jsonTestTable).values({
+				json: sql`${JSON.stringify(obj)}::json`,
+				jsonb: sql`${JSON.stringify(obj)}::jsonb`,
+			});
+
+			const result = await db
+				.select({
+					jsonStringField: sql<string>`${jsonTestTable.json}->'string'`,
+					jsonNumberField: sql<number>`${jsonTestTable.json}->'number'`,
+					jsonbStringField: sql<string>`${jsonTestTable.jsonb}->'string'`,
+					jsonbNumberField: sql<number>`${jsonTestTable.jsonb}->'number'`,
+				})
+				.from(jsonTestTable);
+
+			expect(result).toStrictEqual([
+				{
+					jsonStringField: '"test"',
+					jsonNumberField: '123',
+					jsonbStringField: '"test"',
+					jsonbNumberField: '123',
+				},
+			]);
+		});
+
+		test('select count() - integers as text', async ({ db, push }) => {
+			const usersTable = pgTable('users_62', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			await push({ usersTable });
+
+			await db.insert(usersTable).values([{ name: 'John' }, { name: 'Jane' }]);
+
+			const res = await db.select({ count: sql`count(*)::int` }).from(usersTable);
+
+			expect(res).toEqual([{ count: '2' }]);
+		});
+
+		test('with ... select - integers as text', async ({ db, push }) => {
+			const orders = pgTable('orders_55', {
+				region: text('region').notNull(),
+				product: text('product').notNull(),
+				amount: integer('amount').notNull(),
+				quantity: integer('quantity').notNull(),
+			});
+
+			await push({ orders });
+
+			await db.insert(orders).values([
+				{ region: 'Europe', product: 'A', amount: 10, quantity: 1 },
+				{ region: 'Europe', product: 'A', amount: 20, quantity: 2 },
+				{ region: 'Europe', product: 'B', amount: 20, quantity: 2 },
+				{ region: 'Europe', product: 'B', amount: 30, quantity: 3 },
+				{ region: 'US', product: 'A', amount: 30, quantity: 3 },
+				{ region: 'US', product: 'A', amount: 40, quantity: 4 },
+				{ region: 'US', product: 'B', amount: 40, quantity: 4 },
+				{ region: 'US', product: 'B', amount: 50, quantity: 5 },
+			]);
+
+			const regionalSales = db
+				.$with('regional_sales')
+				.as(
+					db
+						.select({
+							region: orders.region,
+							totalSales: sql<number>`sum(${orders.amount})`.as('total_sales'),
+						})
+						.from(orders)
+						.groupBy(orders.region),
+				);
+
+			const topRegions = db
+				.$with('top_regions')
+				.as(
+					db
+						.select({
+							region: regionalSales.region,
+						})
+						.from(regionalSales)
+						.where(
+							gt(
+								regionalSales.totalSales,
+								db.select({ sales: sql`sum(${regionalSales.totalSales})/10` }).from(regionalSales),
+							),
+						),
+				);
+
+			const result1 = await db
+				.with(regionalSales, topRegions)
+				.select({
+					region: orders.region,
+					product: orders.product,
+					productUnits: sql<number>`sum(${orders.quantity})::int`,
+					productSales: sql<number>`sum(${orders.amount})::int`,
+				})
+				.from(orders)
+				.where(inArray(orders.region, db.select({ region: topRegions.region }).from(topRegions)))
+				.groupBy(orders.region, orders.product)
+				.orderBy(orders.region, orders.product);
+			const result2 = await db
+				.with(regionalSales, topRegions)
+				.selectDistinct({
+					region: orders.region,
+					product: orders.product,
+					productUnits: sql<number>`sum(${orders.quantity})::int`,
+					productSales: sql<number>`sum(${orders.amount})::int`,
+				})
+				.from(orders)
+				.where(inArray(orders.region, db.select({ region: topRegions.region }).from(topRegions)))
+				.groupBy(orders.region, orders.product)
+				.orderBy(orders.region, orders.product);
+			const result3 = await db
+				.with(regionalSales, topRegions)
+				.selectDistinctOn([orders.region], {
+					region: orders.region,
+					productUnits: sql<number>`sum(${orders.quantity})::int`,
+					productSales: sql<number>`sum(${orders.amount})::int`,
+				})
+				.from(orders)
+				.where(inArray(orders.region, db.select({ region: topRegions.region }).from(topRegions)))
+				.groupBy(orders.region)
+				.orderBy(orders.region);
+
+			expect(result1).toEqual([
+				{
+					region: 'Europe',
+					product: 'A',
+					productUnits: '3',
+					productSales: '30',
+				},
+				{
+					region: 'Europe',
+					product: 'B',
+					productUnits: '5',
+					productSales: '50',
+				},
+				{
+					region: 'US',
+					product: 'A',
+					productUnits: '7',
+					productSales: '70',
+				},
+				{
+					region: 'US',
+					product: 'B',
+					productUnits: '9',
+					productSales: '90',
+				},
+			]);
+			expect(result2).toEqual(result1);
+			expect(result3).toEqual([
+				{
+					region: 'Europe',
+					productUnits: '8',
+					productSales: '80',
+				},
+				{
+					region: 'US',
+					productUnits: '16',
+					productSales: '160',
+				},
+			]);
+		});
+
+		test('having - integers as text', async ({ db, push }) => {
+			const citiesTable = pgTable('cities_85', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_85', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').notNull(),
+			});
+
+			await push({ citiesTable, users2Table });
+
+			await db.insert(citiesTable).values([{ name: 'London' }, { name: 'Paris' }, { name: 'New York' }]);
+
+			await db.insert(users2Table).values([{ name: 'John', cityId: 1 }, { name: 'Jane', cityId: 1 }, {
+				name: 'Jack',
+				cityId: 2,
+			}]);
+
+			const result = await db
+				.select({
+					id: citiesTable.id,
+					name: sql<string>`upper(${citiesTable.name})`.as('upper_name'),
+					usersCount: sql<number>`count(${users2Table.id})::int`.as('users_count'),
+				})
+				.from(citiesTable)
+				.leftJoin(users2Table, eq(users2Table.cityId, citiesTable.id))
+				.where(({ name }) => sql`length(${name}) >= 3`)
+				.groupBy(citiesTable.id)
+				.having(({ usersCount }) => sql`${usersCount} > 0`)
+				.orderBy(({ name }) => name);
+
+			expect(result).toEqual([
+				{
+					id: 1,
+					name: 'LONDON',
+					usersCount: '2',
+				},
+				{
+					id: 2,
+					name: 'PARIS',
+					usersCount: '1',
+				},
+			]);
+		});
+
 		test('all date and time columns without timezone first case mode string', async ({ db }) => {
 			const table = pgTable('all_columns', {
 				id: serial('id').primaryKey(),
@@ -1079,20 +1273,48 @@ describe('aws-data-api/pg', () => {
 			);
 			expect(inserted.rows).toEqual([{ id: 1, name: 'John' }]);
 		});
+
+		allTypesWithReplacementsTests(test, {
+			...dataApiReplacements,
+			// AWS SDK parses `bigint[]` elements as JSON numbers: ones past 2^53 throw, see `int8[] past 2^53 throws`
+			arrbigint: [9007199254740991n, -9007199254740991n],
+			arrbigintstr: ['9007199254740991', '-9007199254740991'],
+		}, { omit: dataApiRejectedColumns, temporalBounds: dataApiTemporalBoundsData });
+
+		test('int8[] past 2^53 throws', async ({ db, push }) => {
+			const big = pgTable('data_api_big_arrays', {
+				arr: bigint('arr', { mode: 'bigint' }).array().notNull(),
+				arrstr: bigint('arrstr', { mode: 'string' }).array().notNull(),
+			});
+
+			await push({ big });
+			await db.insert(big).values({ arr: [9007199254740993n], arrstr: ['9007199254740993'] });
+
+			const message = 'Column type "bigint" is not supported with the aws-data-api driver: the driver returned '
+				+ '9007199254740992, an integer outside of the safe integer range (±9007199254740991), as a number, which has '
+				+ 'already lost precision; Data API returns `bigint[]` elements as JSON numbers, select the column cast to '
+				+ '`text[]` instead';
+			await expect(db.select({ arr: big.arr }).from(big)).rejects.toThrow(message);
+			await expect(db.select({ arrstr: big.arrstr }).from(big)).rejects.toThrow(message);
+		});
+
+		test('Expected unsupported types remain unsupported', async ({ db }) => {
+			expect(await dataApiNoLongerUnsupported((query) => db.execute(sql.raw(query)))).toStrictEqual([]);
+		});
 	});
 
 	describe('inet', () => {
 		test('inet omits only full-width netmask', async ({ db, push }) => {
 			const network = pgTable('network_arrays', {
-				inet: inet('inet').array().notNull(),
-				mtx: inet('mtx').array('[][]').notNull(),
+				inet: inet('inet').notNull(),
+				arr: inet('arr').array().notNull(),
 			});
 
 			await push({ network });
 
 			const value = {
-				inet: ['127.0.0.1', '192.168.0.1/24', '::1', '2001:4f8:3:ba::/64'],
-				mtx: [['127.0.0.1', '10.0.0.1/8'], ['::1', '2001:db8::/32']],
+				inet: '127.0.0.1',
+				arr: ['127.0.0.1', '192.168.0.1/24', '::1', '2001:4f8:3:ba::/64'],
 			};
 
 			await db.insert(network).values(value);

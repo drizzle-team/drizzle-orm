@@ -1,4 +1,4 @@
-import { unsupportedCodec } from '~/codecs.ts';
+import { bigintFromIntegerValue, unsupportedCodec } from '~/codecs.ts';
 import { makePgArray, parsePgArray } from '~/pg-core/array.ts';
 import {
 	arrayCompatNormalize,
@@ -28,9 +28,34 @@ const driver = 'aws-data-api';
 const timestamptzTextReason =
 	'Data API converts `timestamptz` values to UTC, dropping the offset the server formats in '
 	+ "the session's time zone, and accepts no per-query result formats";
-const timeTzReason =
-	'Data API converts `timetz` values to UTC dropping their offset and accepts no per-query result formats';
-const byteaArrayReason = 'Data API has no array type for binary values and returns `bytea[]` empty';
+// Data API has no array type for binary values: `bytea[]` elements come as their bytes decoded as UTF-8 text, results
+// holding bytes that aren't valid UTF-8 are rejected (`UnsupportedResultException`)
+const byteaFromUtf8 = (v: string): Buffer => Buffer.from(v, 'utf8');
+// `bytea[]` params go as an array literal of hex elements: a `Buffer`'s own text would be its bytes decoded as UTF-8
+const byteaToPgHex = (v: Uint8Array): string =>
+	'\\x' + (Buffer.isBuffer(v) ? v : Buffer.from(v.buffer, v.byteOffset, v.byteLength)).toString('hex');
+
+// Data API returns `int8[]` as JSON numbers, which lose precision past 2^53 - such values throw
+const bigintFromLong = bigintFromIntegerValue(
+	'bigint',
+	driver,
+	'Data API returns `bigint[]` elements as JSON numbers, select the column cast to `text[]` instead',
+);
+const bigintTextFromLong = (v: number | string) => String(bigintFromLong(v));
+
+// Data API trims nothing from fractional seconds, padding them to milliseconds (`12:00:00.500`), unlike PostgreSQL
+const trimFraction = (v: string): string => v.replace(/\.(\d*?)0+$/, (_, digits: string) => digits ? `.${digits}` : '');
+// Data API writes years in astronomical numbering (`0000` is 1 BC, `-0001` is 2 BC) instead of with a `BC` suffix, and
+// years past 9999 with a `+` sign (`+10000-01-01`)
+const bcFromAstronomicalYear = (v: string): string => {
+	if (v.charCodeAt(0) === 43) return v.slice(1);
+	if (v.charCodeAt(0) !== 45 && !v.startsWith('0000')) return v;
+	const year = Number.parseInt(v, 10);
+	return `${String(1 - year).padStart(4, '0')}${v.slice(v.indexOf('-', 1))} BC`;
+};
+const pgTimestampText = (v: string): string => bcFromAstronomicalYear(trimFraction(v));
+const dateFromTimestampText = (v: string): Date => textToDateWithTz(bcFromAstronomicalYear(v));
+const dateFromDateText = (v: string): Date => textToDate(bcFromAstronomicalYear(v));
 
 export const awsDataApiPgCodecs = refineGenericPgCodecs({
 	json: {
@@ -45,7 +70,8 @@ export const awsDataApiPgCodecs = refineGenericPgCodecs({
 		castParam: (name) => `${name}::jsonb`,
 		castArrayParam: (name, _column, dim) => `${name}::jsonb${'[]'.repeat(dim)}`,
 		normalize: (v) => JSON.parse(v),
-		normalizeArray: arrayCompatNormalize((v: string) => JSON.parse(v)),
+		// Data API returns `jsonb[]` elements in the binary format: text prefixed with the format version byte (`\x01`)
+		normalizeArray: arrayCompatNormalize((v: string) => JSON.parse(v.slice(1))),
 		normalizeParam: (v) => JSON.stringify(v),
 		normalizeParamArray: arrayCompatNormalizeInput((v) => JSON.stringify(v), true),
 	},
@@ -53,8 +79,8 @@ export const awsDataApiPgCodecs = refineGenericPgCodecs({
 		castParam: (name) => `${name}::bytea`,
 		castArrayParam: (name, _column, dim) => `${name}::bytea${'[]'.repeat(dim)}`,
 		normalize: byteaFromBlob,
-		normalizeParamArray: (v) => makePgArray(v),
-		normalizeArray: unsupportedCodec('bytea[]', driver, byteaArrayReason),
+		normalizeParamArray: arrayCompatNormalizeInput(byteaToPgHex, true),
+		normalizeArray: arrayCompatNormalize(byteaFromUtf8),
 	},
 	bit: {
 		castParam: (name, column) => `${name}::bit(${column.length})`,
@@ -320,35 +346,40 @@ export const awsDataApiPgCodecs = refineGenericPgCodecs({
 		castParam: (name) => `${name}::integer`,
 		castArrayParam: (name, _column, dim) => `${name}::integer${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
+		// `longReturnType: 'STRING'` returns integer scalars as text, arrays stay JSON numbers
+		normalize: Number,
 	},
 	smallint: {
 		castParam: (name) => `${name}::smallint`,
 		castArrayParam: (name, _column, dim) => `${name}::smallint${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
+		// `longReturnType: 'STRING'` returns integer scalars as text, arrays stay JSON numbers
+		normalize: Number,
 	},
 	smallserial: {
 		castParam: (name) => `${name}::smallint`,
 		castArrayParam: (name, _column, dim) => `${name}::smallint${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
+		// `longReturnType: 'STRING'` returns integer scalars as text, arrays stay JSON numbers
+		normalize: Number,
 	},
 	text: {
 		castParam: (name) => `${name}::text`,
 		castArrayParam: (name, _column, dim) => `${name}::text${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
 	},
-	// Data API cuts fractional seconds of `time` to milliseconds, text keeps them
 	time: {
 		castParam: (name) => `${name}::time`,
 		castArrayParam: (name, _column, dim) => `${name}::time${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
+		normalize: trimFraction,
+		normalizeArray: arrayCompatNormalize(trimFraction),
 	},
-	// Data API converts values with time zones to UTC dropping the offset, text keeps it
+	// Data API rejects `timetz` results (`UnsupportedResultException`) - no value reaches a decoder
 	timetz: {
 		castParam: (name) => `${name}::timetz`,
 		castArrayParam: (name, _column, dim) => `${name}::timetz${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
-		normalize: unsupportedCodec('time with time zone', driver, timeTzReason),
-		normalizeArray: unsupportedCodec('time with time zone', driver, timeTzReason),
 	},
 	tsmultirange: {
 		castParam: (name) => `${name}::tsmultirange`,
@@ -424,7 +455,7 @@ export const awsDataApiPgCodecs = refineGenericPgCodecs({
 		castArrayParam: (name, _column, dim) => `${name}::bigint${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
 		normalize: BigInt,
-		normalizeArray: arrayCompatNormalize(BigInt),
+		normalizeArray: arrayCompatNormalize(bigintFromLong),
 	},
 	'bigint:number': {
 		castParam: (name) => `${name}::bigint`,
@@ -437,15 +468,15 @@ export const awsDataApiPgCodecs = refineGenericPgCodecs({
 		castParam: (name) => `${name}::bigint`,
 		castArrayParam: (name, _column, dim) => `${name}::bigint${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
-		normalize: String,
-		normalizeArray: arrayCompatNormalize(String),
+		// scalars are text already
+		normalizeArray: arrayCompatNormalize(bigintTextFromLong),
 	},
 	bigserial: {
 		castParam: (name) => `${name}::bigint`,
 		castArrayParam: (name, _column, dim) => `${name}::bigint${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
 		normalize: BigInt,
-		normalizeArray: arrayCompatNormalize(BigInt),
+		normalizeArray: arrayCompatNormalize(bigintFromLong),
 	},
 	'bigserial:number': {
 		castParam: (name) => `${name}::bigint`,
@@ -458,13 +489,15 @@ export const awsDataApiPgCodecs = refineGenericPgCodecs({
 		castParam: (name) => `${name}::date`,
 		castArrayParam: (name, _column, dim) => `${name}::date${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
-		normalize: textToDate,
-		normalizeArray: arrayCompatNormalize(textToDate),
+		normalize: dateFromDateText,
+		normalizeArray: arrayCompatNormalize(dateFromDateText),
 	},
 	'date:string': {
 		castParam: (name) => `${name}::date`,
 		castArrayParam: (name, _column, dim) => `${name}::date${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
+		normalize: bcFromAstronomicalYear,
+		normalizeArray: arrayCompatNormalize(bcFromAstronomicalYear),
 	},
 	float4: {
 		castParam: (name) => `${name}::real`,
@@ -475,27 +508,31 @@ export const awsDataApiPgCodecs = refineGenericPgCodecs({
 		castParam: (name) => `${name}::integer`,
 		castArrayParam: (name, _column, dim) => `${name}::integer${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
+		// `longReturnType: 'STRING'` returns integer scalars as text, arrays stay JSON numbers
+		normalize: Number,
 	},
-	// Data API drops the `BC` suffix of `timestamp`s with fractional seconds
 	timestamp: {
 		castParam: (name) => `${name}::timestamp`,
 		castArrayParam: (name, _column, dim) => `${name}::timestamp${'[]'.repeat(dim)}`,
 		normalizeParam: (value) => value.replace('T', ' ').replace('Z', ''),
 		normalizeParamArray: (v) => makePgArray(v),
-		normalize: textToDateWithTz,
-		normalizeArray: arrayCompatNormalize(textToDateWithTz),
+		normalize: dateFromTimestampText,
+		normalizeArray: arrayCompatNormalize(dateFromTimestampText),
 	},
+	// Data API returns `timestamptz` in UTC without an offset
 	timestamptz: {
 		castParam: (name) => `${name}::timestamptz`,
 		castArrayParam: (name, _column, dim) => `${name}::timestamptz${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
-		normalize: textToDateWithTz,
-		normalizeArray: arrayCompatNormalize(textToDateWithTz),
+		normalize: dateFromTimestampText,
+		normalizeArray: arrayCompatNormalize(dateFromTimestampText),
 	},
 	'timestamp:string': {
 		castParam: (name) => `${name}::timestamp`,
 		castArrayParam: (name, _column, dim) => `${name}::timestamp${'[]'.repeat(dim)}`,
 		normalizeParamArray: (v) => makePgArray(v),
+		normalize: pgTimestampText,
+		normalizeArray: arrayCompatNormalize(pgTimestampText),
 	},
 	'timestamptz:string': {
 		castParam: (name) => `${name}::timestamptz`,

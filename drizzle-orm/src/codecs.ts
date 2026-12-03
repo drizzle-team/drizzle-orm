@@ -42,18 +42,30 @@ export const unsupportedCodec = (type: string, driver: string, reason: string): 
 	throw unsupportedColumnTypeError(type, driver, reason);
 };
 
-const unsafeIntegerReason = 'the driver returned an integer outside of the safe integer range as a number, '
-	+ 'which has already lost precision; configure the client to return such values as strings or bigints';
+/** Reason of an error thrown on an integer the driver returned as a `number` past the safe integer range */
+export const unsafeIntegerReason = (value: number, advice: string) =>
+	`the driver returned ${value}, an integer outside of the safe integer range (±${Number.MAX_SAFE_INTEGER}), as a number, `
+	+ `which has already lost precision; ${advice}`;
 
 /** `bigint` from a driver value that is a `bigint`, integer text or, depending on client options, a `number` */
-export const bigintFromIntegerValue =
-	(type: string, driver: string): NormalizeCodec => (value: bigint | string | number) => {
-		if (typeof value === 'number') {
-			if (Number.isSafeInteger(value)) return BigInt(value);
-			throw unsupportedColumnTypeError(type, driver, unsafeIntegerReason);
-		}
-		return BigInt(value);
-	};
+export const bigintFromIntegerValue = (
+	type: string,
+	driver: string,
+	advice = 'configure the client to return such values as strings or bigints',
+): NormalizeCodec =>
+(value: bigint | string | number) => {
+	if (typeof value === 'number') {
+		if (Number.isSafeInteger(value)) return BigInt(value);
+		throw unsupportedColumnTypeError(
+			type,
+			driver,
+			Number.isInteger(value)
+				? unsafeIntegerReason(value, advice)
+				: `the driver returned ${value}, which is not an integer and can't be converted to a bigint`,
+		);
+	}
+	return BigInt(value);
+};
 
 /** Holds array-type codecs for array columns */
 export interface ResolvedCodecs {

@@ -1,4 +1,4 @@
-// drizzle-orm/postgres/effect/aurora over the Data API (local-data-api emulator). The Data API holds no
+// drizzle-orm/postgres/effect/aurora over the Data API of a hosted Aurora cluster. The Data API holds no
 // session outside a transaction: every statement is a request of its own, so session settings (`search_path`,
 // `time zone`) do not stick. The tests run in a database of their own, with `public` recreated before each test.
 import { createPool as createAuroraClient } from '@drizzle-team/postgres/aurora';
@@ -20,45 +20,38 @@ import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Predicate from 'effect/Predicate';
 import * as Result from 'effect/Result';
-import { Client as PgPeerClient } from 'pg';
 import { beforeAll } from 'vitest';
 import { randomString } from '~/utils';
-import {
-	allTypesEnum,
-	allTypesRelations,
-	type AllTypesReplacements,
-	allTypesTable,
-	assertAllTypesBounds,
-	assertAllTypesWithReplacements,
-	boundsRelations,
-	boundsSchema,
-	makeAllTypes,
-} from './all-types';
+import { assertAllTypesBounds, boundsRelations, boundsSchema } from '../all-types';
 import {
 	DB as CommonDB,
 	pushStatements as push,
 	relations as commonRelations,
 	runCommonEffectPgTests,
-} from './effect-common';
-import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from './effect-unsupported-types';
-import { awsDataApiConfig, recreateDatabases, testDatabase } from './instrumentation';
-import { usersMigratorTable } from './schema';
+} from '../effect-common';
+import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from '../effect-unsupported-types';
+import {
+	auroraClientConfig,
+	hostedDataApiConfig,
+	openHostedDataApiPeer,
+	recreateHostedDataApiDatabases,
+	type SnapshotPeer,
+	testDatabase,
+} from '../instrumentation';
+import { usersMigratorTable } from '../schema';
+import { dataApiRejectedColumns, dataApiReplacements, dataApiTemporalBoundsData } from './all-types';
+import { dataApiNoLongerUnsupported } from './unsupported';
 
 const DATABASE = testDatabase('db40');
 
-const databaseUrl = () => {
-	const url = new URL(process.env['PG_CONNECTION_STRING']!);
-	url.pathname = `/${DATABASE}`;
-	return url.toString();
-};
+// Local only: the suite runs on a hosted Aurora cluster and throws without its credentials
+hostedDataApiConfig();
 
 const auroraClient = (config: { temporal?: 'string' } = {}) =>
-	createAuroraClient({
-		...awsDataApiConfig,
-		database: DATABASE,
-		endpoint: process.env['AWS_DATA_API_URL']!,
-		...config,
-	});
+	createAuroraClient({ ...auroraClientConfig(DATABASE), ...config });
+
+/** A second session for snapshot tests: a Data API transaction */
+const openPeer = async (): Promise<SnapshotPeer> => openHostedDataApiPeer(DATABASE);
 
 const createDB = <
 	TSchema extends Record<string, any>,
@@ -68,19 +61,6 @@ const createDB = <
 	schema: TSchema,
 	relationsOf: (helpers: RelationsBuilder<TTables>) => TConfig,
 ) => PostgresAuroraDrizzle.makeWithDefaults({ relations: defineRelations(schema, relationsOf) });
-
-/** The messages along an error's `reason` / `cause` chain */
-const errorMessages = (error: unknown): string => {
-	const seen = new Set<unknown>();
-	const messages: string[] = [];
-	let e: any = error;
-	while (e && typeof e === 'object' && !seen.has(e)) {
-		seen.add(e);
-		if (typeof e.message === 'string') messages.push(e.message);
-		e = e.reason ?? (Array.isArray(e.cause?.reasons) ? e.cause.reasons[0]?.error : e.cause);
-	}
-	return messages.join(' | ');
-};
 
 class DBTag extends Context.Service<DBTag, PostgresAuroraDrizzle.EffectPostgresAuroraDatabase>()(
 	'EffectPostgresAuroraDB',
@@ -93,8 +73,8 @@ const TestLive = Layer.merge(
 );
 
 beforeAll(async () => {
-	await recreateDatabases([DATABASE]);
-	// local-data-api opens its connection to a database on first use, which takes long enough to break timeouts
+	await recreateHostedDataApiDatabases([DATABASE]);
+	// Wakes a paused serverless cluster, whose first requests take long enough to break timeouts
 	await auroraClient().query('select 1');
 });
 
@@ -134,23 +114,13 @@ runCommonEffectPgTests<DBTag | DrizzleAuroraClient.DrizzleAuroraClient>({
 		'Mappers - JsonArray: field kinds - Jit mappers',
 		'Mappers - JsonArray: subqueries - Jit mappers',
 		'Column as decoder applies codecs - Jit mappers',
-		// string-mode `timestamptz` and `bytea[]` throw an unsupported column type error with Data API, tests holding their
-		// values are redefined with `null`s below
+		// Data API rejects results holding all-types tables' `interval`, `line`, `macaddr`, `macaddr8`, `point` columns,
+		// whatever their values, and some of their arrays; redefined as `all types (with replacements)` below
 		...allTypesWithReplacementsSkips,
-		// local-data-api fails (HTTP 500) reading `timestamptz` arrays in non-UTC sessions and `timetz` arrays; these tests
-		// also hold `timetz`, string-mode `timestamptz` values, which throw an unsupported column type error
 		'time zones are preserved',
 		'time zones are preserved - non-UTC session',
 	],
 	addTests: (it) => {
-		allTypesWithReplacementsTests(it, createDB, {
-			// Data API converts `timestamptz` to UTC dropping the session's offset and has no binary arrays: those column
-			// types throw an unsupported column type error, `null`s never reach a decoder
-			timestampTzstr: null,
-			arrtimestampTzstr: null,
-			arrbytea: null,
-			mtxbytea: null,
-		});
 		// https://github.com/drizzle-team/drizzle-orm/issues/661
 		// https://github.com/drizzle-team/drizzle-orm/issues/6382
 		it.effect('raw db.execute type matches returned data', () =>
@@ -188,13 +158,13 @@ runCommonEffectPgTests<DBTag | DrizzleAuroraClient.DrizzleAuroraClient>({
 				const db = yield* DBTag;
 				const t1 = pgTable('table', (t) => ({ id: t.text().primaryKey() }));
 				expect(db.insert(t1).values({ id: '1' }).toSQL()).toStrictEqual({
-					sql: 'insert into "table" ("id") values (:p1)',
+					sql: 'insert into "table" ("id") values (:p1::text)',
 					params: ['1'],
 				});
 
 				const t2 = pgTable('table', (t) => ({ id: t.text().primaryKey(), name: t.text() }));
 				expect(db.insert(t2).values({ id: '1', name: 'test' }).toSQL()).toStrictEqual({
-					sql: 'insert into "table" ("id", "name") values (:p1, :p2)',
+					sql: 'insert into "table" ("id", "name") values (:p1::text, :p2::text)',
 					params: ['1', 'test'],
 				});
 			}));
@@ -245,59 +215,36 @@ runCommonEffectPgTests<DBTag | DrizzleAuroraClient.DrizzleAuroraClient>({
 				expect(yield* db.select().from(table)).toEqual([{ id: 1, timestamp: '2022-01-01 02:00:00.123456' }]);
 			}));
 
-		it.effect('timetz is an unsupported column type', () =>
+		it.effect('Expected unsupported types remain unsupported', () =>
 			Effect.gen(function*() {
 				const db = yield* DBTag;
-				const times = pgTable('times', {
-					id: integer('id').primaryKey(),
-					time: time('time', { withTimezone: true }).notNull(),
-				});
-				yield* push(db, { times });
-				yield* db.insert(times).values({ id: 1, time: '12:00:00.5-02' });
-
-				// Data API converts `timetz` scalars to UTC dropping the offset, with no per-query alternative
-				const error = yield* Effect.flip(db.select({ id: times.id, time: times.time }).from(times));
-				expect(errorMessages(error)).toContain(
-					'Column type "time with time zone" is not supported with the postgres/aurora driver',
-				);
+				const context = yield* Effect.context<never>();
+				const execute = (query: string) => Effect.runPromiseWith(context)(db.execute(sql.raw(query)));
+				expect(yield* Effect.promise(() => dataApiNoLongerUnsupported(execute))).toStrictEqual([]);
 			}));
 
-		// Can't test shapes via generic codecs test
-		it.effect('all types ~shapes~', () =>
+		// Can't test shapes via generic codecs test; all-types tables hold column types Data API rejects in results
+		it.effect('all types bounds ~shapes~', () =>
 			Effect.gen(function*() {
-				const db = yield* createDB({ allTypesTable, ...boundsSchema }, (r) => ({
-					...allTypesRelations(r),
-					...boundsRelations(r),
-				}));
-				yield* push(db, { en: allTypesEnum, allTypesTable });
-				// Data API converts `timestamptz` to UTC dropping the session's offset and has no binary arrays: those column
-				// types throw an unsupported column type error and are filled with `null`s, which never reach a decoder
-				const replacements = {
-					timestampTzstr: null,
-					arrtimestampTzstr: null,
-					arrbytea: null,
-					mtxbytea: null,
-				} satisfies AllTypesReplacements;
-				const { en, allTypesTable: table } = makeAllTypes('all_types_shapes', 'en_shapes');
-				const shaped = yield* createDB({ allTypesTable: table }, allTypesRelations as any);
-				yield* push(db, { en, table });
+				const db = yield* createDB({ ...boundsSchema }, boundsRelations);
 
 				const context = yield* Effect.context<never>();
 				const run = (query: any) => Effect.runPromiseWith(context)(query);
-				yield* Effect.promise(() =>
-					assertAllTypesWithReplacements(shaped as any, table as any, replacements, { run, rqb: true })
-				);
 				yield* Effect.promise(() => assertAllTypesBounds(db as any, { run, rqb: true }));
 			}));
+
+		allTypesWithReplacementsTests(it, createDB, dataApiReplacements, {
+			omit: dataApiRejectedColumns,
+			temporalBounds: dataApiTemporalBoundsData,
+		});
 
 		it.effect('transaction snapshot: isolates the transaction', () =>
 			Effect.gen(function*() {
 				const db = yield* DBTag;
 				const table = sql.identifier('aurora_snapshot');
 
-				const peer = new PgPeerClient({ connectionString: databaseUrl() });
-				yield* Effect.promise(() => peer.connect());
-				const peerQuery = (query: string) => Effect.promise(() => peer.query(query).then((r) => r.rows));
+				const peer = yield* Effect.promise(openPeer);
+				const peerQuery = (query: string) => Effect.promise(() => peer.query(query));
 
 				const body = Effect.gen(function*() {
 					yield* db.execute(sql`create table ${table} (id integer)`);
@@ -317,7 +264,7 @@ runCommonEffectPgTests<DBTag | DrizzleAuroraClient.DrizzleAuroraClient>({
 
 				yield* body.pipe(
 					Effect.ensuring(Effect.promise(() => peer.query('commit').catch(() => null))),
-					Effect.ensuring(Effect.promise(() => peer.end())),
+					Effect.ensuring(Effect.promise(() => peer.close())),
 				);
 			}));
 

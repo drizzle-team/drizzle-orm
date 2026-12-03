@@ -152,7 +152,7 @@ jobs:
           - shard: int:mysql+int:planetscale
             dbs: [mysql, planetscale]
           - shard: int:postgres
-            dbs: [postgres, postgres-http-gateway, aws-data-api]
+            dbs: [postgres, postgres-http-gateway]
           - shard: int:neon
             dbs: [neon]
           - shard: int:sqlite+int:turso-serverless

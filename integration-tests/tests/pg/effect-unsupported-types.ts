@@ -20,8 +20,12 @@ import * as Effect from 'effect/Effect';
 import {
 	allTypesRelations,
 	type AllTypesReplacements,
+	type AllTypesWithReplacementsOptions,
+	assertAllTypesTemporalBounds,
 	assertAllTypesWithReplacements,
-	makeAllTypes,
+	boundsRelations,
+	boundsSchema,
+	makeAllTypesWithout,
 } from './all-types';
 import { DB, push, type RunCommonEffectPgTestsOptions } from './effect-common';
 
@@ -1445,23 +1449,28 @@ export const allTypesWithReplacementsSkips = [
 
 /**
  * All-types round trips with values replaced - `null`s for column types a driver throws on, decodable values for values
- * it can't return. Unions, bounds and temporal bounds of the original tests aren't repeated
+ * it can't return - and temporal bounds when given. Unions and bounds of the original tests aren't repeated
  */
 export const allTypesWithReplacementsTests = (
 	it: Vitest.MethodsNonLive<DB>,
 	createDB: RunCommonEffectPgTestsOptions['createDB'],
 	replacements: AllTypesReplacements,
+	{ omit = [], temporalBounds }: AllTypesWithReplacementsOptions = {},
 ) => {
 	it.effect('all types (with replacements)', () =>
 		Effect.gen(function*() {
-			const { en, allTypesTable } = makeAllTypes('all_types_replaced_ef', 'en_replaced_ef');
-			const db = yield* createDB({ allTypesTable }, allTypesRelations as any);
+			const { en, allTypesTable } = makeAllTypesWithout('all_types_replaced_ef', 'en_replaced_ef', omit);
+			const db = yield* createDB({ allTypesTable, ...boundsSchema }, (r) => ({
+				...allTypesRelations(r as any),
+				...boundsRelations(r),
+			}));
 			yield* push(db, { en, allTypesTable });
 
 			const context = yield* Effect.context<never>();
 			const run = (query: any) => Effect.runPromiseWith(context)(query);
-			yield* Effect.promise(() =>
-				assertAllTypesWithReplacements(db as any, allTypesTable as any, replacements, { run, rqb: true })
-			);
+			yield* Effect.promise(async () => {
+				await assertAllTypesWithReplacements(db as any, allTypesTable as any, replacements, { run, rqb: true, omit });
+				if (temporalBounds) await assertAllTypesTemporalBounds(db as any, { run, rqb: true, data: temporalBounds });
+			});
 		}));
 };

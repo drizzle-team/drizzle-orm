@@ -45,6 +45,15 @@ export const makeAllTypes = <TTable extends string, TEnum extends string>(tableN
 	return { en, allTypesTable };
 };
 
+/** {@link makeAllTypes} without `omit` columns, for column types a driver rejects whatever their values */
+export const makeAllTypesWithout = (tableName: string, enumName: string, omit: readonly (keyof AllTypes)[]) => {
+	const en = pgEnum(enumName, ['enVal1', 'enVal2']);
+	const columns: Record<string, unknown> = { ...makeAllTypesColumns(en) };
+	for (const key of omit) delete columns[key];
+	const allTypesTable = pgTable(tableName, columns as ReturnType<typeof makeAllTypesColumns>);
+	return { en, allTypesTable };
+};
+
 /** Replacements of {@link allTypesData} values for drivers that can't decode some of them: `null` or decodable values */
 export type AllTypesReplacements = { [K in keyof AllTypes]?: AllTypes[K] | null };
 
@@ -1316,17 +1325,36 @@ export async function assertAllTypesEmptyArrays(
 	}
 }
 
+export type AllTypesWithReplacementsOptions = {
+	/** Columns the table is built without, for column types a driver rejects whatever their values */
+	omit?: readonly (keyof AllTypes)[];
+	/** {@link temporalBoundsData} with replacements, asserted when given */
+	temporalBounds?: TemporalBoundsRow[];
+};
+
+/** {@link allTypesData} without the given columns */
+export const allTypesDataWithout = (data: AllTypes, omit: readonly (keyof AllTypes)[]): AllTypes => {
+	const out: Record<string, unknown> = { ...data };
+	for (const key of omit) delete out[key];
+	return out as AllTypes;
+};
+
 /**
  * Round trip of {@link allTypesData} with the given replacements, for drivers that can't decode some of its values:
  * select, relational query and empty arrays
+ * @param omit - columns the table is built without, for column types a driver rejects whatever their values
  */
 export async function assertAllTypesWithReplacements(
 	db: PgAsyncDatabase<any, any>,
 	allTypesTable: AllTypesTable,
 	replacements: AllTypesReplacements,
-	{ run = awaitQuery, rqb = false }: { run?: RunQuery; rqb?: boolean } = {},
+	{ run = awaitQuery, rqb = false, omit = [] }: {
+		run?: RunQuery;
+		rqb?: boolean;
+		omit?: readonly (keyof AllTypes)[];
+	} = {},
 ) {
-	const data = allTypesDataWith(replacements);
+	const data = allTypesDataWithout(allTypesDataWith(replacements), omit);
 
 	await run(db.delete(allTypesTable));
 	await run(db.insert(allTypesTable).values(data));
@@ -1342,7 +1370,7 @@ export async function assertAllTypesWithReplacements(
 	await assertAllTypesEmptyArrays(db, allTypesTable, {
 		run,
 		rqb,
-		data: allTypesDataWith(replacements, allTypesEmptyArraysData),
+		data: allTypesDataWithout(allTypesDataWith(replacements, allTypesEmptyArraysData), omit),
 	});
 }
 

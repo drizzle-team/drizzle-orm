@@ -3,10 +3,12 @@ import { and, defineRelations, eq, getColumns, inArray, not, type RelationsBuild
 import {
 	boolean,
 	customType,
+	date,
 	foreignKey,
 	getTableConfig,
 	index,
 	integer,
+	json,
 	jsonb,
 	numeric,
 	pgEnum,
@@ -26,30 +28,17 @@ import { migrate } from 'drizzle-orm/postgres/aurora/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
-import {
-	allTypesData,
-	allTypesEnum,
-	allTypesRelations,
-	type AllTypesReplacements,
-	allTypesTable,
-	assertAllTypesBounds,
-	assertAllTypesEmptyArrays,
-	assertAllTypesTemporalBounds,
-	assertAllTypesUnions,
-	assertAllTypesWithReplacements,
-	boundsRelations,
-	boundsSchema,
-	makeAllTypes,
-} from './all-types';
-import { tests } from './common';
-import { awsDataApiConfig, postgresAuroraTest as test } from './instrumentation';
-import { usersMigratorTable } from './schema';
-import {
-	assertMalformedSnapshotRejected,
-	assertSnapshotIdNotInjectable,
-	assertSnapshotIsolatesTransaction,
-} from './snapshot';
-import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from './unsupported-types';
+import { assertAllTypesBounds, boundsRelations, boundsSchema } from '../all-types';
+import { tests } from '../common';
+import { auroraClientConfig, hostedDataApiConfig, postgresAuroraTest as test } from '../instrumentation';
+import { usersMigratorTable } from '../schema';
+import { assertSnapshotIsolatesTransaction } from '../snapshot';
+import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from '../unsupported-types';
+import { dataApiRejectedColumns, dataApiReplacements, dataApiTemporalBoundsData } from './all-types';
+import { dataApiNoLongerUnsupported } from './unsupported';
+
+// Local only: the suite runs on a hosted Aurora cluster and throws without its credentials
+hostedDataApiConfig();
 
 const skips = [
 	// Rows are mapped by driver-side shapes, drivers have no `jit` option
@@ -80,7 +69,7 @@ const skips = [
 	'Mappers - JsonArray: subqueries - Jit mappers',
 	'Mappers: deep nullification of joined subquery - Jit mappers',
 	'Column as decoder applies codecs - Jit mappers',
-	// Data API dialect uses `:pN` placeholders instead of `$N`, redefined below
+	// Data API dialect uses `:pN` placeholders with type casts instead of `$N`, redefined below
 	'2 consecutive use of .toSQL',
 	'Issue No3856',
 	'mySchema :: build query insert with onConflict do update / multiple columns',
@@ -91,39 +80,33 @@ const skips = [
 	'issue #4169',
 	// Default client has no codecs, uses shapes instead
 	'all types ~codecs~',
-	// Data API has no representation for `null` array elements
+	// Data API rejects results holding all-types tables' `interval`, `line`, `macaddr`, `macaddr8`, `point` columns,
+	// whatever their values, and some of their arrays; redefined as `all types (with replacements)` below
+	...allTypesWithReplacementsSkips,
+	// Null-element tables also hold multidimensional arrays and custom-type arrays, whose params Data API types as `text`;
+	// `null array elements are kept` below covers the elements
 	'all types ~codecs~ - null array elements',
 	'all types ~codecs~ - custom type null array elements',
-	// string-mode `timestamptz` and `bytea[]` throw an unsupported column type error with Data API, tests holding their
-	// values are redefined with `null`s below
-	...allTypesWithReplacementsSkips,
-	// local-data-api fails (HTTP 500) reading `timestamptz` arrays in non-UTC sessions and `timetz` arrays; these tests also
-	// hold `timetz`, string-mode `timestamptz` values, which throw an unsupported column type error
 	'time zones are preserved',
 	'time zones are preserved - non-UTC session',
 	'all types ~codecs~ - non-UTC session',
+	'network types',
+	'array types',
+	'array mapping and parsing',
+	// Data API types string params as `text`: untyped `sql` params don't convert to the column's or operator's type
+	'set json/jsonb fields with strings and retrieve with the ->> operator',
+	'set json/jsonb fields with strings and retrieve with the -> operator',
+	'placeholder + sql dates',
+	'arrayContains',
+	// Hundreds of sequential round trips to the hosted Data API exceed the test timeout
+	'RQB v2 values that change the query, in sequences',
 ];
 
 const stringTemporalDb = (database: string) =>
-	drizzleAurora({
-		client: createAuroraClient({
-			...awsDataApiConfig,
-			database,
-			endpoint: process.env['AWS_DATA_API_URL']!,
-			temporal: 'string',
-		}),
-	});
+	drizzleAurora({ client: createAuroraClient({ ...auroraClientConfig(database), temporal: 'string' }) });
 
 describe('postgres/aurora', () => {
 	tests(test, skips);
-	allTypesWithReplacementsTests(test, {
-		// Data API converts `timestamptz` to UTC dropping the session's offset
-		// and has no binary arrays: those column types throw an unsupported column type error, `null`s never reach a decoder
-		timestampTzstr: null,
-		arrtimestampTzstr: null,
-		arrbytea: null,
-		mtxbytea: null,
-	});
 
 	// https://github.com/drizzle-team/drizzle-orm/issues/661
 	test('raw db.execute type matches returned data', async ({ db: fixtureDb }) => {
@@ -178,7 +161,7 @@ describe('postgres/aurora', () => {
 				id: t.text().primaryKey(),
 			}));
 			const query1 = db.insert(t1).values({ id: '1' }).toSQL();
-			expect(query1).toStrictEqual({ sql: 'insert into "table" ("id") values (:p1)', params: ['1'] });
+			expect(query1).toStrictEqual({ sql: 'insert into "table" ("id") values (:p1::text)', params: ['1'] });
 
 			const t2 = pgTable('table', (t) => ({
 				id: t.text().primaryKey(),
@@ -186,7 +169,7 @@ describe('postgres/aurora', () => {
 			}));
 			const query2 = db.insert(t2).values({ id: '1', name: 'test' }).toSQL();
 			expect(query2).toStrictEqual({
-				sql: 'insert into "table" ("id", "name") values (:p1, :p2)',
+				sql: 'insert into "table" ("id", "name") values (:p1::text, :p2::text)',
 				params: ['1', 'test'],
 			});
 		});
@@ -258,7 +241,7 @@ describe('postgres/aurora', () => {
 
 			expect(query.toSQL()).toStrictEqual({
 				sql:
-					'select "id", "email", "first_name", "last_name", "code" from "person_with_code" where "person_with_code"."code" = :p1',
+					'select "id", "email", "first_name", "last_name", "code" from "person_with_code" where "person_with_code"."code" = :p1::text',
 				params: ['code value'],
 			});
 		});
@@ -284,7 +267,7 @@ describe('postgres/aurora', () => {
 
 			expect(query).toEqual({
 				sql:
-					'insert into "mySchema_15"."users" ("id", "name", "verified", "jsonb", "created_at") values (default, :p1, default, :p2, default) on conflict ("id","name") do update set "name" = :p3',
+					'insert into "mySchema_15"."users" ("id", "name", "verified", "jsonb", "created_at") values (default, :p1::text, default, :p2::jsonb, default) on conflict ("id","name") do update set "name" = :p3::text',
 				params: ['John', JSON.stringify(['foo', 'bar']), 'John1'],
 			});
 		});
@@ -307,7 +290,7 @@ describe('postgres/aurora', () => {
 
 			expect(query).toEqual({
 				sql:
-					'insert into "mySchema_16"."users" ("id", "name", "verified", "jsonb", "created_at") values (default, :p1, default, :p2, default) on conflict ("id") do nothing',
+					'insert into "mySchema_16"."users" ("id", "name", "verified", "jsonb", "created_at") values (default, :p1::text, default, :p2::jsonb, default) on conflict ("id") do nothing',
 				params: ['John', JSON.stringify(['foo', 'bar'])],
 			});
 		});
@@ -337,7 +320,7 @@ describe('postgres/aurora', () => {
 				});
 
 			expect(query.toSQL().sql).toEqual(
-				'insert into "payments" ("id", "amount", "completed_at") values (:p1, :p2, :p3) on conflict ("id") do update set "amount" = excluded."amount", "completed_at" = excluded."completed_at"',
+				'insert into "payments" ("id", "amount", "completed_at") values (:p1::integer, :p2::numeric, :p3::timestamp) on conflict ("id") do update set "amount" = excluded."amount", "completed_at" = excluded."completed_at"',
 			);
 			await query;
 
@@ -363,7 +346,7 @@ describe('postgres/aurora', () => {
 				.values([{ id: 1, name: 'First' }, { id: 2, name: 'Second' }])
 				.comment({ insert: '*/ comment /*', '/* n': 1 });
 			expect(insertQ.toSQL().sql).toStrictEqual(
-				`insert into "comments_test" ("id", "name") values (:p1, :p2), (:p3, :p4) /*%2F*%20n='1',insert='*%2F%20comment%20%2F*'*/`,
+				`insert into "comments_test" ("id", "name") values (:p1::integer, :p2::text), (:p3::integer, :p4::text) /*%2F*%20n='1',insert='*%2F%20comment%20%2F*'*/`,
 			);
 
 			const deleteQ = db
@@ -371,7 +354,7 @@ describe('postgres/aurora', () => {
 				.where(eq(ctbl.id, 2))
 				.comment({ "del ' ete": '*/ comment /*' });
 			expect(deleteQ.toSQL().sql).toStrictEqual(
-				`delete from "comments_test" where "comments_test"."id" = :p1 /*del%20\\'%20ete='*%2F%20comment%20%2F*'*/`,
+				`delete from "comments_test" where "comments_test"."id" = :p1::integer /*del%20\\'%20ete='*%2F%20comment%20%2F*'*/`,
 			);
 
 			const updateQ = db
@@ -380,7 +363,7 @@ describe('postgres/aurora', () => {
 				.where(eq(ctbl.id, 1))
 				.comment({ update: 'here /**' });
 			expect(updateQ.toSQL().sql).toStrictEqual(
-				`update "comments_test" set "name" = :p1 where "comments_test"."id" = :p2 /*update='here%20%2F**'*/`,
+				`update "comments_test" set "name" = :p1::text where "comments_test"."id" = :p2::integer /*update='here%20%2F**'*/`,
 			);
 
 			const selectQ = db
@@ -451,7 +434,7 @@ describe('postgres/aurora', () => {
 			}]);
 			expect(recordsQuery.toSQL()).toStrictEqual({
 				sql:
-					'select "d0"."id" as "id", ((select count(*) from "rqb_orders_18" where (("rqb_orders_18"."user_id" = "d0"."id") and (not ("rqb_orders_18"."status" in (:p1, :p2)))))) as "activeOrders", ((select count(*) from "rqb_orders_18")) as "allOrders" from "rqb_users_18" as "d0"',
+					'select "d0"."id" as "id", ((select count(*) from "rqb_orders_18" where (("rqb_orders_18"."user_id" = "d0"."id") and (not ("rqb_orders_18"."status" in (:p1::status, :p2::status)))))) as "activeOrders", ((select count(*) from "rqb_orders_18")) as "allOrders" from "rqb_users_18" as "d0"',
 				params: ['CANCELED', 'CLOSED'],
 			});
 		});
@@ -514,7 +497,7 @@ describe('postgres/aurora', () => {
 			expect(recordsQuery).toStrictEqual({
 				params: ['CANCELED', 'CLOSED'],
 				sql:
-					'select "d0"."id" as "id", "d0"."created_on" as "createdOn", "d0"."email" as "email", "d0"."first_name" as "firstName", "d0"."last_name" as "lastName", "d0"."phone" as "phone", "d0"."profile_link" as "profileLink", ((select count(*) from "job_candidacy" where (("job_candidacy"."candidate_id" = "candidates"."id") and (not ("job_candidacy"."status" in (:p1, :p2)))))) as "activeJobs" from "candidates" as "d0"',
+					'select "d0"."id" as "id", "d0"."created_on" as "createdOn", "d0"."email" as "email", "d0"."first_name" as "firstName", "d0"."last_name" as "lastName", "d0"."phone" as "phone", "d0"."profile_link" as "profileLink", ((select count(*) from "job_candidacy" where (("job_candidacy"."candidate_id" = "candidates"."id") and (not ("job_candidacy"."status" in (:p1::candidacy_status, :p2::candidacy_status)))))) as "activeJobs" from "candidates" as "d0"',
 			});
 		});
 	});
@@ -1140,61 +1123,27 @@ describe('postgres/aurora', () => {
 			await db.execute(sql`drop table if exists ${table}`);
 		});
 
-		test('timetz keeps offset', async ({ createDB, push }) => {
-			const times = pgTable('times', {
-				id: integer('id').primaryKey(),
-				time: time('time', { withTimezone: true }).notNull(),
-				arr: time('arr', { withTimezone: true }).array().notNull(),
-				mtx: time('mtx', { withTimezone: true }).array('[][]').notNull(),
-			});
-
-			await push({ times });
-			const shaped = createDB({ times });
-
-			const value = {
-				id: 1,
-				time: '12:00:00.5-02',
-				arr: ['12:00:00.5-02', '23:59:59+05:30'],
-				mtx: [['12:00:00.5-02'], ['23:59:59+05:30']],
-			};
-			await shaped.insert(times).values(value);
-
-			// Data API can't return uncast `timetz` arrays (HTTP 500) and converts `timetz` scalars to UTC dropping the offset
-			// (an unsupported column type error) - with no per-query alternative, selecting them fails
-			await expect(shaped.select().from(times)).rejects.toMatchObject({
-				cause: expect.objectContaining({ message: expect.stringContaining('HTTP 500') }),
-			});
-			await expect(shaped.select({ id: times.id, time: times.time }).from(times)).rejects.toMatchObject({
-				cause: expect.objectContaining({
-					message: expect.stringContaining(
-						'Column type "time with time zone" is not supported with the postgres/aurora driver',
-					),
-				}),
-			});
+		test('Expected unsupported types remain unsupported', async ({ db }) => {
+			expect(await dataApiNoLongerUnsupported((query) => db.execute(sql.raw(query)))).toStrictEqual([]);
 		});
 
-		// Can't test shapes via generic codecs test
-		test('all types ~shapes~', async ({ createDB, push }) => {
-			const db = createDB({ allTypesTable, ...boundsSchema }, (r) => ({
-				...allTypesRelations(r),
-				...boundsRelations(r),
-			}));
-			await push({ en: allTypesEnum, allTypesTable });
-			// Data API converts `timestamptz` to UTC dropping the session's offset
-			// and has no binary arrays: those column types throw an unsupported column type error and are filled with `null`s, which never reach a decoder.
-			// Unions and temporal bounds select those types
-			const replacements = {
-				timestampTzstr: null,
-				arrtimestampTzstr: null,
-				arrbytea: null,
-				mtxbytea: null,
-			} satisfies AllTypesReplacements;
-			const { en, allTypesTable: table } = makeAllTypes('all_types_shapes', 'en_shapes');
-			const shaped = createDB({ allTypesTable: table }, allTypesRelations as any);
-			await push({ en, table });
+		// Can't test shapes via generic codecs test; all-types tables hold column types Data API rejects in results
+		test('all types bounds ~shapes~', async ({ createDB }) => {
+			const db = createDB({ ...boundsSchema }, boundsRelations);
 
-			await assertAllTypesWithReplacements(shaped, table as any, replacements, { rqb: true });
 			await assertAllTypesBounds(db, { rqb: true });
+		});
+
+		test('null array elements are kept', async ({ db }) => {
+			const res = await db.execute<{ v: (number | null)[]; t: (string | null)[] }>(
+				sql`select array[1, null, 2] as v, array['a', null, 'NULL'] as t`,
+			);
+			expect(res.rows).toStrictEqual([{ v: [1, null, 2], t: ['a', null, 'NULL'] }]);
+		});
+
+		allTypesWithReplacementsTests(test, dataApiReplacements, {
+			omit: dataApiRejectedColumns,
+			temporalBounds: dataApiTemporalBoundsData,
 		});
 	});
 
@@ -1203,12 +1152,30 @@ describe('postgres/aurora', () => {
 			await assertSnapshotIsolatesTransaction(db, peer!, expect, 'aurora');
 		});
 
-		test('rejects a malformed id', async ({ db }) => {
-			await assertMalformedSnapshotRejected(db, expect);
+		// Data API appends the SQLState to error messages
+		test('rejects a malformed id - SQLState suffix', async ({ db }) => {
+			const e = await db
+				.transaction(async () => {}, { isolationLevel: 'repeatable read', snapshot: 'not-a-snapshot' })
+				.catch((e) => e);
+			expect(e?.cause?.message).toBe('invalid snapshot identifier: "not-a-snapshot"; SQLState: 22023');
 		});
 
-		test('does not let the id inject SQL', async ({ db }) => {
-			await assertSnapshotIdNotInjectable(db, expect, 'aurora');
+		test('does not let the id inject SQL - SQLState suffix', async ({ db }) => {
+			const table = sql.identifier('aurora_snapshot_injection');
+
+			await db.execute(sql`drop table if exists ${table}`);
+			await db.execute(sql`create table ${table} (id integer)`);
+
+			const payload = `x'; drop table aurora_snapshot_injection; --`;
+			const e = await db
+				.transaction(async () => {}, { isolationLevel: 'repeatable read', snapshot: payload })
+				.catch((e) => e);
+			expect(e?.cause?.message).toBe(`invalid snapshot identifier: "${payload}"; SQLState: 22023`);
+
+			const res = await db.execute<{ c: number }>(sql`select count(*)::int as c from ${table}`);
+			expect(res.rows[0]?.c).toBe(0);
+
+			await db.execute(sql`drop table ${table}`);
 		});
 	});
 });
