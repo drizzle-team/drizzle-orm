@@ -193,7 +193,9 @@ describe('formatMissingHintsText', () => {
 		);
 		const stripped = strip(out);
 
-		expect(stripped).toMatch(/1\. Run concurrently\s+—\s+create index\s+public\.users\.users_email_idx/);
+		expect(stripped).toContain('missing_hints: 1 unresolved decisions');
+		// The question of the TTY prompt, each snippet labelled with the answer it gives
+		expect(stripped).toMatch(/1\. Create index concurrently\?\s+—\s+public\.users\.users_email_idx/);
 		expect(stripped).toContain(
 			`{ "type": "concurrently", "kind": "create_index", "entity": ["public", "users", "users_email_idx"], "value": true }`,
 		);

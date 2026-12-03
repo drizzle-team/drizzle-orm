@@ -403,4 +403,13 @@ effectMigratorTests(MigratorLive, {
 	migrate,
 	migrateV1: (config) =>
 		PostgresAuroraDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
+	// local-data-api runs every statement in a transaction, a request without a `transactionId` too: it turns autocommit
+	// off and commits after the statement. Postgres refuses `CREATE INDEX CONCURRENTLY` inside a transaction block, so
+	// these migrations without a transaction fail there. The real Data API commits each such statement on its own
+	skipTests: realDataApi ? [] : [
+		'migrator : applied migrations are recorded, second run does nothing',
+		'migrator : CONCURRENTLY with the directive',
+		'migrator : failure stores how far the migration got. and next run continues after the last applied statement',
+		'migrator : merged migration in the middle runs before the partially applied one continues',
+	],
 });

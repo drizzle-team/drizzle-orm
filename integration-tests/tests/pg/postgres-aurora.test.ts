@@ -77,6 +77,9 @@ const skips = [
 	'time zones are preserved',
 	'time zones are preserved - non-UTC session',
 	'all types ~codecs~ - non-UTC session',
+	// local-data-api runs every statement in a transaction, a request without a `transactionId` too: it turns autocommit
+	// off and commits after the statement. Postgres refuses `CREATE INDEX CONCURRENTLY` inside a transaction block, so
+	// these migrations without a transaction fail there. The real Data API commits each such statement on its own
 	...(realDataApi ? [] : [
 		'migrator : applied migrations are recorded, second run does nothing',
 		'migrator : CONCURRENTLY with the directive',
