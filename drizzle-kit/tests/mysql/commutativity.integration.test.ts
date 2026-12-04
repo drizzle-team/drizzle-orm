@@ -299,10 +299,7 @@ describe('conflict rule coverage (statement pairs)', () => {
 			child2: { id: '3', prevId: '1', schema: child2 },
 		});
 
-		// The diff engine doesn't produce statements for check constraint alters
-		// (checks use createdrop mode), so no conflict is detected here.
-		// TODO: handle check alter vs drop once the diff engine supports check alters
-		expect(conflicts).toBeUndefined();
+		expect(conflicts).not.toBeUndefined();
 	});
 
 	test(
