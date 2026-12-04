@@ -1,9 +1,7 @@
-import { randomUUID } from 'crypto';
 import type { TypeOf } from 'zod';
 import { any, array as zodArray, boolean, enum as enumType, literal, number, object, record, string } from 'zod';
-import type { Footprint } from '../../commutativity/engine';
-import { deltaFormatValidators } from '../../folder/delta-format';
-import type { PostgresDDL, PostgresEntity } from './ddl';
+import { type BaseSnapshot, deltaFormatValidator, type DiffSnapshot } from '../../folder/delta-format';
+import type { PostgresEntity } from './ddl';
 import { createDDL } from './ddl';
 import { latestVersion } from './versions';
 
@@ -539,16 +537,10 @@ export type PostgresSnapshotV8 = {
 	renames: string[];
 };
 
-const { baseValidator, diffValidator, snapshotValidator } = deltaFormatValidators(
-	latestVersion,
-	'postgres',
-	createDDL(),
-);
+export const validateSnapshot = deltaFormatValidator(latestVersion, 'postgres', createDDL());
 
-export { snapshotValidator };
-
-export type PostgresBaseSnapshot = typeof baseValidator.shape;
-export type PostgresDiffSnapshot = typeof diffValidator.shape;
+export type PostgresBaseSnapshot = BaseSnapshot<PostgresEntity, typeof latestVersion, 'postgres'>;
+export type PostgresDiffSnapshot = DiffSnapshot<typeof latestVersion, 'postgres'>;
 export type PostgresSnapshot = PostgresBaseSnapshot | PostgresDiffSnapshot;
 
 // Format 9 has the shape of the latest format, and the rows of indexes also have `concurrently`. drizzle-orm
@@ -571,20 +563,4 @@ export type PostgresSchemaState = {
 	id: string;
 	prevIds: string[];
 	ddl: PostgresEntity[];
-};
-
-export const toJsonBaseSnapshot = (
-	ddl: PostgresDDL,
-	prevIds: string[],
-	footprints: Footprint[],
-): PostgresBaseSnapshot => {
-	return {
-		type: 'base',
-		version: latestVersion,
-		dialect: 'postgres',
-		id: randomUUID(),
-		prevIds,
-		footprints,
-		ddl: ddl.entities.list(),
-	};
 };

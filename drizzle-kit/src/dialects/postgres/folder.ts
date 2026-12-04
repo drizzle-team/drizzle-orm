@@ -1,10 +1,13 @@
 import * as history from '../../folder/history';
 import { fromEntities } from './ddl';
-import type { PostgresSnapshot } from './snapshot';
+import { type PostgresSnapshot, validateSnapshot } from './snapshot';
+import { latestVersion } from './versions';
 
 export const postgresFolder = {
 	dialect: 'postgresql',
 	snapshotDialect: 'postgres',
+	version: latestVersion,
+	validate: validateSnapshot,
 	fromEntities,
 } as const satisfies history.FolderDialect<ReturnType<typeof fromEntities>>;
 

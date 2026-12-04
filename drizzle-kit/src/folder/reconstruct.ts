@@ -1,7 +1,6 @@
-import { type DDL, type Delta, findRow, isEqual, parseEntityKey, type Row } from '../dialects/dialect';
+import { type Delta, findRow, isEqual, parseEntityKey, type Row } from '../dialects/dialect';
 import { originUUID } from '../utils';
-
-type State = Pick<DDL, 'entities' | 'key' | '_'>;
+import type { State } from './history';
 
 // A snapshot as reconstruct reads it. A base snapshot holds the full state of its migration, and a diff snapshot
 // holds the deltas that turn the combined state of its parents into the state of its migration.

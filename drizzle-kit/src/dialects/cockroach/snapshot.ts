@@ -1,9 +1,6 @@
-import { randomUUID } from 'crypto';
-import type { Footprint } from '../../commutativity/engine';
-import { deltaFormatValidators } from '../../folder/delta-format';
+import { type BaseSnapshot, deltaFormatValidator, type DiffSnapshot } from '../../folder/delta-format';
 import { array, validator } from '../simpleValidator';
-import type { CockroachDDL } from './ddl';
-import { createDDL } from './ddl';
+import { type CockroachEntity, createDDL } from './ddl';
 
 const ddl = createDDL();
 
@@ -20,27 +17,9 @@ export const snapshotValidatorV1 = validator({
 
 export type CockroachSnapshotV1 = typeof snapshotValidatorV1.shape;
 
-const { baseValidator, diffValidator, snapshotValidator } = deltaFormatValidators('2', 'cockroach', ddl);
+export const validateSnapshot = deltaFormatValidator('2', 'cockroach', ddl);
 
-export { snapshotValidator };
-
-export type CockroachBaseSnapshot = typeof baseValidator.shape;
-export type CockroachDiffSnapshot = typeof diffValidator.shape;
+export type CockroachBaseSnapshot = BaseSnapshot<CockroachEntity, '2', 'cockroach'>;
+export type CockroachDiffSnapshot = DiffSnapshot<'2', 'cockroach'>;
 // A merge snapshot is a diff snapshot with several parents, so it needs no shape of its own.
 export type CockroachSnapshot = CockroachBaseSnapshot | CockroachDiffSnapshot;
-
-export const toJsonSnapshot = (
-	ddl: CockroachDDL,
-	prevIds: string[],
-	footprints: Footprint[],
-): CockroachBaseSnapshot => {
-	return {
-		type: 'base',
-		version: '2',
-		dialect: 'cockroach',
-		id: randomUUID(),
-		prevIds,
-		footprints,
-		ddl: ddl.entities.list(),
-	};
-};

@@ -3,10 +3,9 @@ import type { Resolver } from '../dialects/common';
 import { type DDL, type Delta, delta, findRow, parseEntityKey, type Row } from '../dialects/dialect';
 import { originUUID } from '../utils';
 import { mockResolver } from '../utils/mocks';
-import type { DeltaSnapshot } from './delta-format';
+import { baseSnapshot, type DeltaSnapshot, diffSnapshot } from './delta-format';
+import type { State } from './history';
 import { applyDeltas, KeyCollisionError, stateWalk } from './reconstruct';
-
-type State = Pick<DDL, 'entities' | 'key' | '_'>;
 
 type NamedEntity = { name: string; table?: string; schema?: string };
 
@@ -155,13 +154,8 @@ export const convertFolder = async <
 		if (prevIds.length === 0) {
 			const state = description.fromEntities(snapshot.ddl ?? []);
 			const creates: Delta[] = state.entities.list().map((row) => ({ op: 'create', row }));
-			const base: TSnapshot = {
-				type: 'base',
-				...header,
-				prevIds: [originUUID],
-				footprints: await footprintsOfDeltas(description.fromEntities([]), creates),
-				ddl: state.entities.list(),
-			};
+			const footprints = await footprintsOfDeltas(description.fromEntities([]), creates);
+			const base = baseSnapshot(header, [originUUID], footprints, state.entities.list());
 			converted.set(snapshot.id, base);
 			walk.next(base);
 			continue;
@@ -183,13 +177,7 @@ export const convertFolder = async <
 		// stores, because the two can differ after a table rename or in a merge.
 		const rows = description.normalizeRows?.(snapshot.ddl ?? [], to) ?? snapshot.ddl ?? [];
 		deltas.push(...delta(to, description.fromEntities(rows)));
-		const diff: TSnapshot = {
-			type: 'diff',
-			...header,
-			prevIds,
-			footprints: await footprintsOfDeltas(start, deltas),
-			deltas,
-		};
+		const diff = diffSnapshot(header, prevIds, await footprintsOfDeltas(start, deltas), deltas);
 		converted.set(snapshot.id, diff);
 		walk.finish(diff, start);
 	}

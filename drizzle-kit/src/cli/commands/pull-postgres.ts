@@ -1,4 +1,5 @@
 import chalk from 'chalk';
+import { randomUUID } from 'crypto';
 import { writeFileSync } from 'fs';
 import type { TaskView } from 'hanji';
 import { render, renderWithTask } from 'hanji';
@@ -6,13 +7,13 @@ import { join } from 'path';
 import { footprintsOf } from '../../dialects/postgres/commutativity';
 import { createDDL, interimToDDL, postgresToRelationsPull } from '../../dialects/postgres/ddl';
 import { ddlDiff } from '../../dialects/postgres/diff';
-import { assertHistory } from '../../dialects/postgres/folder';
+import { assertHistory, postgresFolder } from '../../dialects/postgres/folder';
 import { fromDatabaseForDrizzle } from '../../dialects/postgres/introspect';
 import { splitPulledProcedures } from '../../dialects/postgres/procedures/model';
-import { toJsonBaseSnapshot } from '../../dialects/postgres/snapshot';
 import { ddlToTypeScript as postgresSchemaToTypeScript } from '../../dialects/postgres/typescript';
 import type { EntityFilter } from '../../dialects/pull-utils';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
+import { baseSnapshot } from '../../folder/delta-format';
 import { readEntries } from '../../folder/history';
 import { originUUID } from '../../utils';
 import type { DB } from '../../utils';
@@ -113,8 +114,9 @@ export const handle = async (
 			'push',
 		);
 
+		const header = { version: postgresFolder.version, dialect: postgresFolder.snapshotDialect, id: randomUUID() };
 		({ snapshotPath, migrationPath } = writeResult({
-			snapshot: toJsonBaseSnapshot(ddl2, [originUUID], footprintsOf(groupedStatements)),
+			snapshot: baseSnapshot(header, [originUUID], footprintsOf(groupedStatements), ddl2.entities.list()),
 			sqlStatements,
 			outFolder: out,
 			breakpoints,
