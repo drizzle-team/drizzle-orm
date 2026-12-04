@@ -1,6 +1,7 @@
+import type { RenameResolverOf } from '../folder/convert';
 import type { DB, Simplify } from '../utils';
 import type { CockroachDDL } from './cockroach/ddl';
-import { isEqual } from './dialect';
+import { type DDL, type Delta, diff, isEqual, type Row } from './dialect';
 import type { MssqlDDL } from './mssql/ddl';
 import type { MysqlDDL } from './mysql/ddl';
 import type { PostgresDDL } from './postgres/ddl';
@@ -91,6 +92,39 @@ export const groupDiffs = <
 		}
 	}
 	return res;
+};
+
+// Runs the diff of one entity type and asks the resolver which drops and creates are renames. It applies each
+// rename to `ddl1` and adds the delta of that rename to `renameDeltas`.
+export const diffEntities = async <M extends Record<string, Row>, K extends keyof M & string>(
+	ddl1: DDL<M>,
+	ddl2: DDL<M>,
+	type: K,
+	resolverOf: RenameResolverOf,
+	renameDeltas: Delta[],
+	groupByTable = false,
+) => {
+	const rows: any[] = diff(ddl1, ddl2, type);
+	const groups = groupByTable
+		? groupDiffs(rows)
+		: [{
+			inserted: rows.filter((it) => it.$diffType === 'create'),
+			deleted: rows.filter((it) => it.$diffType === 'drop'),
+		}];
+	const created: M[K][] = [];
+	const deleted: M[K][] = [];
+	const renamed: { from: M[K]; to: M[K] }[] = [];
+	for (const group of groups) {
+		const result = await resolverOf(type)({ created: group.inserted, deleted: group.deleted });
+		created.push(...result.created);
+		deleted.push(...result.deleted);
+		renamed.push(...result.renamedOrMoved);
+	}
+	for (const { from, to } of renamed) {
+		const renameDelta = ddl1.rename(from, { name: to.name, schema: to.schema });
+		if (renameDelta) renameDeltas.push(renameDelta);
+	}
+	return { created, deleted, renamed };
 };
 
 export function inspect(it: any): string {
