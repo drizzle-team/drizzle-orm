@@ -1,10 +1,22 @@
-import { outputFormat } from '../context';
+import { type CockroachDDL, type CockroachEntity, fromEntities } from '../../dialects/cockroach/ddl';
+import {
+	type CockroachSnapshot,
+	type CockroachSnapshotV1,
+	snapshotValidator,
+	snapshotValidatorV1,
+} from '../../dialects/cockroach/snapshot';
+import { upToDeltaFormat } from './up-postgres';
 
-export const upCockroachHandler = (_out: string): string[] => {
-	// const { snapshots } = prepareOutFolder(out, "cockroach");
-	// const report = validateWithReport(snapshots, "cockroach");
-
-	if (outputFormat() === 'text') console.log("Everything's fine 🐶🔥");
-
-	return [];
-};
+export const upCockroachHandler = (out: string): Promise<string[]> =>
+	upToDeltaFormat<CockroachEntity, CockroachDDL, CockroachSnapshot, CockroachSnapshotV1>(out, {
+		dialect: 'cockroach',
+		version: '2',
+		oldVersion: '1',
+		readSnapshot: (raw) => {
+			if (raw.version !== '1') return raw as CockroachSnapshot;
+			return snapshotValidatorV1.parse(raw).data ?? undefined;
+		},
+		convert: async (files) => (await import('../../dialects/cockroach/versions')).upToV2(files),
+		snapshotValidator,
+		fromEntities,
+	});

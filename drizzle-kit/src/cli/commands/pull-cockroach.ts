@@ -3,6 +3,7 @@ import { writeFileSync } from 'fs';
 import type { TaskView } from 'hanji';
 import { render, renderWithTask } from 'hanji';
 import { join } from 'path';
+import { footprintsOf } from '../../dialects/cockroach/commutativity';
 import type {
 	CheckConstraint,
 	CockroachEntities,
@@ -18,14 +19,15 @@ import type {
 } from '../../dialects/cockroach/ddl';
 import { cockroachToRelationsPull, createDDL, interimToDDL } from '../../dialects/cockroach/ddl';
 import { ddlDiff } from '../../dialects/cockroach/diff';
+import { assertHistory } from '../../dialects/cockroach/folder';
 import { fromDatabaseForDrizzle } from '../../dialects/cockroach/introspect';
 import { toJsonSnapshot } from '../../dialects/cockroach/snapshot';
 import { ddlToTypeScript as cockroachSequenceSchemaToTypeScript } from '../../dialects/cockroach/typescript';
 import type { EntityFilter } from '../../dialects/pull-utils';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
+import { readEntries } from '../../folder/history';
 import { originUUID } from '../../utils';
 import type { DB } from '../../utils';
-import { prepareOutFolder } from '../../utils/utils-node';
 import type { prepareCockroach } from '../connections';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
@@ -49,6 +51,10 @@ export const handle = async (
 	init: boolean,
 	db?: Awaited<ReturnType<typeof prepareCockroach>>,
 ) => {
+	const entries = readEntries(out);
+	assertHistory(entries);
+	const snapshots = entries.map((it) => it.path);
+
 	if (!db) {
 		const { prepareCockroach } = await import('../connections');
 		db = await prepareCockroach(credentials);
@@ -92,9 +98,8 @@ export const handle = async (
 
 	let snapshotPath: string;
 	let migrationPath: string | undefined;
-	const { snapshots } = prepareOutFolder(out);
 	if (snapshots.length === 0) {
-		const { sqlStatements, renames } = await ddlDiff(
+		const { sqlStatements, groupedStatements } = await ddlDiff(
 			createDDL(), // dry ddl
 			ddl2,
 			resolver<Schema>('schema'),
@@ -112,9 +117,8 @@ export const handle = async (
 		);
 
 		({ snapshotPath, migrationPath } = writeResult({
-			snapshot: toJsonSnapshot(ddl2, [originUUID], renames),
+			snapshot: toJsonSnapshot(ddl2, [originUUID], footprintsOf(groupedStatements)),
 			sqlStatements,
-			renames,
 			init,
 			outFolder: out,
 			breakpoints,

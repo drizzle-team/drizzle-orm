@@ -363,7 +363,7 @@ test('up refuses a journal entry that is older than its parent, names both entri
 	expect(flow.files('main')).toStrictEqual(before);
 });
 
-const unsupportedMergeFix = 'Snapshot format 9 does not support a merge of such branches. Delete the merge migration '
+const unsupportedMergeFix = 'Snapshot format 10 does not support a merge of such branches. Delete the merge migration '
 	+ '20260101120004_merge, every later migration, and the migrations of one of its branches after the fork point. '
 	+ 'After that, run drizzle-kit up again, and then run drizzle-kit generate. A database that ran a deleted migration '
 	+ 'must be reset.';
