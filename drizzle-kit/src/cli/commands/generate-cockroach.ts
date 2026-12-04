@@ -15,7 +15,6 @@ import type { ExportConfig } from './utils';
 export const handle: GenerateHandler = (config) =>
 	generateMigration<CockroachDDL, CockroachSnapshot>(config, {
 		...cockroachFolder,
-		version: '2',
 		prepareSnapshot: (migrations, config) => prepareSnapshot(migrations, config.filenames),
 		diff: (ddlPrev, ddlCur, hints, metadata) =>
 			ddlDiff(

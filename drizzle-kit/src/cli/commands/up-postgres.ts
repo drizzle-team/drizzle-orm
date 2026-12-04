@@ -1,23 +1,19 @@
 import chalk from 'chalk';
 import { readFileSync, writeFileSync } from 'fs';
 import { basename, dirname, join } from 'path';
-import type { DDL, Row } from '../../dialects/dialect';
-import { DuplicateEntityError, fromEntities, type PostgresDDL, type PostgresEntity } from '../../dialects/postgres/ddl';
-import {
-	type AnyDeltaPostgresSnapshot,
-	type PostgresSnapshot,
-	type PostgresSnapshotV8,
-	snapshotValidator,
-} from '../../dialects/postgres/snapshot';
-import { isDeltaSnapshot, isSnapshotV8, latestVersion, upToV10, upToV8 } from '../../dialects/postgres/versions';
+import type { Row } from '../../dialects/dialect';
+import { DuplicateEntityError, type PostgresDDL, type PostgresEntity } from '../../dialects/postgres/ddl';
+import { postgresFolder } from '../../dialects/postgres/folder';
+import type { AnyDeltaPostgresSnapshot, PostgresSnapshot, PostgresSnapshotV8 } from '../../dialects/postgres/snapshot';
+import { isDeltaSnapshot, isSnapshotV8, upToV10, upToV8 } from '../../dialects/postgres/versions';
 import { upToV9, withStateKeyNames } from '../../dialects/postgres/versions-v9';
 import { UnsupportedMergeError } from '../../folder/convert';
 import { stateDifference } from '../../folder/delta-format';
-import { folderOrderError, sortsAfter } from '../../folder/history';
+import { folderOrderError, sortsAfter, type State } from '../../folder/history';
 import { type FolderSnapshot, stateWalk } from '../../folder/reconstruct';
 import { originUUID } from '../../utils';
 import type { Dialect } from '../../utils/schemaValidator';
-import { assertSnapshotStatus, prepareOutFolder, validatorForDialect } from '../../utils/utils-node';
+import { assertSnapshotStatus, prepareOutFolder, type ValidationResult } from '../../utils/utils-node';
 import { outputFormat } from '../context';
 import { CheckCliError, CommandOutputCliError, DrizzleCliError, UnsupportedSnapshotVersionCliError } from '../errors';
 import { applyFoldersV3, planFoldersV3 } from './utils';
@@ -26,7 +22,7 @@ import { applyFoldersV3, planFoldersV3 } from './utils';
 // full state in `ddl`. A snapshot of the delta format has a `type`, and `TOld` has none.
 export type UpDialect<
 	TRow extends Row,
-	TState extends Pick<DDL, 'entities' | 'key' | '_'> & { clone: () => unknown },
+	TState extends State & { clone: () => unknown },
 	TSnapshot extends FolderSnapshot & { version: string },
 	TOld extends { id: string; prevIds: string[]; version: string; ddl: TRow[] },
 > = {
@@ -38,7 +34,7 @@ export type UpDialect<
 	// the shape of its format, because the status check reads only the version of an older file.
 	readSnapshot: (raw: any) => TOld | TSnapshot | undefined;
 	convert: (files: { folder: string; snapshot: TOld | TSnapshot }[]) => Promise<TSnapshot[]>;
-	snapshotValidator: { parse: (it: unknown) => { errors?: string[] } };
+	validate: (snapshot: object) => ValidationResult;
 	fromEntities: (rows: TRow[]) => TState;
 	// Gives the rows of an old snapshot with the generated names that `state` holds, when the two can differ.
 	normalizeRows?: (rows: TRow[], state: TState) => TRow[];
@@ -67,7 +63,7 @@ const journalOrderError = (file: { name: string; path: string }, parent: { name:
 // last.
 export const upToDeltaFormat = async <
 	TRow extends Row,
-	TState extends Pick<DDL, 'entities' | 'key' | '_'> & { clone: () => unknown },
+	TState extends State & { clone: () => unknown },
 	TSnapshot extends FolderSnapshot & { version: string },
 	TOld extends { id: string; prevIds: string[]; version: string; ddl: TRow[] },
 >(
@@ -103,7 +99,6 @@ export const upToDeltaFormat = async <
 		);
 	}
 
-	const validate = validatorForDialect(dialect.dialect);
 	// The errors below are thrown before the move, so `path` and `name` are the file and the migration name
 	// before the move. `folder` is the migration folder after the move.
 	const sources = (moves
@@ -120,7 +115,7 @@ export const upToDeltaFormat = async <
 			} catch {
 				assertSnapshotStatus(it.path, 'malformed');
 			}
-			const { status } = validate(raw);
+			const { status } = dialect.validate(raw);
 			if (status === 'unsupported') throw new UnsupportedSnapshotVersionCliError(it.path);
 			return { ...it, raw, status };
 		});
@@ -204,9 +199,10 @@ export const upToDeltaFormat = async <
 				walk.next(written[idx]);
 				continue;
 			}
-			const { errors } = dialect.snapshotValidator.parse(written[idx]);
-			if (errors) {
-				throw conversionError(name, `the new snapshot is not valid (${errors.join('; ')})`, reportIssueHint, {
+			const result = dialect.validate(written[idx]);
+			if (result.status !== 'valid') {
+				const reason = result.status === 'malformed' ? result.errors.join('; ') : result.status;
+				throw conversionError(name, `the new snapshot is not valid (${reason})`, reportIssueHint, {
 					kind: 'invalid_snapshot',
 					snapshot: path,
 				});
@@ -250,8 +246,7 @@ export const upToDeltaFormat = async <
 // latest format (`upToV10`).
 export const upPgHandler = (out: string): Promise<string[]> =>
 	upToDeltaFormat<PostgresEntity, PostgresDDL, AnyDeltaPostgresSnapshot, PostgresSnapshotV8>(out, {
-		dialect: 'postgresql',
-		version: latestVersion,
+		...postgresFolder,
 		oldVersion: '8',
 		// `validate` gives `nonLatest` for an older file without a check of its shape, so the shape is checked here.
 		readSnapshot: (raw) => {
@@ -262,8 +257,6 @@ export const upPgHandler = (out: string): Promise<string[]> =>
 			return isDeltaSnapshot(snapshot) ? snapshot : undefined;
 		},
 		convert: async (files): Promise<PostgresSnapshot[]> => upToV10(await upToV9(files)),
-		snapshotValidator,
-		fromEntities,
 		normalizeRows: withStateKeyNames,
 		describeError: (e) =>
 			e instanceof DuplicateEntityError

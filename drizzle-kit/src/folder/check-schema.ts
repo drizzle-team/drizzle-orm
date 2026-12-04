@@ -1,5 +1,4 @@
-import type { DDL } from '../dialects/dialect';
-import { combinedState, type FolderDialect, leafFolders, type MigrationsFolder } from './history';
+import { combinedState, type FolderDialect, leafFolders, type MigrationsFolder, type State } from './history';
 import type { FolderSnapshot } from './reconstruct';
 
 // A warning that `check` reports about the schema. `schema_changed` and `merge_needed` mean that generate would
@@ -9,7 +8,7 @@ export type CheckWarning = { kind: 'schema_changed' | 'merge_needed' | 'not_comp
 // Compares the schema with a migrations folder that already passed `check`, and returns the warnings for the `ok`
 // result of `check`. The schema matches the folder when generate would write no SQL. A schema problem must not
 // fail `check`, so every failure here becomes a `not_compared` warning.
-export const schemaWarnings = async <TState extends Pick<DDL, 'entities' | 'key' | '_'>>(options: {
+export const schemaWarnings = async <TState extends State>(options: {
 	migrations: MigrationsFolder<FolderSnapshot>;
 	folder: FolderDialect<TState>;
 	// Loads the schema and converts it to a state. `ddl` is null when the schema has errors.

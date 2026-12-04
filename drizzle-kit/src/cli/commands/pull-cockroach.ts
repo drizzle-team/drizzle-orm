@@ -1,4 +1,5 @@
 import chalk from 'chalk';
+import { randomUUID } from 'crypto';
 import { writeFileSync } from 'fs';
 import type { TaskView } from 'hanji';
 import { render, renderWithTask } from 'hanji';
@@ -6,12 +7,12 @@ import { join } from 'path';
 import { footprintsOf } from '../../dialects/cockroach/commutativity';
 import { cockroachToRelationsPull, createDDL, interimToDDL } from '../../dialects/cockroach/ddl';
 import { ddlDiff } from '../../dialects/cockroach/diff';
-import { assertHistory } from '../../dialects/cockroach/folder';
+import { assertHistory, cockroachFolder } from '../../dialects/cockroach/folder';
 import { fromDatabaseForDrizzle } from '../../dialects/cockroach/introspect';
-import { toJsonSnapshot } from '../../dialects/cockroach/snapshot';
 import { ddlToTypeScript as cockroachSequenceSchemaToTypeScript } from '../../dialects/cockroach/typescript';
 import type { EntityFilter } from '../../dialects/pull-utils';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
+import { baseSnapshot } from '../../folder/delta-format';
 import { readEntries } from '../../folder/history';
 import { originUUID } from '../../utils';
 import type { DB } from '../../utils';
@@ -93,8 +94,9 @@ export const handle = async (
 			'push',
 		);
 
+		const header = { version: cockroachFolder.version, dialect: cockroachFolder.snapshotDialect, id: randomUUID() };
 		({ snapshotPath, migrationPath } = writeResult({
-			snapshot: toJsonSnapshot(ddl2, [originUUID], footprintsOf(groupedStatements)),
+			snapshot: baseSnapshot(header, [originUUID], footprintsOf(groupedStatements), ddl2.entities.list()),
 			sqlStatements,
 			init,
 			outFolder: out,

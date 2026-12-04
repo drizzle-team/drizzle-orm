@@ -1,7 +1,7 @@
 import { index, integer, pgEnum, pgTable, text, varchar } from 'drizzle-orm/pg-core';
 import { readFileSync } from 'fs';
 import { normalizeDDL } from 'src/dialects/ddl-canonical';
-import { type PostgresSchemaState, snapshotValidator } from 'src/dialects/postgres/snapshot';
+import { type PostgresSchemaState, validateSnapshot } from 'src/dialects/postgres/snapshot';
 import { latestVersion } from 'src/dialects/postgres/versions';
 import { generateDrizzleJson, generateMigration, reconstruct, up } from 'src/ext/api-postgres';
 import { expect, test } from 'vitest';
@@ -64,7 +64,7 @@ test('generateDrizzleJson returns a schema state, which is not a snapshot', asyn
 	expect(state).toMatchObject({ version: latestVersion, dialect: 'postgres', prevIds: [ORIGIN] });
 	expect(state.ddl).toContainEqual(expect.objectContaining({ entityType: 'tables', name: 'users' }));
 	expect(await generateDrizzleJson(v1, '')).toMatchObject({ prevIds: [ORIGIN] });
-	expect(snapshotValidator.parse(state).success).toBe(false);
+	expect(validateSnapshot(state).status).not.toBe('valid');
 });
 
 test('generateDrizzleJson with a prevId returns a schema state with that parent', async () => {

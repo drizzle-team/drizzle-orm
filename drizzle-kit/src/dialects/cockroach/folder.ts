@@ -1,10 +1,12 @@
 import * as history from '../../folder/history';
 import { fromEntities } from './ddl';
-import type { CockroachSnapshot } from './snapshot';
+import { type CockroachSnapshot, validateSnapshot } from './snapshot';
 
 export const cockroachFolder = {
 	dialect: 'cockroach',
 	snapshotDialect: 'cockroach',
+	version: '2',
+	validate: validateSnapshot,
 	fromEntities,
 } as const satisfies history.FolderDialect<ReturnType<typeof fromEntities>>;
 
