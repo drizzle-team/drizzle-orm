@@ -2,16 +2,13 @@ import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~
 import { getMigrationsToRun } from '~/migrator.utils.ts';
 import { perform, type QueryProgram } from '~/runtime/core.ts';
 import { type SQL, sql } from '~/sql/sql.ts';
-import { GET_VERSION_FOR, type MigrationRunner, type UpgradeResult } from './utils.ts';
+import { GET_VERSION_FOR, matchMigrationRows, type MigrationRunner, type UpgradeResult } from './utils.ts';
 
 /**
  * Upgrade from version 0 to version 1:
  * 1. Read all existing DB migrations
- * 2. Sort localMigrations ASC by millis and if the same - sort by name
- * 3. Match each DB row to a local migration
- * If multiple migrations share the same second, use hash matching as a tiebreaker
- * Not implemented for now -> If hash matching fails, fall back to serial id ordering
- * 5. Create extra column and backfill names for matched migrations
+ * 2. Match each DB row to a local migration with `matchMigrationRows`
+ * 3. Create extra column and backfill names for matched migrations
  */
 function* upToV1(
 	migrationsTable: string,
@@ -27,96 +24,26 @@ function* upToV1(
 		runner.objects(sql`SELECT id, hash, created_at FROM ${table} ORDER BY id ASC`, ['id', 'hash', 'created_at']),
 	);
 
-	// 2. Sort ASC by millis and if the same - sort by name
-	localMigrations.sort((a, b) =>
-		a.folderMillis !== b.folderMillis ? a.folderMillis - b.folderMillis : (a.name ?? '').localeCompare(b.name ?? '')
-	);
+	const toApply = matchMigrationRows(dbRows, localMigrations);
 
-	const byMillis = new Map<number, MigrationMeta[]>();
-	const byHash = new Map<string, MigrationMeta>();
-	for (const lm of localMigrations) {
-		if (!byMillis.has(lm.folderMillis)) {
-			byMillis.set(lm.folderMillis, []);
-		}
-		byMillis.get(lm.folderMillis)!.push(lm);
-		byHash.set(lm.hash, lm);
-	}
-
-	// 	3. Match each DB row to a local migration
-	// 	Priority: millis -> hash
-
-	// id can be null from legacy implementation where id was serial
-	const toApply: {
-		id: number | null;
-		name: string;
-		hash: string;
-		created_at: string;
-		matchedBy: 'id' | 'hash' | 'millis';
-	}[] = [];
-
-	// id can be null from legacy implementation where id was serial
-	// hash can only be '' for bun-sqlite journal entries
-	let unmatched: { id: number | null; hash: string; created_at: number }[] = [];
-
-	for (const dbRow of dbRows) {
-		const stringified = String(dbRow.created_at);
-		const millis = Number(stringified.substring(0, stringified.length - 3) + '000');
-		const candidates = byMillis.get(millis);
-
-		let matched: MigrationMeta | undefined;
-		let matchedBy: 'hash' | 'millis' | null = null;
-		if (candidates && candidates.length === 1) {
-			matched = candidates[0];
-			matchedBy = 'millis';
-		} else if (candidates && candidates.length > 1) {
-			matched = candidates.find((c) => c.hash && dbRow.hash && c.hash === dbRow.hash); // for bun-sqlite cases (journal had empty hash)
-			if (matched) matchedBy = 'hash';
-		} else {
-			matched = byHash.get(dbRow.hash);
-			if (matched) matchedBy = 'hash';
-		}
-
-		if (matched) {
-			toApply.push({
-				id: dbRow.id,
-				name: matched.name,
-				hash: dbRow.hash,
-				created_at: stringified,
-				matchedBy: dbRow.id ? 'id' : matchedBy!,
-			});
-		} else unmatched.push(dbRow);
-	}
-
-	// 4. Check for unmatched
-	// Our assumption on this migration flow is that all DB entries should be matched to a local migration
-	// (if same seconds - fallback to hash, if hash fails - corner case)
-	// If there are unmatched entries, it means that the local environment is missing migrations that have been applied to the DB,
-	// which can lead to inconsistencies and potential issues when running future migrations
-	if (unmatched.length > 0) {
-		throw Error(
-			`While upgrading your database migrations table we found ${unmatched.length} (${
-				unmatched.map((it) => `[id: ${it.id}, created_at: ${it.created_at}]`).join(', ')
-			}) migrations in the database that do not match any local migration. This means that some migrations were applied to the database but are missing from the local environment`,
-		);
-	}
-
-	// 5. Create extra column and backfill names for matched migrations
+	// 3. Create extra column and backfill names for matched migrations
 	const statements: SQL[] = [
 		sql`ALTER TABLE ${table} ADD COLUMN ${sql.identifier('name')} text`,
 		sql`ALTER TABLE ${table} ADD COLUMN ${sql.identifier('applied_at')} TEXT`,
 	];
-	for (const backfillEntry of toApply) {
-		const updateQuery = sql`UPDATE ${table} SET ${sql.identifier('name')} = ${backfillEntry.name}, ${
+	for (const { row, name } of toApply) {
+		const updateQuery = sql`UPDATE ${table} SET ${sql.identifier('name')} = ${name}, ${
 			sql.identifier('applied_at')
 		} = NULL WHERE`;
 
-		// id
-		// created_at
-		// hash
-		if (backfillEntry.id) updateQuery.append(sql` ${sql.identifier('id')} = ${backfillEntry.id}`);
-		else if (backfillEntry.matchedBy === 'millis') {
-			updateQuery.append(sql` ${sql.identifier('created_at')} = ${backfillEntry.created_at}`);
-		} else updateQuery.append(sql` ${sql.identifier('hash')} = ${backfillEntry.hash}`);
+		// id is NULL in tables that the first migrator created with `id SERIAL`. Rows can share a hash (the same SQL), so
+		// both hash and created_at select the row
+		if (row.id) updateQuery.append(sql` ${sql.identifier('id')} = ${row.id}`);
+		else {
+			updateQuery.append(
+				sql` ${sql.identifier('created_at')} = ${String(row.created_at)} AND ${sql.identifier('hash')} = ${row.hash}`,
+			);
+		}
 
 		statements.push(updateQuery);
 	}
