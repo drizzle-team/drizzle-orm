@@ -18,7 +18,7 @@ import { getTableName, Table } from '~/table.ts';
 import { type Assume, orderSelectedFields } from '~/utils.ts';
 import type { PgColumn } from '../columns/common.ts';
 import { prepareMutation } from './prepare.ts';
-import type { SelectedFieldsFlat, SelectedFieldsOrdered } from './select.types.ts';
+import type { SelectedFieldsOrdered, SelectedFieldsReturning } from './select.types.ts';
 
 export type PgDeleteWithout<
 	T extends AnyPgDelete,
@@ -48,7 +48,7 @@ export type PgDelete<
 export interface PgDeleteConfig {
 	where?: SQL | undefined;
 	table: PgTable;
-	returningFields?: SelectedFieldsFlat;
+	returningFields?: SelectedFieldsReturning;
 	returning?: SelectedFieldsOrdered;
 	shape?: any;
 	withList?: Subquery[];
@@ -76,7 +76,7 @@ export type PgDeleteReturningAll<
 export type PgDeleteReturning<
 	T extends AnyPgDelete,
 	TDynamic extends boolean,
-	TSelectedFields extends SelectedFieldsFlat,
+	TSelectedFields extends SelectedFieldsReturning,
 > = T extends any ? PgDeleteWithout<
 		PgDeleteKind<
 			T['_']['hkt'],
@@ -105,7 +105,7 @@ export type PgDeleteDynamic<T extends AnyPgDelete> = PgDeleteKind<
 export type AnyPgDelete = PgDeleteBase<any, any, any, any, any, any, any>;
 
 export interface PgDeleteHKTBase {
-	/** How the builder's runtime wraps it's results */
+	/** How the builder's runtime wraps its results */
 	runtime: QueryRuntimeHKT;
 	table: unknown;
 	queryResult: unknown;
@@ -265,11 +265,11 @@ export class PgDeleteBase<
 	 * ```
 	 */
 	returning(): PgDeleteReturningAll<this, TDynamic>;
-	returning<TSelectedFields extends SelectedFieldsFlat>(
+	returning<TSelectedFields extends SelectedFieldsReturning>(
 		fields: TSelectedFields,
 	): PgDeleteReturning<this, TDynamic, TSelectedFields>;
 	returning(
-		fields: SelectedFieldsFlat = this.config.table[Table.Symbol.Columns],
+		fields: SelectedFieldsReturning = this.config.table[Table.Symbol.Columns],
 	): PgDeleteReturning<this, TDynamic, any> | PgDeleteReturningAll<this, TDynamic> {
 		this.config.returningFields = fields;
 		this.config.returning = orderSelectedFields<PgColumn>(

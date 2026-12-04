@@ -12,15 +12,22 @@ const dec = new TextDecoder(); // utf8
 const HEX: string[] = [];
 for (let i = 0; i < 256; i++) HEX.push(i.toString(16).padStart(2, '0'));
 
-// @ts-expect-error MiniBuffer intentionally overrides Uint8Array's static from() with the Buffer.from surface
-export class MiniBuffer extends Uint8Array {
+// Overrides Uint8Array's static from() with the Buffer.from surface
+// Typed here rather than suppressed on the class: a suppression isn't emitted to the declarations.
+const Uint8ArrayBase: Omit<Uint8ArrayConstructor, 'from'> & {
+	new(length: number): Uint8Array;
+	new(array: ArrayLike<number> | ArrayBuffer): Uint8Array;
+	new(buffer: ArrayBufferLike, byteOffset?: number, length?: number): Uint8Array;
+} = Uint8Array;
+
+export class MiniBuffer extends Uint8ArrayBase {
 	private _dv?: DataView;
 	private dv(): DataView {
 		return (this._dv ??= new DataView(this.buffer, this.byteOffset, this.byteLength));
 	}
 
 	// ---- statics the driver / codegen use ----
-	static override from(
+	static from(
 		value: string | ArrayBuffer | ArrayLike<number> | Uint8Array,
 		a?: number | string,
 		b?: number,

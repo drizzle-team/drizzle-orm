@@ -39,7 +39,7 @@ const pgEffectBuilders: PgDatabaseBuilders = {
 	relationalQuery: PgEffectRelationalQuery,
 };
 
-/** The query builders of {@link PgEffectDatabase.with}: they run with it's CTEs */
+/** The query builders of {@link PgEffectDatabase.with}: they run with its CTEs */
 export type PgEffectWithBuilders<
 	TEffectHKT extends QueryEffectHKTBase,
 	TQueryResult extends PgQueryResultHKT,
@@ -138,7 +138,7 @@ export interface PgEffectDatabase<
 	 *   .from(cars)
 	 *   .orderBy(cars.brand);
 	 *
-	 * // Selects the first occurrence of each unique car brand along with it's color from the 'cars' table
+	 * // Selects the first occurrence of each unique car brand along with its color from the 'cars' table
 	 * yield* db.selectDistinctOn([cars.brand], { brand: cars.brand, color: cars.color })
 	 *   .from(cars)
 	 *   .orderBy(cars.brand, cars.color);
@@ -354,7 +354,7 @@ export interface PgEffectDatabase<
 	/**
 	 * Calls a procedure declared with {@link procedure}: `CALL "name"(p_a => $1, ...)`.
 	 *
-	 * Succeeds with the record the procedure body returns (one row of it's INOUT parameters), or
+	 * Succeeds with the record the procedure body returns (one row of its INOUT parameters), or
 	 * `undefined` for procedures that return nothing. Values are returned as the driver produces
 	 * them: no codecs run on `CALL` results, so `numeric`/`bigint` fields typically arrive as strings.
 	 *

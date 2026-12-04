@@ -12,7 +12,7 @@ export interface PreparedQueryConfig {
 	execute: unknown;
 }
 
-/** What a prepared query logs it's queries with: a `Logger`, or an Effect logger whose `logQuery` is an Effect */
+/** What a prepared query logs its queries with: a `Logger`, or an Effect logger whose `logQuery` is an Effect */
 export type PgPreparedQueryLogger = PreparedQueryLogger;
 
 /**
@@ -35,7 +35,7 @@ export abstract class PgBasePreparedQuery implements PreparedQuery {
 	abstract get runtime(): QueryRuntime;
 
 	constructor(
-		/** Runs the query with it's params: returns what the runtime runs, a Promise or an Effect */
+		/** Runs the query with its params: returns what the runtime runs, a Promise or an Effect */
 		protected executor: (params?: unknown[]) => unknown,
 		protected query: Query,
 		mapper: ((rows: any[]) => any) | undefined,
@@ -51,7 +51,7 @@ export abstract class PgBasePreparedQuery implements PreparedQuery {
 	}
 
 	/**
-	 * Runs the query with values for it's placeholders. A failure of the query fails with the runtime's query error
+	 * Runs the query with values for its placeholders. A failure of the query fails with the runtime's query error
 	 * (`DrizzleQueryError` / `EffectDrizzleQueryError`)
 	 */
 	execute(placeholderValues?: Record<string, unknown>): unknown {
@@ -68,7 +68,7 @@ export abstract class PgBasePreparedQuery implements PreparedQuery {
 }
 
 /**
- * A prepared query of either runtime with values for it's placeholders, not run yet: an item of `batch`, `pipeline`
+ * A prepared query of either runtime with values for its placeholders, not run yet: an item of `batch`, `pipeline`
  * and `parallel` of the `drizzle-orm/postgres` drivers. Created by the runtime's `bind`.
  */
 export class PgBoundQuery {
@@ -78,7 +78,7 @@ export class PgBoundQuery {
 	}
 
 	// No `_` result marker on purpose: with it, this class would match the builder-only batch item type that the
-	// other pg drivers take (their declarations keep only `_`), and they would send it's placeholders unfilled.
+	// other pg drivers take (their declarations keep only `_`), and they would send its placeholders unfilled.
 
 	constructor(
 		readonly prepared: PgBasePreparedQuery,
@@ -140,7 +140,7 @@ export abstract class PgSession {
 	abstract prepareQuery(
 		query: Query,
 		/**
-		 * `call` - `objects` rows of `db.call`: it's mapper only picks the row, no codecs run, so drivers must not apply
+		 * `call` - `objects` rows of `db.call`: its mapper only picks the row, no codecs run, so drivers must not apply
 		 * the typecasts they do for codec-decoded (mapped) queries
 		 */
 		mode: 'arrays' | 'objects' | 'raw' | 'call',

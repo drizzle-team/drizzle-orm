@@ -2,14 +2,13 @@ import type { Casing } from '~/casing.ts';
 import type { BuildColumns, ColumnBuilderBase } from '~/column-builder.ts';
 import { entityKind, is } from '~/entity.ts';
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
-import type { AddAliasToSelection } from '~/query-builders/select.types.ts';
+import type { MapSelectionToAlias } from '~/query-builders/select.types.ts';
 import { SelectionProxyHandler } from '~/selection-proxy.ts';
-import type { SQL } from '~/sql/sql.ts';
+import type { ColumnsSelection, SQL } from '~/sql/sql.ts';
 import { getTableColumns } from '~/utils.ts';
 import type { UpdateViewConfig, ViewConfig } from '~/view.ts';
 import type { MsSqlColumn } from './columns/index.ts';
 import { QueryBuilder } from './query-builders/query-builder.ts';
-import type { SelectedFields } from './query-builders/select.types.ts';
 import { mssqlTableWithSchema } from './table.ts';
 import { MsSqlViewBase } from './view-base.ts';
 import { MsSqlViewConfig } from './view-common.ts';
@@ -63,7 +62,7 @@ export class ViewBuilder<
 > extends ViewBuilderCore<{ name: TName }, TSchema> {
 	static override readonly [entityKind]: string = 'MsSqlViewBuilder';
 
-	as<TSelectedFields extends SelectedFields>(
+	as<TSelectedFields extends ColumnsSelection>(
 		qb: TypedQueryBuilder<TSelectedFields> | ((qb: QueryBuilder) => TypedQueryBuilder<TSelectedFields>),
 	): MsSqlViewWithSelection<
 		{
@@ -71,7 +70,7 @@ export class ViewBuilder<
 			schema: TSchema;
 			existing: false;
 			isAlias: false;
-			selectedFields: AddAliasToSelection<TSelectedFields, TName, 'mssql'>;
+			selectedFields: MapSelectionToAlias<TSelectedFields, TName, 'mssql'>;
 		}
 	> {
 		if (typeof qb === 'function') {
@@ -101,7 +100,7 @@ export class ViewBuilder<
 				schema: TSchema;
 				existing: false;
 				isAlias: false;
-				selectedFields: AddAliasToSelection<TSelectedFields, TName, 'mssql'>;
+				selectedFields: MapSelectionToAlias<TSelectedFields, TName, 'mssql'>;
 			}
 		>;
 	}
@@ -215,7 +214,7 @@ export class MsSqlView<T extends ViewConfig = ViewConfig> extends MsSqlViewBase<
 		config: {
 			name: T['name'];
 			schema: T['schema'];
-			selectedFields: SelectedFields;
+			selectedFields: ColumnsSelection;
 			query: SQL | undefined;
 		};
 	}) {

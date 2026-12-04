@@ -20,7 +20,7 @@ import {
 import { ViewBaseConfig } from '~/view-common.ts';
 import type { SQLiteColumn } from '../columns/common.ts';
 import { SQLiteViewBase } from '../view-base.ts';
-import type { SelectedFields, SelectedFieldsOrdered, SQLiteSelectJoinConfig } from './select.types.ts';
+import type { SelectedFieldsOrdered, SelectedFieldsReturningNested, SQLiteSelectJoinConfig } from './select.types.ts';
 
 export interface SQLiteUpdateConfig {
 	where?: SQL | undefined;
@@ -190,7 +190,7 @@ export type SQLiteUpdateReturningAll<T extends AnySQLiteUpdate, TDynamic extends
 export type SQLiteUpdateReturning<
 	T extends AnySQLiteUpdate,
 	TDynamic extends boolean,
-	TSelectedFields extends SelectedFields,
+	TSelectedFields extends SelectedFieldsReturningNested,
 > = SQLiteUpdateWithout<
 	SQLiteUpdateKind<
 		T['_']['hkt'],
@@ -449,11 +449,11 @@ export class SQLiteUpdateBase<
 	 * ```
 	 */
 	returning(): SQLiteUpdateReturningAll<this, TDynamic>;
-	returning<TSelectedFields extends SelectedFields>(
+	returning<TSelectedFields extends SelectedFieldsReturningNested>(
 		fields: TSelectedFields,
 	): SQLiteUpdateReturning<this, TDynamic, TSelectedFields>;
 	returning(
-		fields: SelectedFields = this.config.table[SQLiteTable.Symbol.Columns],
+		fields: SelectedFieldsReturningNested = this.config.table[SQLiteTable.Symbol.Columns],
 	): SQLiteUpdateWithout<AnySQLiteUpdate, TDynamic, 'returning'> {
 		this.config.returning = orderSelectedFields<SQLiteColumn>(fields, undefined, this.dialect.codecs);
 		return this as any;

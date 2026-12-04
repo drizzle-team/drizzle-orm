@@ -2,9 +2,8 @@ import { type AuroraClient, type AuroraConfig, createPool } from '#postgres/auro
 import { entityKind } from '~/entity.ts';
 import { DefaultLogger } from '~/logger.ts';
 import { PgAsyncDatabase } from '~/pg-core/async/db.ts';
-import type { DrizzlePgConfig } from '~/pg-core/utils.ts';
+import type { DrizzlePostgresConfig } from '~/postgres/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
 import { postgresAuroraCodecs } from './codecs.ts';
 import { PostgresAuroraDialect } from './dialect.ts';
 import type { PostgresAuroraClient, PostgresAuroraQueryResultHKT } from './session.ts';
@@ -22,14 +21,13 @@ function construct<
 	TClient extends PostgresAuroraClient = PostgresAuroraClient,
 >(
 	client: TClient,
-	config: DrizzlePgConfig<TRelations> = {},
+	config: DrizzlePostgresConfig<TRelations> = {},
 ): PostgresAuroraDatabase<TRelations> & {
 	$client: PostgresAuroraClient extends TClient ? AuroraClient : TClient;
 } {
 	const codecs = config.codecs ?? postgresAuroraCodecs;
 	const dialect = new PostgresAuroraDialect({
 		codecs,
-		useJitMappers: jitCompatCheck(config.jit),
 		shapeGenerator: createShapeGenerator(codecs),
 	});
 	let logger;
@@ -57,13 +55,17 @@ function construct<
 
 /**
  * Driver quirks:
- * - `time` values are cut to milliseconds
- * - `timestamp` values with fractional seconds lose `BC`
- * - `null` elements of arrays are dropped (`[1, null, 3]` is returned as `[1, 3]`)
+ * - `time` `24:00:00` is returned as `00:00:00`
+ * - non-integer numbers in `json`, `jsonb` values are returned as doubles (`1.10` as `1.1`): Data API re-serializes them
+ * - string params are typed as `text`: untyped `sql` params need casts to other types
+ * - Data API rejects results holding `interval`, `point`, `line`, `"char"`, `money`, `bit`, `varbit`, `macaddr`,
+ *   `macaddr8`, `xml`, `tsvector`, `tsquery`, `box`, `circle`, `lseg`, `path`, `polygon`, `daterange`, `tsrange`,
+ *   multiranges, `timetz` values, multidimensional arrays, `NaN` / `Infinity` floats and numerics, `infinity` dates,
+ *   dates past year 262142 and `bytea[]` elements that aren't valid UTF-8 (it has no binary arrays and returns their
+ *   elements as text)
  *
  * Unsupported column types (throw on non-null values):
- * - `timetz`, `timestamptz` in `string` mode (converted to UTC, offset dropped)
- * - `bytea[]` (returned empty)
+ * - `timestamptz` in `string` mode (converted to UTC, offset dropped)
  */
 export function drizzle<
 	TRelations extends AnyRelations = EmptyRelations,
@@ -72,7 +74,7 @@ export function drizzle<
 	// The Data API is addressed by cluster + secret ARN, never by a connection string, so there is no
 	// string-URL overload here.
 	...params: [
-		& DrizzlePgConfig<TRelations>
+		& DrizzlePostgresConfig<TRelations>
 		& ({
 			client: TClient;
 		} | {
@@ -84,7 +86,7 @@ export function drizzle<
 } {
 	const { connection, client, ...config } = params[0] as (
 		& ({ connection?: AuroraConfig; client?: TClient })
-		& DrizzlePgConfig<TRelations>
+		& DrizzlePostgresConfig<TRelations>
 	);
 
 	if (client) return construct(client, config);
@@ -98,7 +100,7 @@ export namespace drizzle {
 	export function mock<
 		TRelations extends AnyRelations = EmptyRelations,
 	>(
-		config?: DrizzlePgConfig<TRelations>,
+		config?: DrizzlePostgresConfig<TRelations>,
 	): PostgresAuroraDatabase<TRelations> & {
 		$client: '$client is not available on drizzle.mock()';
 	} {

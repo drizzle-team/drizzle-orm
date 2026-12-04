@@ -1,19 +1,22 @@
+import type { CodecsCollection } from '~/codecs.ts';
 import { is } from '~/entity.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { Table } from '~/table.ts';
 import { throwUnknownExtraConfigValue } from '~/table.utils.ts';
-import type { DrizzleConfig } from '~/utils.ts';
+import { type DrizzleConfig, orderSelectedFields } from '~/utils.ts';
 import { ViewBaseConfig } from '~/view-common.ts';
 import type { ViewConfig } from '~/view.ts';
 import type { Check } from './checks.ts';
 import { CheckBuilder } from './checks.ts';
 import type { MsSqlCodecs } from './codecs.ts';
+import type { MsSqlColumn } from './columns/common.ts';
 import type { ForeignKey } from './foreign-keys.ts';
 import { ForeignKeyBuilder } from './foreign-keys.ts';
 import type { Index } from './indexes.ts';
 import { IndexBuilder } from './indexes.ts';
 import type { PrimaryKey } from './primary-keys.ts';
 import { PrimaryKeyBuilder } from './primary-keys.ts';
+import type { SelectedFieldsOrderedOutput, SelectedFieldsOutput } from './query-builders/select.types.ts';
 import { MsSqlTable } from './table.ts';
 import { type UniqueConstraint, UniqueConstraintBuilder } from './unique-constraint.ts';
 import { MsSqlViewConfig } from './view-common.ts';
@@ -75,3 +78,12 @@ export function getViewConfig<T extends ViewConfig = ViewConfig>(view: MsSqlView
 export type DrizzleMsSqlConfig<TRelations extends AnyRelations> =
 	& DrizzleConfig<TRelations>
 	& { codecs?: MsSqlCodecs | undefined };
+
+/** @internal `SelectedFieldsOutput` holds neither aggregates nor subqueries, so ordered fields don't either */
+export function orderOutputFields(
+	fields: SelectedFieldsOutput,
+	pathPrefix: string[] | undefined,
+	codecs: CodecsCollection,
+): SelectedFieldsOrderedOutput {
+	return orderSelectedFields<MsSqlColumn>(fields, pathPrefix, codecs) as SelectedFieldsOrderedOutput;
+}
