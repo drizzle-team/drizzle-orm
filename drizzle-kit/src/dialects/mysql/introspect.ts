@@ -485,7 +485,8 @@ export const fromDatabase = async (
 	for (const check of checks.filter((it) => tableNames.has(it.TABLE_NAME))) {
 		const table = check.TABLE_NAME;
 		const name = check.CONSTRAINT_NAME;
-		const value = check.CHECK_CLAUSE;
+		// information_schema escapes quotes and backslashes of the clause one more time
+		const value = check.CHECK_CLAUSE.replace(/\\(.)/gs, '$1');
 
 		res.checks.push({
 			entityType: 'checks',

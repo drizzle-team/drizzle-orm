@@ -47,6 +47,14 @@ export const ddlDiff = async (
 			set: { name: renamed.to.name },
 			where: { name: renamed.from.name },
 		});
+
+		// A check from the schema file names its columns with the table name
+		for (const check of ddl1.checks.list({ table: renamed.to.name })) {
+			ddl1.checks.update({
+				set: { value: check.value.replaceAll(`\`${renamed.from.name}\`.`, `\`${renamed.to.name}\`.`) },
+				where: { table: check.table, name: check.name },
+			});
+		}
 	}
 
 	const columnsDiff = diff(ddl1, ddl2, 'columns').filter((it) =>
@@ -197,6 +205,18 @@ export const ddlDiff = async (
 	const createCheckStatements = checksDiff.filter((it) => it.$diffType === 'create')
 		.filter((it) => !createdTables.some((x) => x.name === it.table))
 		.map((it) => prepareStatement('create_check', { check: it }));
+
+	// MySQL returns a rewritten check text on introspection, so push cannot compare expressions
+	if (mode !== 'push') {
+		for (const it of alters.filter((x) => x.entityType === 'checks')) {
+			if (!it.value) continue;
+
+			dropCheckStatements.push(
+				prepareStatement('drop_constraint', { constraint: it.name, table: it.table, dropAutoIndex: false }),
+			);
+			createCheckStatements.push(prepareStatement('create_check', { check: it.$right }));
+		}
+	}
 
 	const createIndexesStatements = indexesDiff.filter((it) => it.$diffType === 'create')
 		.filter((it) => !it.isUnique || !createdTables.some((x) => x.name === it.table))

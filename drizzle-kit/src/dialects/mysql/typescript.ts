@@ -395,7 +395,9 @@ const createTableChecks = (
 	let statement = '';
 
 	for (const it of checks) {
-		statement += `\tcheck("${it.name}", sql\`${escapeBacktickAndInterpolation(it.value)}\`),\n`;
+		statement += `\tcheck("${it.name}", sql\`${
+			escapeBacktickAndInterpolation(it.value.replaceAll('\\', '\\\\'))
+		}\`),\n`;
 	}
 
 	return statement;

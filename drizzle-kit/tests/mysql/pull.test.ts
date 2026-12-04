@@ -1333,6 +1333,24 @@ references parent (other_id, child_id);`);
 	expect(generateSqlStatements).toStrictEqual([]);
 });
 
+test('introspect check with a string literal', async () => {
+	await db.query(
+		"create table `users` (`id` int, `name` varchar(100), constraint `name_check` check (`name` <> 'Alex'));",
+	);
+
+	const {
+		pushStatements,
+		pushSqlStatements,
+		generateStatements,
+		generateSqlStatements,
+	} = await diffIntrospect(db, {}, 'check-with-string-literal');
+
+	expect(pushStatements).toStrictEqual([]);
+	expect(generateStatements).toStrictEqual([]);
+	expect(pushSqlStatements).toStrictEqual([]);
+	expect(generateSqlStatements).toStrictEqual([]);
+});
+
 test('introspect check with a backslash, a backtick and "${"', async () => {
 	await db.query(
 		"create table `users` (`id` int, `name` varchar(100), constraint `name_check` check (`name` <> 'a\\\\b${id}'));",
