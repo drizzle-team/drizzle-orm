@@ -1,9 +1,8 @@
-import type { Footprint } from '../commutativity/engine';
 import type { Resolver } from '../dialects/common';
 import { type DDL, type Delta, delta, findRow, parseEntityKey, type Row } from '../dialects/dialect';
 import { originUUID } from '../utils';
 import { mockResolver } from '../utils/mocks';
-import { baseSnapshot, type DeltaSnapshot, diffSnapshot } from './delta-format';
+import { baseSnapshot, type DeltaFormat, type DeltaSnapshot, diffSnapshot } from './delta-format';
 import type { State } from './history';
 import { applyDeltas, KeyCollisionError, stateWalk } from './reconstruct';
 
@@ -70,28 +69,6 @@ export type OldSnapshot<TRow> = {
 
 const isDeltaFormat = (snapshot: OldSnapshot<unknown>) => snapshot.type !== undefined;
 
-export type ConversionDialect<
-	TVersion extends string,
-	TDialect extends string,
-	TEntities extends Record<string, Row>,
-	TGrouped,
-> = {
-	version: TVersion;
-	dialect: TDialect;
-	fromEntities: (entities: TEntities[keyof TEntities][]) => DDL<TEntities>;
-	// Gives the rows of an old snapshot with the generated names that `state` holds, when the two can differ.
-	// Without it, the conversion writes the rows as they are.
-	normalizeRows?: (rows: TEntities[keyof TEntities][], state: DDL<TEntities>) => TEntities[keyof TEntities][];
-	// Runs the diff of the dialect. `keepGeneratedNames` is the option of the same name of a diff that has it.
-	diff: (
-		from: DDL<TEntities>,
-		to: DDL<TEntities>,
-		resolverOf: RenameResolverOf,
-		keepGeneratedNames: boolean,
-	) => Promise<{ deltas: Delta[]; groupedStatements: TGrouped[] }>;
-	footprintsOf: (grouped: TGrouped[]) => Footprint[];
-};
-
 // Thrown when the branches of an old merge gave one name to two different entities. The combined state of such
 // a merge cannot be reconstructed.
 export class UnsupportedMergeError extends Error {
@@ -104,16 +81,15 @@ export class UnsupportedMergeError extends Error {
 // Every converted snapshot is built from the states of the snapshots that come before it, so a merge starts
 // from the combined state of its parents.
 export const convertFolder = async <
+	TEntities extends Record<string, Row>,
 	TVersion extends string,
 	TDialect extends string,
-	TEntities extends Record<string, Row>,
-	TGrouped,
 >(
-	files: { folder: string; snapshot: OldSnapshot<TEntities[keyof TEntities]> }[],
-	description: ConversionDialect<TVersion, TDialect, TEntities, TGrouped>,
-): Promise<DeltaSnapshot<TEntities[keyof TEntities], TVersion, TDialect>[]> => {
+	files: { folder: string; snapshot: OldSnapshot<Row> }[],
+	description: DeltaFormat<DDL<TEntities>> & { version: TVersion; snapshotDialect: TDialect },
+): Promise<DeltaSnapshot<Row, TVersion, TDialect>[]> => {
 	type TState = DDL<TEntities>;
-	type TSnapshot = DeltaSnapshot<TEntities[keyof TEntities], TVersion, TDialect>;
+	type TSnapshot = DeltaSnapshot<Row, TVersion, TDialect>;
 	// Builds the footprints of a converted snapshot from its starting state and its deltas. The rename deltas
 	// become the rename decisions. `keepGeneratedNames` is false, so a drop and a create of a constraint stay two
 	// footprints, as in the SQL that drizzle-kit wrote for the migration. `diff` changes both states that it
@@ -121,7 +97,13 @@ export const convertFolder = async <
 	const footprintsOfDeltas = async (start: TState, deltas: Delta[]) => {
 		const from = start.clone();
 		const to = start.clone();
-		const { groupedStatements } = await description.diff(from, to, renameResolverFromDeltas(to, deltas), false);
+		const { groupedStatements } = await description.diff(
+			from,
+			to,
+			renameResolverFromDeltas(to, deltas),
+			undefined,
+			false,
+		);
 		return description.footprintsOf(groupedStatements);
 	};
 
@@ -149,7 +131,7 @@ export const convertFolder = async <
 			walk.next(kept);
 			continue;
 		}
-		const header = { version: description.version, dialect: description.dialect, id: snapshot.id } as const;
+		const header = { version: description.version, dialect: description.snapshotDialect, id: snapshot.id };
 		const prevIds = prevIdsOf(snapshot);
 		if (prevIds.length === 0) {
 			const state = description.fromEntities(snapshot.ddl ?? []);
@@ -172,10 +154,10 @@ export const convertFolder = async <
 		const from = start.clone();
 		const to = description.fromEntities(structuredClone(snapshot.ddl ?? []));
 		const resolver = renameResolverFromStrings(snapshot.renames ?? []);
-		const { deltas } = await description.diff(from, to, () => resolver, true);
+		const { deltas } = await description.diff(from, to, () => resolver);
 		// The diff keeps the names of the starting state. The extra deltas restore the names that the file
 		// stores, because the two can differ after a table rename or in a merge.
-		const rows = description.normalizeRows?.(snapshot.ddl ?? [], to) ?? snapshot.ddl ?? [];
+		const rows = description.up.normalizeRows?.(snapshot.ddl ?? [], to) ?? snapshot.ddl ?? [];
 		deltas.push(...delta(to, description.fromEntities(rows)));
 		const diff = diffSnapshot(header, prevIds, await footprintsOfDeltas(start, deltas), deltas);
 		converted.set(snapshot.id, diff);

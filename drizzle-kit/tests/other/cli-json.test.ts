@@ -176,11 +176,12 @@ test('push postgres explain emits structured json payload in json mode', async (
 test('generate postgres explain emits structured json payload in json mode', async () => {
 	const schema = pgFromExports({ users: pgTable('users', { name: pgText().notNull() }) });
 
-	const generatePostgres = await import('../../src/cli/commands/generate-postgres');
+	const { generateMigration } = await import('../../src/cli/commands/generate-delta');
+	const { postgresFormat } = await import('../../src/dialects/postgres/format');
 
 	const tempDir = mkdtempSync(join(tmpdir(), 'drizzle-kit-generate-json-'));
 	const env = await runWithCliContext({ output: 'json', interactive: false }, () =>
-		generatePostgres.handle({
+		generateMigration({
 			out: tempDir,
 			filenames: ['schema.ts'],
 			schemaSource: PgSchemaSource.fromSchema(schema),
@@ -190,7 +191,7 @@ test('generate postgres explain emits structured json payload in json mode', asy
 			breakpoints: false,
 			explain: true,
 			hints: new HintsHandler(),
-		} as never));
+		} as never, postgresFormat));
 
 	if (env.status !== 'ok' || !('statements' in env)) {
 		throw new Error(`expected explain 'ok' envelope with statements, got '${env.status}'`);
@@ -210,9 +211,10 @@ test('generate postgres explain emits structured json payload in json mode', asy
 test('generate postgres explain emits no_changes for empty diff in json mode', async () => {
 	const schema = pgFromExports({});
 
-	const generatePostgres = await import('../../src/cli/commands/generate-postgres');
+	const { generateMigration } = await import('../../src/cli/commands/generate-delta');
+	const { postgresFormat } = await import('../../src/dialects/postgres/format');
 	const env = await runWithCliContext({ output: 'json', interactive: false }, () =>
-		generatePostgres.handle({
+		generateMigration({
 			out: mkdtempSync(join(tmpdir(), 'drizzle-kit-generate-noop-json-')),
 			filenames: ['schema.ts'],
 			schemaSource: PgSchemaSource.fromSchema(schema),
@@ -222,7 +224,7 @@ test('generate postgres explain emits no_changes for empty diff in json mode', a
 			breakpoints: false,
 			explain: true,
 			hints: new HintsHandler(),
-		} as never));
+		} as never, postgresFormat));
 
 	expect(env).toStrictEqual({
 		status: 'no_changes',

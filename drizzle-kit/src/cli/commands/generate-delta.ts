@@ -1,0 +1,131 @@
+import { randomUUID } from 'crypto';
+import type { Footprint } from '../../commutativity/engine';
+import type { Delta } from '../../dialects/dialect';
+import type { SchemaSource } from '../../dialects/postgres/drizzle';
+import { baseSnapshot, type DeltaFormat, diffSnapshot } from '../../folder/delta-format';
+import { combinedState, leafFolders, readFolder, type State, withoutMigrations } from '../../folder/history';
+import { originUUID } from '../../utils';
+import { mockResolver } from '../../utils/mocks';
+import { outputFormat } from '../context';
+import { CommandOutputCliError } from '../errors';
+import { resolverOf } from '../prompts';
+import { explain, explainJsonOutput, humanLog } from '../views';
+import { checkSnapshots, conflictError } from './check';
+import { applyConflictFix, describeAppliedFix, describeConflictFix } from './fix-conflicts';
+import { writeResult } from './generate-common';
+import type { ExportConfig, GenerateConfig } from './utils';
+
+// Generates the next migration of a delta-format folder. It checks the folder for conflicts first, because
+// with `fixConflicts` it deletes the conflicting migrations and generates from the rest. It exits when the schema
+// has errors.
+export const generateMigration = async <TState extends State>(
+	config: GenerateConfig<SchemaSource>,
+	format: DeltaFormat<TState>,
+) => {
+	const { out: outFolder } = config;
+	const json = outputFormat() === 'json';
+
+	const stored = readFolder(outFolder, format);
+	const { report, fix } = await checkSnapshots(stored.files, format.dialect);
+	if (fix && !config.fixConflicts) throw conflictError(report, fix);
+	const kept = withoutMigrations(stored, fix?.migrations ?? []);
+	const ddlPrev = combinedState(kept, format);
+	const { ddl: ddlCur, metadata, errors, warnings } = await format.loadSchema(config.filenames, config.schemaSource);
+	if (warnings.length > 0) humanLog(warnings.join('\n\n'));
+	if (!ddlCur || errors.length > 0) {
+		humanLog(errors.join('\n'));
+		process.exit(1);
+	}
+	const prevIds = kept.leafIds;
+	const parentFolders = leafFolders(kept);
+
+	// Builds the snapshot of the new migration. `deltas` turn `ddlPrev` into `state`, and `footprints` follow
+	// the order of the SQL.
+	const snapshotOf = (state: TState, deltas: Delta[], footprints: Footprint[]) => {
+		const header = { version: format.version, dialect: format.snapshotDialect, id: randomUUID() };
+		if (prevIds.length === 0) return baseSnapshot(header, [originUUID], footprints, state.entities.list());
+		return diffSnapshot(header, prevIds, footprints, deltas);
+	};
+
+	// Deletes the migrations of the conflict fix and lists them for the response. It runs after the new
+	// migration is written, so a `missing_hints` response deletes nothing.
+	const deleteConflictingMigrations = (): { deleted_migrations?: string[]; deleted_custom_migrations?: string[] } => {
+		if (!fix || config.explain) return {};
+		applyConflictFix(fix);
+		humanLog(describeAppliedFix(fix));
+		return {
+			deleted_migrations: fix.migrations,
+			...(fix.customMigrations.length > 0 && { deleted_custom_migrations: fix.customMigrations }),
+		};
+	};
+
+	if (config.custom) {
+		return {
+			...writeResult({
+				snapshot: snapshotOf(ddlPrev, [], []),
+				sqlStatements: [],
+				outFolder,
+				name: config.name,
+				breakpoints: config.breakpoints,
+				dialect: format.dialect,
+				type: 'custom',
+				snapshots: [],
+				parentFolders,
+			}),
+			...deleteConflictingMigrations(),
+		};
+	}
+
+	// `diff` changes `ddlPrev` and `ddlCur`. `snapshotOf` stores the changed `ddlCur`, because its auto-named
+	// constraints then have the names that the SQL leaves in the database.
+	const { sqlStatements, groupedStatements, statements, deltas } = await format.diff(
+		ddlPrev,
+		ddlCur,
+		resolverOf(config.hints),
+		metadata,
+	);
+
+	if (config.hints.hasMissingHints()) {
+		return config.hints.toResponse();
+	}
+
+	if (!config.explain) {
+		return {
+			...writeResult({
+				snapshot: snapshotOf(ddlCur, deltas, format.footprintsOf(groupedStatements)),
+				sqlStatements,
+				outFolder,
+				name: config.name,
+				breakpoints: config.breakpoints,
+				dialect: format.dialect,
+				snapshots: [],
+				parentFolders,
+			}),
+			...deleteConflictingMigrations(),
+		};
+	}
+
+	if (json) {
+		if (sqlStatements.length === 0) {
+			return { status: 'no_changes' as const, dialect: format.dialect, ...(fix && { fix }) };
+		}
+		return { ...explainJsonOutput(format.dialect, statements, []), ...(fix && { fix }) };
+	}
+
+	const explainMessage = explain(format.snapshotDialect, groupedStatements, []);
+	if (explainMessage) {
+		humanLog(explainMessage);
+	}
+	if (fix) humanLog(describeConflictFix(fix, sqlStatements.length > 0));
+
+	return { status: 'ok' as const, dialect: format.dialect };
+};
+
+export const handleExport = async (config: ExportConfig, format: DeltaFormat) => {
+	const { stage, ddl, metadata, errors, warnings } = await format.loadSchema(config.filenames);
+	if (!ddl || errors.length > 0) {
+		throw new CommandOutputCliError('export', errors.join('\n'), { stage, dialect: format.dialect });
+	}
+	const { sqlStatements } = await format.diff(format.fromEntities([]), ddl, () => mockResolver(new Set()), metadata);
+	return { statements: sqlStatements, warnings };
+};

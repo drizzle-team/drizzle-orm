@@ -2,14 +2,15 @@ import { sql } from 'drizzle-orm';
 import { check, cockroachTable, index, int4, text } from 'drizzle-orm/cockroach-core';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { handle } from 'src/cli/commands/generate-cockroach';
+import { generateMigration } from 'src/cli/commands/generate-delta';
 import { handle as pullHandle } from 'src/cli/commands/pull-cockroach';
-import { upCockroachHandler } from 'src/cli/commands/up-cockroach';
+import { upToDeltaFormat } from 'src/cli/commands/up-delta';
 import { HintsHandler } from 'src/cli/hints';
 import { runCheck } from 'src/cli/schema';
-import { readFolder, stateOf } from 'src/dialects/cockroach/folder';
+import { cockroachFormat } from 'src/dialects/cockroach/format';
 import type { CockroachSnapshot } from 'src/dialects/cockroach/snapshot';
 import { normalizeDDL } from 'src/dialects/ddl-canonical';
+import { readFolder, stateOf } from 'src/folder/history';
 import { onTestFinished } from 'vitest';
 import { createFolderBranches, generatedFolder, type GenerateOptions } from '../postgres/folder-flow';
 import { type CockroachDBSchema, drizzleToDDL } from './mocks';
@@ -62,19 +63,19 @@ const writeSchemaFile = (state: TestSchema) => {
 
 // Runs the cockroach CLI commands on the migration folders of several git branches.
 export const createCockroachFolderFlow = () => {
-	const flow = createFolderBranches<CockroachSnapshot>('cockroach', upCockroachHandler);
+	const flow = createFolderBranches<CockroachSnapshot>('cockroach', (out) => upToDeltaFormat(out, cockroachFormat));
 	const { dirOf, atTime } = flow;
 
 	const state = (branch: string, folder: string) => {
-		const stored = readFolder(dirOf(branch));
+		const stored = readFolder(dirOf(branch), cockroachFormat);
 		const it = stored.files.find((file) => file.folder === folder)!;
-		return normalizeDDL(stateOf(stored, it.snapshot.id).entities.list());
+		return normalizeDDL(stateOf(stored, it.snapshot.id, cockroachFormat).entities.list());
 	};
 
 	const generate = async (branch: string, state: TestSchema, options: GenerateOptions = {}) => {
 		const schemaPath = writeSchemaFile(state);
 		const result = await atTime(options.at?.getTime(), () =>
-			handle({
+			generateMigration({
 				dialect: 'cockroach',
 				filenames: [schemaPath],
 				schemaSource: undefined as never,
@@ -86,7 +87,7 @@ export const createCockroachFolderFlow = () => {
 				fixConflicts: options.fixConflicts,
 				explain: false,
 				hints: new HintsHandler(options.hints),
-			}));
+			}, cockroachFormat));
 		return generatedFolder(branch, result);
 	};
 
@@ -117,8 +118,8 @@ export const createCockroachFolderFlow = () => {
 
 	// Rewrites every snapshot as a format 1 snapshot, which stores the full state of its migration.
 	const downgradeToOldFormat = (branch: string) => {
-		const stored = readFolder(dirOf(branch));
-		const states = new Map([...stored.snapshots.keys()].map((id) => [id, stateOf(stored, id)]));
+		const stored = readFolder(dirOf(branch), cockroachFormat);
+		const states = new Map([...stored.snapshots.keys()].map((id) => [id, stateOf(stored, id, cockroachFormat)]));
 		for (const file of stored.files) {
 			flow.overwriteSnapshot(
 				branch,

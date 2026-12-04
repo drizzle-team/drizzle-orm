@@ -1,46 +1,15 @@
 import chalk from 'chalk';
 import { readFileSync, writeFileSync } from 'fs';
 import { basename, dirname, join } from 'path';
-import type { Row } from '../../dialects/dialect';
-import { DuplicateEntityError, type PostgresDDL, type PostgresEntity } from '../../dialects/postgres/ddl';
-import { postgresFolder } from '../../dialects/postgres/folder';
-import type { AnyDeltaPostgresSnapshot, PostgresSnapshot, PostgresSnapshotV8 } from '../../dialects/postgres/snapshot';
-import { isDeltaSnapshot, isSnapshotV8, upToV10, upToV8 } from '../../dialects/postgres/versions';
-import { upToV9, withStateKeyNames } from '../../dialects/postgres/versions-v9';
 import { UnsupportedMergeError } from '../../folder/convert';
-import { stateDifference } from '../../folder/delta-format';
-import { folderOrderError, sortsAfter, type State } from '../../folder/history';
-import { type FolderSnapshot, stateWalk } from '../../folder/reconstruct';
+import { type DeltaFormat, stateDifference } from '../../folder/delta-format';
+import { folderOrderError, sortsAfter } from '../../folder/history';
+import { stateWalk } from '../../folder/reconstruct';
 import { originUUID } from '../../utils';
-import type { Dialect } from '../../utils/schemaValidator';
-import { assertSnapshotStatus, prepareOutFolder, type ValidationResult } from '../../utils/utils-node';
+import { assertSnapshotStatus, prepareOutFolder } from '../../utils/utils-node';
 import { outputFormat } from '../context';
 import { CheckCliError, CommandOutputCliError, DrizzleCliError, UnsupportedSnapshotVersionCliError } from '../errors';
 import { applyFoldersV3, planFoldersV3 } from './utils';
-
-// What `up` needs from a dialect with the delta format. `TOld` is a snapshot of the last format that stores the
-// full state in `ddl`. A snapshot of the delta format has a `type`, and `TOld` has none.
-export type UpDialect<
-	TRow extends Row,
-	TState extends State & { clone: () => unknown },
-	TSnapshot extends FolderSnapshot & { version: string },
-	TOld extends { id: string; prevIds: string[]; version: string; ddl: TRow[] },
-> = {
-	dialect: Dialect;
-	// The format that `up` writes, and the last format with the full state.
-	version: string;
-	oldVersion: string;
-	// Reads a snapshot that the status check did not reject. It gives undefined for a file that does not have
-	// the shape of its format, because the status check reads only the version of an older file.
-	readSnapshot: (raw: any) => TOld | TSnapshot | undefined;
-	convert: (files: { folder: string; snapshot: TOld | TSnapshot }[]) => Promise<TSnapshot[]>;
-	validate: (snapshot: object) => ValidationResult;
-	fromEntities: (rows: TRow[]) => TState;
-	// Gives the rows of an old snapshot with the generated names that `state` holds, when the two can differ.
-	normalizeRows?: (rows: TRow[], state: TState) => TRow[];
-	// Gives the reason and the fix for an error of `convert` that only this dialect throws.
-	describeError?: (e: unknown) => { reason: string; fix: string } | undefined;
-};
 
 const reportIssueHint =
 	'Keep the current snapshot files and report this issue at https://github.com/drizzle-team/drizzle-orm/issues.';
@@ -57,23 +26,16 @@ const journalOrderError = (file: { name: string; path: string }, parent: { name:
 		{ snapshot: file.path, parentSnapshot: parent.path },
 	);
 
-// Converts the snapshots of the migrations folder `out` to the delta format of `dialect` and returns the paths
+// Converts the snapshots of the migrations folder `out` to the delta format of `format` and returns the paths
 // of the written files. It moves and writes files only after every snapshot is converted and checked, so a
 // failure leaves the folder as it was. A journal folder (the drizzle-kit 0.x layout) is read in place and moved
 // last.
-export const upToDeltaFormat = async <
-	TRow extends Row,
-	TState extends State & { clone: () => unknown },
-	TSnapshot extends FolderSnapshot & { version: string },
-	TOld extends { id: string; prevIds: string[]; version: string; ddl: TRow[] },
->(
-	out: string,
-	dialect: UpDialect<TRow, TState, TSnapshot, TOld>,
-): Promise<string[]> => {
+export const upToDeltaFormat = async (out: string, format: DeltaFormat): Promise<string[]> => {
+	const { up } = format;
 	const conversionError = (name: string, reason: string, next: string, meta: Record<string, string>) =>
 		new CommandOutputCliError(
 			'up',
-			`Cannot convert migration ${name} to snapshot format ${dialect.version}: ${reason}. No snapshot was `
+			`Cannot convert migration ${name} to snapshot format ${format.version}: ${reason}. No snapshot was `
 				+ `converted. ${next}`,
 			meta,
 		);
@@ -83,7 +45,7 @@ export const upToDeltaFormat = async <
 	const historyError = (reason: string, fix: string, meta: Record<string, string> = {}) =>
 		new CommandOutputCliError(
 			'up',
-			`Cannot convert the migrations folder to snapshot format ${dialect.version}: ${reason} No file was changed. `
+			`Cannot convert the migrations folder to snapshot format ${format.version}: ${reason} No file was changed. `
 				+ fix,
 			{ kind: 'history', ...meta },
 		);
@@ -115,7 +77,7 @@ export const upToDeltaFormat = async <
 			} catch {
 				assertSnapshotStatus(it.path, 'malformed');
 			}
-			const { status } = dialect.validate(raw);
+			const { status } = format.validate(raw);
 			if (status === 'unsupported') throw new UnsupportedSnapshotVersionCliError(it.path);
 			return { ...it, raw, status };
 		});
@@ -125,7 +87,7 @@ export const upToDeltaFormat = async <
 	const converted: { path: string; text: string }[] = [];
 	if (sources.some((it) => it.status === 'nonLatest')) {
 		const files = sources.sort((a, b) => (a.folder < b.folder ? -1 : 1)).map(({ raw, status, ...it }) => {
-			const snapshot = status === 'malformed' ? undefined : dialect.readSnapshot(raw);
+			const snapshot = status === 'malformed' ? undefined : up.readSnapshot(raw);
 			if (!snapshot) {
 				throw conversionError(
 					it.name,
@@ -171,35 +133,35 @@ export const upToDeltaFormat = async <
 
 		let snapshotTexts: string[];
 		try {
-			snapshotTexts = (await dialect.convert(files)).map((it) => JSON.stringify(it, null, 2));
+			snapshotTexts = (await up.convert(files)).map((it) => JSON.stringify(it, null, 2));
 		} catch (e) {
 			if (e instanceof DrizzleCliError) throw e;
 			if (e instanceof UnsupportedMergeError) {
 				const snapshot = files.find((it) => it.folder === e.folder)!.path;
 				throw historyError(
 					e.message,
-					`Snapshot format ${dialect.version} does not support a merge of such branches. Delete the merge `
+					`Snapshot format ${format.version} does not support a merge of such branches. Delete the merge `
 						+ `migration ${e.folder}, every later migration, and the migrations of one of its branches after the `
 						+ 'fork point. After that, run drizzle-kit up again, and then run drizzle-kit generate. A database '
 						+ 'that ran a deleted migration must be reset.',
 					{ snapshot },
 				);
 			}
-			const known = dialect.describeError?.(e);
+			const known = up.describeError?.(e);
 			if (known) throw historyError(known.reason, known.fix);
 			throw historyError((e as Error).message, reportIssueHint);
 		}
 
 		// `written` parses `snapshotTexts` back, so the checks below see the same JSON that is written to disk.
-		const written = snapshotTexts.map((it) => JSON.parse(it) as TSnapshot);
+		const written = snapshotTexts.map((it) => JSON.parse(it));
 		const byId = new Map(written.map((it) => [it.id, it]));
-		const walk = stateWalk(byId, written.map((it) => it.prevIds[0]), dialect.fromEntities);
+		const walk = stateWalk(byId, written.map((it) => it.prevIds[0]), format.fromEntities);
 		for (const [idx, { path, folder, name, snapshot }] of files.entries()) {
-			if (snapshot.version === dialect.version) {
+			if (snapshot.version === format.version) {
 				walk.next(written[idx]);
 				continue;
 			}
-			const result = dialect.validate(written[idx]);
+			const result = format.validate(written[idx]);
 			if (result.status !== 'valid') {
 				const reason = result.status === 'malformed' ? result.errors.join('; ') : result.status;
 				throw conversionError(name, `the new snapshot is not valid (${reason})`, reportIssueHint, {
@@ -212,13 +174,13 @@ export const upToDeltaFormat = async <
 			const entity = 'type' in snapshot
 				? undefined
 				: stateDifference(
-					dialect.fromEntities(dialect.normalizeRows?.(snapshot.ddl, state) ?? snapshot.ddl),
+					format.fromEntities(up.normalizeRows?.(snapshot.ddl!, state) ?? snapshot.ddl!),
 					state,
 				);
 			if (entity !== undefined) {
 				throw conversionError(
 					name,
-					`its reconstructed state differs from the format ${dialect.oldVersion} state at ${entity}`,
+					`its reconstructed state differs from the format ${up.oldVersion} state at ${entity}`,
 					reportIssueHint,
 					{
 						kind: 'state_mismatch',
@@ -241,30 +203,3 @@ export const upToDeltaFormat = async <
 
 	return converted.map((it) => it.path);
 };
-
-// Every file goes to format 8 (`upToV8`), the folder goes to format 9 (`upToV9`), and every snapshot goes to the
-// latest format (`upToV10`).
-export const upPgHandler = (out: string): Promise<string[]> =>
-	upToDeltaFormat<PostgresEntity, PostgresDDL, AnyDeltaPostgresSnapshot, PostgresSnapshotV8>(out, {
-		...postgresFolder,
-		oldVersion: '8',
-		// `validate` gives `nonLatest` for an older file without a check of its shape, so the shape is checked here.
-		readSnapshot: (raw) => {
-			const snapshot: PostgresSnapshotV8 | AnyDeltaPostgresSnapshot = Number(raw.version) < 8
-				? upToV8(raw).snapshot
-				: raw;
-			if (snapshot.version === '8') return isSnapshotV8(snapshot) ? snapshot : undefined;
-			return isDeltaSnapshot(snapshot) ? snapshot : undefined;
-		},
-		convert: async (files): Promise<PostgresSnapshot[]> => upToV10(await upToV9(files)),
-		normalizeRows: withStateKeyNames,
-		describeError: (e) =>
-			e instanceof DuplicateEntityError
-				? {
-					reason: `a snapshot lists two rows of ${e.entityType} with the key ${e.key}.`,
-					fix: 'Postgres does not allow two such entities with one name, so the SQL of this folder cannot run. '
-						+ 'Give them different names in the schema, delete the migrations folder and generate the migrations '
-						+ 'again.',
-				}
-				: undefined,
-	});
