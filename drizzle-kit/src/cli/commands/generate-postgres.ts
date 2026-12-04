@@ -3,22 +3,7 @@ import type { Footprint } from '../../commutativity/engine';
 import type { DDL, Delta } from '../../dialects/dialect';
 import type { FamilyStatement as Statement } from '../../dialects/postgres-family/commutativity-rules';
 import { footprintsOf } from '../../dialects/postgres/commutativity';
-import type {
-	CheckConstraint,
-	Column,
-	Enum,
-	ForeignKey,
-	Index,
-	Policy,
-	PostgresDDL,
-	PostgresEntities,
-	PrimaryKey,
-	Role,
-	Schema,
-	Sequence,
-	UniqueConstraint,
-	View,
-} from '../../dialects/postgres/ddl';
+import type { PostgresDDL } from '../../dialects/postgres/ddl';
 import { createDDL } from '../../dialects/postgres/ddl';
 import { ddlDiff, ddlDiffDry } from '../../dialects/postgres/diff';
 import { prepareFromSchemaFiles } from '../../dialects/postgres/drizzle';
@@ -40,7 +25,7 @@ import { originUUID } from '../../utils';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
 import type { HintsHandler } from '../hints';
-import { resolver } from '../prompts';
+import { resolverOf } from '../prompts';
 import { explain, explainJsonOutput, humanLog, postgresSchemaError, postgresSchemaWarning } from '../views';
 import { checkSnapshots, conflictError } from './check';
 import { applyConflictFix, describeAppliedFix, describeConflictFix } from './fix-conflicts';
@@ -189,19 +174,7 @@ export const handle: GenerateHandler = (config) =>
 			ddlDiff(
 				ddlPrev,
 				ddlCur,
-				resolver<Schema>('schema', hints),
-				resolver<Enum>('enum', hints),
-				resolver<Sequence>('sequence', hints),
-				resolver<Policy>('policy', hints),
-				resolver<Role>('role', hints),
-				resolver<PostgresEntities['tables']>('table', hints),
-				resolver<Column>('column', hints),
-				resolver<View>('view', hints),
-				resolver<UniqueConstraint>('unique', hints),
-				resolver<Index>('index', hints),
-				resolver<CheckConstraint>('check', hints),
-				resolver<PrimaryKey>('primary_key', hints),
-				resolver<ForeignKey>('foreign key', hints),
+				resolverOf(hints),
 				'default',
 				metadata,
 			),

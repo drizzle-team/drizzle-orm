@@ -4,19 +4,6 @@ import type { TaskView } from 'hanji';
 import { render, renderWithTask } from 'hanji';
 import { join } from 'path';
 import { footprintsOf } from '../../dialects/cockroach/commutativity';
-import type {
-	CheckConstraint,
-	CockroachEntities,
-	Column,
-	Enum,
-	ForeignKey,
-	Index,
-	Policy,
-	PrimaryKey,
-	Schema,
-	Sequence,
-	View,
-} from '../../dialects/cockroach/ddl';
 import { cockroachToRelationsPull, createDDL, interimToDDL } from '../../dialects/cockroach/ddl';
 import { ddlDiff } from '../../dialects/cockroach/diff';
 import { assertHistory } from '../../dialects/cockroach/folder';
@@ -31,7 +18,7 @@ import type { DB } from '../../utils';
 import type { prepareCockroach } from '../connections';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
-import { resolver } from '../prompts';
+import { resolverOf } from '../prompts';
 import type { CockroachCredentials } from '../validations/cockroach';
 import type { Casing, EntitiesFilterConfig } from '../validations/common';
 import { humanLog, IntrospectProgress, type IntrospectStage, type IntrospectStatus } from '../views';
@@ -102,17 +89,7 @@ export const handle = async (
 		const { sqlStatements, groupedStatements } = await ddlDiff(
 			createDDL(), // dry ddl
 			ddl2,
-			resolver<Schema>('schema'),
-			resolver<Enum>('enum'),
-			resolver<Sequence>('sequence'),
-			resolver<Policy>('policy'),
-			resolver<CockroachEntities['tables']>('table'),
-			resolver<Column>('column'),
-			resolver<View>('view'),
-			resolver<Index>('index'),
-			resolver<CheckConstraint>('check'),
-			resolver<PrimaryKey>('primary_key'),
-			resolver<ForeignKey>('foreign key'),
+			resolverOf(),
 			'push',
 		);
 
