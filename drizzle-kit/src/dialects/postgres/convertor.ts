@@ -252,7 +252,7 @@ const moveTableConvertor = convertor('move_table', (st) => {
 });
 
 const addColumnConvertor = convertor('add_column', (st) => {
-	const { schema, table, name, identity, generated } = st.column;
+	const { schema, table, name, identity } = st.column;
 	const column = st.column;
 
 	const primaryKeyStatement = st.isPK ? ' PRIMARY KEY' : '';
@@ -274,7 +274,7 @@ const addColumnConvertor = convertor('add_column', (st) => {
 
 	const isSerial = isSerialType(column.type);
 
-	const notNullStatement = column.notNull && !identity && !generated && !isSerial && !st.isCompositePK
+	const notNullStatement = column.notNull && !identity && !isSerial && !st.isCompositePK
 		? ' NOT NULL'
 		: '';
 
