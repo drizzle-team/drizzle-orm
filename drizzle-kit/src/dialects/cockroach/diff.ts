@@ -1,26 +1,12 @@
 import type { RenameResolverOf } from '../../folder/convert';
 import { mockResolver } from '../../utils/mocks';
 import { diffStringArrays } from '../../utils/sequence-matcher';
-import { type Delta, delta, diff, type Row } from '../dialect';
+import { type Delta, delta, diff } from '../dialect';
 import { columnsOfCheck } from '../grammar';
-import { groupDiffs, preserveEntityNames, sortCreateViews } from '../utils';
+import { diffEntities, preserveEntityNames, sortCreateViews } from '../utils';
 import type { SchemaMetadata } from '../utils';
 import { fromJson } from './convertor';
-import type {
-	CheckConstraint,
-	CockroachDDL,
-	CockroachEntities,
-	Column,
-	DiffEntities,
-	Enum,
-	ForeignKey,
-	Index,
-	Policy,
-	PrimaryKey,
-	Schema,
-	Sequence,
-	View,
-} from './ddl';
+import type { CockroachDDL, DiffEntities, Enum, ForeignKey, View } from './ddl';
 import { createDDL, tableFromDDL } from './ddl';
 import { defaults, defaultsCommutative, typesCommutative } from './grammar';
 import type {
@@ -55,26 +41,16 @@ export const ddlDiff = async (
 		ddl1Copy.entities.push(entity);
 	}
 
-	// Applies each rename or move that the user confirms to `ddl1` and keeps its delta in `renameDeltas` for the
-	// snapshot. The same `ddl1.rename` call changes the state and builds the delta, so the stored delta gives the
-	// same state when a later command loads the snapshot.
+	// One rename delta for each rename that the user confirms, recorded by the `ddl1.rename` call that applies it.
 	const renameDeltas: Delta[] = [];
-	const applyRename = (from: Row, set: Row) => {
-		const renamed = ddl1.rename(from, set);
-		if (renamed) renameDeltas.push(renamed);
-	};
 
-	const schemasDiff = diff(ddl1, ddl2, 'schemas');
-	const { created: createdSchemas, deleted: deletedSchemas, renamedOrMoved: renamedSchemas } = await resolverOf(
+	const { created: createdSchemas, deleted: deletedSchemas, renamed: renamedSchemas } = await diffEntities(
+		ddl1,
+		ddl2,
 		'schemas',
-	)<Schema>({
-		created: schemasDiff.filter((it) => it.$diffType === 'create'),
-		deleted: schemasDiff.filter((it) => it.$diffType === 'drop'),
-	});
-
-	for (const rename of renamedSchemas) {
-		applyRename(rename.from, { name: rename.to.name });
-	}
+		resolverOf,
+		renameDeltas,
+	);
 
 	const enumsDiff = diff(ddl1, ddl2, 'enums');
 	const { created: createdEnums, deleted: deletedEnums, renamedOrMoved: renamedOrMovedEnums } = await resolverOf(
@@ -83,205 +59,111 @@ export const ddlDiff = async (
 		created: enumsDiff.filter((it) => it.$diffType === 'create'),
 		deleted: enumsDiff.filter((it) => it.$diffType === 'drop'),
 	});
-
 	const renamedEnums = renamedOrMovedEnums.filter((it) => it.from.name !== it.to.name);
 	const movedEnums = renamedOrMovedEnums.filter((it) => it.from.schema !== it.to.schema);
 
-	for (const rename of renamedEnums) {
-		applyRename(rename.from, { name: rename.to.name, schema: rename.to.schema });
-	}
-	for (const move of movedEnums) {
-		applyRename(move.from, { schema: move.to.schema });
+	// All enum renames come before the moves, so the snapshot keeps its rename deltas in that order. An enum that is
+	// renamed and moved gets one delta, because its old key is gone when the move runs.
+	for (const { from, to } of [...renamedEnums, ...movedEnums]) {
+		const renameDelta = ddl1.rename(from, { name: to.name, schema: to.schema });
+		if (renameDelta) renameDeltas.push(renameDelta);
 	}
 
-	const sequencesDiff = diff(ddl1, ddl2, 'sequences');
-	const { created: createdSequences, deleted: deletedSequences, renamedOrMoved: renamedOrMovedSequences } =
-		await resolverOf('sequences')<Sequence>({
-			created: sequencesDiff.filter((it) => it.$diffType === 'create'),
-			deleted: sequencesDiff.filter((it) => it.$diffType === 'drop'),
-		});
-
+	const { created: createdSequences, deleted: deletedSequences, renamed: renamedOrMovedSequences } = await diffEntities(
+		ddl1,
+		ddl2,
+		'sequences',
+		resolverOf,
+		renameDeltas,
+	);
 	const renamedSequences = renamedOrMovedSequences.filter((it) => it.from.name !== it.to.name);
 	const movedSequences = renamedOrMovedSequences.filter((it) => it.from.schema !== it.to.schema);
-
-	for (const it of renamedOrMovedSequences) {
-		applyRename(it.from, { name: it.to.name, schema: it.to.schema });
-	}
 
 	const rolesDiff = diff(ddl1, ddl2, 'roles');
 	// Cockroach does not allow to rename roles
 	const createdRoles = rolesDiff.filter((it) => it.$diffType === 'create');
 	const deletedRoles = rolesDiff.filter((it) => it.$diffType === 'drop');
 
-	const tablesDiff = diff(ddl1, ddl2, 'tables');
-
-	const { created: createdTables, deleted: deletedTables, renamedOrMoved: orMovedTables } = await resolverOf('tables')<
-		CockroachEntities['tables']
-	>(
-		{
-			created: tablesDiff.filter((it) => it.$diffType === 'create'),
-			deleted: tablesDiff.filter((it) => it.$diffType === 'drop'),
-		},
+	const { created: createdTables, deleted: deletedTables, renamed: orMovedTables } = await diffEntities(
+		ddl1,
+		ddl2,
+		'tables',
+		resolverOf,
+		renameDeltas,
 	);
-
 	const renamedTables = orMovedTables.filter((it) => it.from.name !== it.to.name);
 	const movedTables = orMovedTables.filter((it) => it.from.schema !== it.to.schema);
 
-	for (const rename of orMovedTables) {
-		applyRename(rename.from, { name: rename.to.name, schema: rename.to.schema });
-	}
-
-	const columnsDiff = diff(ddl1, ddl2, 'columns');
-	const columnRenames = [] as { from: Column; to: Column }[];
-	const columnsToCreate = [] as Column[];
-	const columnsToDelete = [] as Column[];
-
-	const groupedByTable = groupDiffs(columnsDiff);
-
-	for (let it of groupedByTable) {
-		const { created, deleted, renamedOrMoved } = await resolverOf('columns')({
-			created: it.inserted,
-			deleted: it.deleted,
-		});
-
-		columnsToCreate.push(...created);
-		columnsToDelete.push(...deleted);
-		columnRenames.push(...renamedOrMoved);
-	}
-
-	for (const rename of columnRenames) {
-		applyRename(rename.from, { name: rename.to.name, schema: rename.to.schema });
-	}
+	const { created: columnsToCreate, deleted: columnsToDelete, renamed: columnRenames } = await diffEntities(
+		ddl1,
+		ddl2,
+		'columns',
+		resolverOf,
+		renameDeltas,
+		true,
+	);
 
 	preserveEntityNames(ddl1.fks, ddl2.fks, mode);
 	preserveEntityNames(ddl1.pks, ddl2.pks, mode);
 	preserveEntityNames(ddl1.indexes, ddl2.indexes, mode);
 
-	const diffChecks = diff(ddl1, ddl2, 'checks');
-	const groupedChecksDiff = groupDiffs(diffChecks);
-	const checkRenames = [] as { from: CheckConstraint; to: CheckConstraint }[];
-	const checkCreates = [] as CheckConstraint[];
-	const checkDeletes = [] as CheckConstraint[];
+	const { created: checkCreates, deleted: checkDeletes, renamed: checkRenames } = await diffEntities(
+		ddl1,
+		ddl2,
+		'checks',
+		resolverOf,
+		renameDeltas,
+		true,
+	);
 
-	for (const entry of groupedChecksDiff) {
-		const { renamedOrMoved, created, deleted } = await resolverOf('checks')({
-			created: entry.inserted,
-			deleted: entry.deleted,
-		});
+	const { created: indexesCreates, deleted: indexesDeletes, renamed: indexesRenames } = await diffEntities(
+		ddl1,
+		ddl2,
+		'indexes',
+		resolverOf,
+		renameDeltas,
+		true,
+	);
 
-		checkCreates.push(...created);
-		checkDeletes.push(...deleted);
-		checkRenames.push(...renamedOrMoved);
-	}
+	const { created: pksCreates, deleted: pksDeletes, renamed: pksRenames } = await diffEntities(
+		ddl1,
+		ddl2,
+		'pks',
+		resolverOf,
+		renameDeltas,
+		true,
+	);
 
-	for (const rename of checkRenames) {
-		applyRename(rename.from, { name: rename.to.name, schema: rename.to.schema });
-	}
+	const { created: fksCreates, deleted: fksDeletes, renamed: fksRenames } = await diffEntities(
+		ddl1,
+		ddl2,
+		'fks',
+		resolverOf,
+		renameDeltas,
+		true,
+	);
 
-	const diffIndexes = diff(ddl1, ddl2, 'indexes');
-	const groupedIndexesDiff = groupDiffs(diffIndexes);
-	const indexesRenames = [] as { from: Index; to: Index }[];
-	const indexesCreates = [] as Index[];
-	const indexesDeletes = [] as Index[];
+	const { created: policyCreates, deleted: policyDeletes, renamed: policyRenames } = await diffEntities(
+		ddl1,
+		ddl2,
+		'policies',
+		resolverOf,
+		renameDeltas,
+		true,
+	);
 
-	for (const entry of groupedIndexesDiff) {
-		const { renamedOrMoved, created, deleted } = await resolverOf('indexes')({
-			created: entry.inserted,
-			deleted: entry.deleted,
-		});
-
-		indexesCreates.push(...created);
-		indexesDeletes.push(...deleted);
-		indexesRenames.push(...renamedOrMoved);
-	}
-
-	for (const rename of indexesRenames) {
-		applyRename(rename.from, { name: rename.to.name, schema: rename.to.schema });
-	}
-
-	const diffPKs = diff(ddl1, ddl2, 'pks');
-	const groupedPKsDiff = groupDiffs(diffPKs);
-	const pksRenames = [] as { from: PrimaryKey; to: PrimaryKey }[];
-	const pksCreates = [] as PrimaryKey[];
-	const pksDeletes = [] as PrimaryKey[];
-
-	for (const entry of groupedPKsDiff) {
-		const { renamedOrMoved, created, deleted } = await resolverOf('pks')({
-			created: entry.inserted,
-			deleted: entry.deleted,
-		});
-
-		pksCreates.push(...created);
-		pksDeletes.push(...deleted);
-		pksRenames.push(...renamedOrMoved);
-	}
-
-	for (const rename of pksRenames) {
-		applyRename(rename.from, { name: rename.to.name, schema: rename.to.schema });
-	}
-
-	const diffFKs = diff(ddl1, ddl2, 'fks');
-	const groupedFKsDiff = groupDiffs(diffFKs);
-	const fksRenames = [] as { from: ForeignKey; to: ForeignKey }[];
-	const fksCreates = [] as ForeignKey[];
-	const fksDeletes = [] as ForeignKey[];
-
-	for (const entry of groupedFKsDiff) {
-		const { renamedOrMoved, created, deleted } = await resolverOf('fks')({
-			created: entry.inserted,
-			deleted: entry.deleted,
-		});
-
-		fksCreates.push(...created);
-		fksDeletes.push(...deleted);
-		fksRenames.push(...renamedOrMoved);
-	}
-
-	for (const rename of fksRenames) {
-		applyRename(rename.from, { name: rename.to.name, schema: rename.to.schema });
-	}
-
-	const policiesDiff = diff(ddl1, ddl2, 'policies');
-	const policiesDiffGrouped = groupDiffs(policiesDiff);
-
-	const policyRenames = [] as { from: Policy; to: Policy }[];
-	const policyCreates = [] as Policy[];
-	const policyDeletes = [] as Policy[];
-
-	for (const entry of policiesDiffGrouped) {
-		const { renamedOrMoved, created, deleted } = await resolverOf('policies')({
-			created: entry.inserted,
-			deleted: entry.deleted,
-		});
-
-		policyCreates.push(...created);
-		policyDeletes.push(...deleted);
-		policyRenames.push(...renamedOrMoved);
-	}
-
-	for (const rename of policyRenames) {
-		applyRename(rename.from, { name: rename.to.name, schema: rename.to.schema });
-	}
-
-	const viewsDiff = diff(ddl1, ddl2, 'views');
-
-	const { created: createdViews, deleted: deletedViews, renamedOrMoved: renamedOrMovedViews } = await resolverOf(
+	const { created: createdViews, deleted: deletedViews, renamed: renamedOrMovedViews } = await diffEntities(
+		ddl1,
+		ddl2,
 		'views',
-	)<View>({
-		created: viewsDiff.filter((it) => it.$diffType === 'create'),
-		deleted: viewsDiff.filter((it) => it.$diffType === 'drop'),
-	});
-
+		resolverOf,
+		renameDeltas,
+	);
 	const renamedViews = renamedOrMovedViews.filter((it) => it.from.name !== it.to.name);
 	const movedViews = renamedOrMovedViews.filter((it) => it.from.schema !== it.to.schema);
 
-	for (const it of renamedOrMovedViews) {
-		applyRename(it.from, { name: it.to.name, schema: it.to.schema });
-	}
-
-	// `delta(ddl1, ddl2, all)` must run before the statement code below deletes fields from the alter rows.
 	const all = diff.all(ddl1, ddl2);
-	const deltas: Delta[] = [...renameDeltas, ...delta(ddl1, ddl2, all)];
+	const deltas: Delta[] = [...renameDeltas, ...delta(ddl1, ddl2)];
 	const alters = all.filter((it): it is Extract<typeof it, { $diffType: 'alter' }> => it.$diffType === 'alter');
 
 	const jsonStatements: JsonStatement[] = [];
