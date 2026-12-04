@@ -25,10 +25,6 @@ on:
         required: true
       TIDB_CONNECTION_STRING:
         required: true
-      XATA_API_KEY:
-        required: true
-      XATA_BRANCH:
-        required: true
       LIBSQL_REMOTE_URL:
         required: true
       LIBSQL_REMOTE_TOKEN:
@@ -158,7 +154,7 @@ jobs:
             dbs: [mysql, postgres, postgres-postgis, postgres-vector]
           - shard: int:cockroach+int:cockroach-rqb
             dbs: [cockroach]
-          - shard: int:bun+int:seeder+int:mssql
+          - shard: int:bun+int:bun-vitest+int:seeder+int:mssql
             dbs: [postgres, postgres-vector, postgres-postgis, mysql, mssql]
           - shard: orm
             dbs: []
@@ -220,8 +216,6 @@ jobs:
           SKIP_EXTERNAL_DB_TESTS: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '1' || '' }}
           NEON_CONNECTION_STRING: ${{ secrets.NEON_CONNECTION_STRING }}
           TIDB_CONNECTION_STRING: ${{ secrets.TIDB_CONNECTION_STRING }}
-          XATA_API_KEY: ${{ secrets.XATA_API_KEY }}
-          XATA_BRANCH: ${{ secrets.XATA_BRANCH }}
           NETLIFY_DB_URL: ${{ secrets.NETLIFY_DB_URL }}
         run: bash .github/ci/run-shard.sh "${{ matrix.shard }}"
 

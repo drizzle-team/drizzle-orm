@@ -126,6 +126,9 @@ run_shard() {
 		# bun test's default 5 s per test and hook is too little for a busy runner: a hook cut off between dropping and
 		# recreating a schema fails every test after it.
 		int:bun) bun test --timeout 60000 ./tests/bun/ ;;
+		# The Vitest suites on Bun SQL (tests/bun-vitest/), with Vitest under the Bun runtime (vitest-bun.config.ts).
+		# Its databases are bun_db0-4 on PG_CONNECTION_STRING's server, with DRIZZLE_TEST_DB_PREFIX.
+		int:bun-vitest) pnpm --stream test:bun-vitest ;;
 		int:seeder) pnpm --stream test:seeder ;;
 		int:imports) pnpm --stream test:imports ;;
 		int:other) pnpm --stream test:other ;;

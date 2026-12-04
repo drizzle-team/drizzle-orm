@@ -9,6 +9,7 @@ import { EffectDrizzleQueryError, MigratorInitError } from '~/effect-core/errors
 import type { EffectLoggerShape } from '~/effect-core/logger.ts';
 import type { QueryEffectHKTBase } from '~/effect-core/query-effect.ts';
 import { entityKind } from '~/entity.ts';
+import type { MigrateError } from '~/errors.ts';
 import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
 import type { PgDialect } from '~/pg-core/dialect.ts';
 import { PgEffectPreparedQuery, PgEffectSession, type PgEffectTransaction } from '~/pg-core/effect/session.ts';
@@ -18,6 +19,7 @@ import { buildHttpMulti } from '~/postgres/http/utils.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { runEffectProgram } from '~/runtime/effect.ts';
 import type { Query, SQL } from '~/sql/sql.ts';
+import { pgEffectMigrationRunner } from '~/up-migrations/pg-effect.ts';
 import { migrate as migrateProgram } from '~/up-migrations/pg-program.ts';
 
 export type { EffectPostgresHttpQueryResultHKT };
@@ -247,7 +249,10 @@ export class EffectPostgresHttpSession<
 }
 
 /** What a migration runs on: the session of either HTTP database, which both have these the same */
-type HttpMigrationSession = Pick<EffectPostgresHttpSession<AnyRelations>, 'execute' | 'objects' | 'atomically'>;
+type HttpMigrationSession = Pick<
+	EffectPostgresHttpSession<AnyRelations>,
+	'execute' | 'objects' | 'transaction' | 'atomically'
+>;
 
 /**
  * The migrator of both HTTP databases, gateway and Neon. HTTP has no interactive transactions: the statements of a
@@ -260,16 +265,13 @@ export const migrateHttp = Effect.fn('migrate')(function*(
 	session: HttpMigrationSession,
 	config: MigrationConfig,
 ) {
+	// A `MigrateError` is a typed failure too
 	const initFailure = yield* runEffectProgram<
 		void | MigratorInitFailResponse,
-		Effect.Error<ReturnType<HttpMigrationSession['atomically']>>,
+		Effect.Error<ReturnType<HttpMigrationSession['atomically']>> | MigrateError,
 		never
 	>(() =>
-		migrateProgram(migrations, {
-			execute: (query) => session.execute(query),
-			objects: (query) => session.objects(query),
-			atomically: (statements) => session.atomically(statements),
-		}, config)
+		migrateProgram(migrations, pgEffectMigrationRunner(session, (statements) => session.atomically(statements)), config)
 	);
 
 	if (initFailure) return yield* new MigratorInitError({ exitCode: initFailure.exitCode });

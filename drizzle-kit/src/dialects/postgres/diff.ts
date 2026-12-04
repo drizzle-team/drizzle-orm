@@ -30,6 +30,14 @@ import { defaults, defaultsCommutative, isSerialType } from './grammar';
 import type { JsonAlterCheck, JsonAlterPrimaryKey, JsonRecreateIndex, JsonStatement } from './statements';
 import { prepareStatement } from './statements';
 
+// Decides whether an index statement runs CONCURRENTLY. CONCURRENTLY can't run inside a transaction block, so
+// generate marks a migration with such a statement to run without one. A recreated index is one decision for its
+// drop and create.
+export type ConcurrentlyResolver = (it: {
+	kind: 'create_index' | 'drop_index' | 'recreate_index';
+	index: Index;
+}) => Promise<boolean>;
+
 const columnKey = (it: { schema: string; table: string; name: string }) =>
 	JSON.stringify([it.schema, it.table, it.name]);
 
@@ -88,11 +96,15 @@ export const ddlDiff = async (
 	// Keeps the old name of a constraint whose generated name differs between the states, so no statement
 	// changes it. With false, the constraint is dropped and created with its new name.
 	keepGeneratedNames = true,
+	// Only generate asks. Push and the other callers run every index statement in the usual way.
+	concurrentlyResolver: ConcurrentlyResolver = async () => false,
 ): Promise<{
 	statements: JsonStatement[];
 	sqlStatements: string[];
 	groupedStatements: { jsonStatement: JsonStatement; sqlStatements: string[] }[];
 	deltas: Delta[];
+	// The statements can't run inside a transaction
+	noTransaction: boolean;
 }> => {
 	const ddl1Copy = createDDL();
 	for (const entity of ddl1.entities.list()) {
@@ -1150,6 +1162,17 @@ export const ddlDiff = async (
 	jsonStatements.push(...dropSequences);
 	jsonStatements.push(...dropSchemas);
 
+	// Asked in the order of the migration, once each statement is final
+	let noTransaction = false;
+	for (const statement of jsonStatements) {
+		if (statement.type === 'create_index' || statement.type === 'drop_index' || statement.type === 'recreate_index') {
+			if (await concurrentlyResolver({ kind: statement.type, index: statement.index })) {
+				statement.concurrently = true;
+				noTransaction = true;
+			}
+		}
+	}
+
 	const { groupedStatements, sqlStatements } = fromJson(jsonStatements);
 
 	return {
@@ -1157,5 +1180,6 @@ export const ddlDiff = async (
 		sqlStatements,
 		groupedStatements: groupedStatements,
 		deltas,
+		noTransaction,
 	};
 };

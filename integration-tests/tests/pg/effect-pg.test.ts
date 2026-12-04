@@ -20,6 +20,8 @@ import * as Predicate from 'effect/Predicate';
 import * as Redacted from 'effect/Redacted';
 import * as Result from 'effect/Result';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import * as PgDrizzleRc6 from 'ormRc6/effect-postgres';
+import { migrate as migrateOrmRc6 } from 'ormRc6/effect-postgres/migrator';
 import { Client as PgPeerClient } from 'pg';
 import { randomString } from '~/utils';
 import {
@@ -36,6 +38,7 @@ import {
 	withEmptyArrays,
 } from './all-types';
 import { DB, push, runCommonEffectPgTests } from './effect-common';
+import { effectMigratorTests } from './migrator-effect';
 import { relations } from './relations';
 import { usersMigratorTable } from './schema';
 import { normalizeDataWithDbCodecs } from './utils';
@@ -116,6 +119,12 @@ const createDB = <
 	);
 const TestLive = Layer.merge(PgClientLive, DBLive.pipe(Layer.provide(PgClientLive)));
 const usedSchema = 'effect_pg_test';
+
+// drizzle-orm 0.45 has no `effect-postgres`. rc.6 runs on the suite's own `PgClient`
+effectMigratorTests(TestLive, {
+	migrate,
+	migrateV1: (config) => PgDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
+});
 
 runCommonEffectPgTests({
 	testLayer: TestLive,

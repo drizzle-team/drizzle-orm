@@ -100,6 +100,8 @@ Examples:
 }
 ```
 
+For postgresql, when a `concurrently` hint (or the user, in a TTY) made an index statement run `CONCURRENTLY`, the `migration.sql` starts with `-- drizzle:no-transaction` and runs without a transaction. The envelope is the same. See [HINTS.md](./HINTS.md#concurrently).
+
 When `generate --fix-conflicts` (postgresql only) deletes migrations, the `ok` or `no_changes` envelope also has `deleted_migrations`: the migration folders that the fix deleted. `no_changes` then means that the remaining migrations already matched the schema, so the fix wrote no new migration. If some of them were custom migrations, `deleted_custom_migrations` lists those folders too. If the folder has no conflict, the fix deletes nothing, and the envelope has no `deleted_migrations`. With `--explain`, the fix deletes nothing. If the folder has conflicts, the envelope has `fix` in place of `deleted_migrations`. See [`--explain` in JSON mode](#--explain-in-json-mode) and [`check` conflicts](#check-conflicts).
 
 `generate --output json --explain` and `push --output json --explain` success (non-empty diff):
@@ -162,6 +164,11 @@ Example response (one item of each `MissingHint.type`):
       "kind": "table",
       "entity": ["public", "users"],
       "reason": "non_empty"
+    },
+    {
+      "type": "concurrently",
+      "kind": "create_index",
+      "entity": ["public", "users", "users_email_idx"]
     }
   ]
 }

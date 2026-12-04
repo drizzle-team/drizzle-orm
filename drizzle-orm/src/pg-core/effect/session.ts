@@ -5,12 +5,14 @@ import { EffectTransactionRollbackError } from '~/effect-core/errors.ts';
 import type { EffectLoggerShape } from '~/effect-core/logger.ts';
 import type { QueryEffectHKTBase, QueryEffectKind } from '~/effect-core/query-effect.ts';
 import { entityKind } from '~/entity.ts';
+import type { MigrateError } from '~/errors.ts';
 import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
 import type { QueryRuntimeHKT } from '~/query-builders/runtime.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import type { QueryRuntime } from '~/runtime/core.ts';
-import { effectMigrationRunner, runEffectProgram, tracedEffectQueryRuntime } from '~/runtime/effect.ts';
+import { runEffectProgram, tracedEffectQueryRuntime } from '~/runtime/effect.ts';
 import { type Query, type SQL, sql } from '~/sql/sql.ts';
+import { pgEffectMigrationRunner } from '~/up-migrations/pg-effect.ts';
 import { migrate as migrateProgram } from '~/up-migrations/pg-program.ts';
 import type { PgDialect } from '../dialect.ts';
 import {
@@ -195,12 +197,12 @@ export const migrate = Effect.fn('migrate')(function*<TEffectHKT extends QueryEf
 	config: string | MigrationConfig,
 ) {
 	// The shared Postgres migrator (`up-migrations/pg-program.ts`), run natively by Effect. What the async API
-	// returns as an init failure is a typed failure here
+	// returns as an init failure is a typed failure here, and so is a `MigrateError`
 	const initFailure = yield* runEffectProgram<
 		void | MigratorInitFailResponse,
-		TEffectHKT['error'] | SqlError,
+		TEffectHKT['error'] | SqlError | MigrateError,
 		TEffectHKT['context']
-	>(() => migrateProgram(migrations, effectMigrationRunner(session), config));
+	>(() => migrateProgram(migrations, pgEffectMigrationRunner(session), config));
 
 	if (initFailure) return yield* new MigratorInitError({ exitCode: initFailure.exitCode });
 });

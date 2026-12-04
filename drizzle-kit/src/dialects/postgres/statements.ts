@@ -196,12 +196,16 @@ export interface JsonRecreatePolicy {
 export interface JsonCreateIndex {
 	type: 'create_index';
 	index: Index;
+	// used in diff to know if statement is used in concurrent state
+	concurrently?: boolean;
 }
 
 export interface JsonRecreateIndex {
 	type: 'recreate_index';
 	index: Index;
 	diff: DiffEntities['indexes'];
+	// used in diff to know if statement is used in concurrent state
+	concurrently?: boolean;
 }
 
 export interface JsonCreateFK {
@@ -294,6 +298,8 @@ export interface JsonMoveTable {
 export interface JsonDropIndex {
 	type: 'drop_index';
 	index: Index;
+	// used in diff to know if statement is used in concurrent state
+	concurrently?: boolean;
 }
 
 export interface JsonRenameIndex {

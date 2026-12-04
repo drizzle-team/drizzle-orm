@@ -95,7 +95,13 @@ const dsqlDatabase = () => {
 };
 
 export const prepareNodePgDsql = async () => {
-	const client = new AuroraDSQLClient({ connectionString: dsqlUrl() });
+	const client = new AuroraDSQLClient({
+		connectionString: dsqlUrl(),
+		customCredentialsProvider: {
+			accessKeyId: process.env['AWS_ACCESS_KEY']!,
+			secretAccessKey: process.env['AWS_SECRET_ACCESS_KEY']!,
+		},
+	});
 	await client.connect();
 
 	await resetSchemas(async (sql) => retryOcc(async () => (await client.query(sql)).rows));
@@ -113,7 +119,14 @@ export const prepareNodePgDsql = async () => {
 };
 
 export const preparePostgresJsDsql = async () => {
-	const client: Sql = auroraDSQLPostgres(dsqlUrl(), { max: 1, onnotice: () => {} }) as Sql;
+	const client: Sql = auroraDSQLPostgres(dsqlUrl(), {
+		max: 1,
+		onnotice: () => {},
+		customCredentialsProvider: {
+			accessKeyId: process.env['AWS_ACCESS_KEY']!,
+			secretAccessKey: process.env['AWS_SECRET_ACCESS_KEY']!,
+		},
+	}) as Sql;
 
 	await resetSchemas(async (sql) => retryOcc(async () => await client.unsafe(sql) as any[]));
 

@@ -4,6 +4,7 @@ import { EffectTransactionRollbackError, MigratorInitError } from '~/effect-core
 import type { EffectLoggerShape } from '~/effect-core/logger.ts';
 import type { QueryEffectHKTBase, QueryEffectKind } from '~/effect-core/query-effect.ts';
 import { entityKind } from '~/entity.ts';
+import type { MigrateError } from '~/errors.ts';
 import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import type { QueryRuntime } from '~/runtime/core.ts';
@@ -136,10 +137,10 @@ export const migrate = Effect.fn('migrate')(function*<TEffectHKT extends QueryEf
 	config?: string | Omit<MigrationConfig, 'migrationsFolder'>,
 ) {
 	// The shared SQLite migrator (`up-migrations/sqlite-program.ts`), run natively by Effect. What the async API
-	// returns as an init failure is a typed failure here
+	// returns as an init failure is a typed failure here, and so is a `MigrateError`
 	const initFailure = yield* runEffectProgram<
 		void | MigratorInitFailResponse,
-		TEffectHKT['error'] | SqlError,
+		TEffectHKT['error'] | SqlError | MigrateError,
 		TEffectHKT['context']
 	>(() =>
 		migrateProgram(

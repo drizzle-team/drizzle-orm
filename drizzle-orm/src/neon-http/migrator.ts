@@ -1,5 +1,6 @@
-import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import type { MigratorInitFailResponse } from '~/migrator.ts';
 import { readMigrationFiles } from '~/migrator.ts';
+import type { MigrationConfig } from '~/migrator.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { runAsyncProgram } from '~/runtime/async.ts';
 import { migrate as migrateProgram } from '~/up-migrations/pg-program.ts';

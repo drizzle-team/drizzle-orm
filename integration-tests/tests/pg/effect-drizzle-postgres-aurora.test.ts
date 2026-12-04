@@ -20,6 +20,8 @@ import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Predicate from 'effect/Predicate';
 import * as Result from 'effect/Result';
+import * as PostgresAuroraDrizzleRc6 from 'ormRc6/postgres/effect/aurora';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/effect/aurora/migrator';
 import { Client as PgPeerClient } from 'pg';
 import { beforeAll } from 'vitest';
 import { randomString } from '~/utils';
@@ -41,7 +43,14 @@ import {
 	runCommonEffectPgTests,
 } from './effect-common';
 import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from './effect-unsupported-types';
-import { awsDataApiConfig, recreateDatabases, testDatabase } from './instrumentation';
+import {
+	awsDataApiConfig,
+	realDataApi,
+	recreateDatabases,
+	recreateRealDataApiDatabases,
+	testDatabase,
+} from './instrumentation';
+import { effectMigratorTests } from './migrator-effect';
 import { usersMigratorTable } from './schema';
 
 const DATABASE = testDatabase('db40');
@@ -56,7 +65,8 @@ const auroraClient = (config: { temporal?: 'string' } = {}) =>
 	createAuroraClient({
 		...awsDataApiConfig,
 		database: DATABASE,
-		endpoint: process.env['AWS_DATA_API_URL']!,
+		// On AWS the client uses the region's endpoint
+		endpoint: realDataApi ? undefined : process.env['AWS_DATA_API_URL']!,
 		...config,
 	});
 
@@ -94,7 +104,7 @@ const TestLive = Layer.merge(
 );
 
 beforeAll(async () => {
-	await recreateDatabases([DATABASE]);
+	await (realDataApi ? recreateRealDataApiDatabases([DATABASE]) : recreateDatabases([DATABASE]));
 	// local-data-api opens it's connection to a database on first use, which takes long enough to break timeouts
 	await auroraClient().query('select 1');
 });
@@ -378,4 +388,28 @@ runCommonEffectPgTests<DBTag | DrizzleAuroraClient.DrizzleAuroraClient>({
 				expect(migratorRes.failure.exitCode).toBe('databaseMigrations');
 			}));
 	},
+});
+
+/** The suite's database, with the client rc.6's driver looks up */
+const MigratorLive = Layer.merge(
+	ClientLive,
+	Layer.effect(CommonDB, PostgresAuroraDrizzle.makeWithDefaults({ relations: commonRelations })).pipe(
+		Layer.provide(ClientLive),
+	),
+);
+
+// drizzle-orm 0.45 has no `postgres/effect/aurora`. rc.6 runs on the Data API client of `ClientLive`
+effectMigratorTests(MigratorLive, {
+	migrate,
+	migrateV1: (config) =>
+		PostgresAuroraDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
+	// local-data-api runs every statement in a transaction, a request without a `transactionId` too: it turns autocommit
+	// off and commits after the statement. Postgres refuses `CREATE INDEX CONCURRENTLY` inside a transaction block, so
+	// these migrations without a transaction fail there. The real Data API commits each such statement on its own
+	skipTests: realDataApi ? [] : [
+		'migrator : applied migrations are recorded, second run does nothing',
+		'migrator : CONCURRENTLY with the directive',
+		'migrator : failure stores how far the migration got. and next run continues after the last applied statement',
+		'migrator : merged migration in the middle runs before the partially applied one continues',
+	],
 });

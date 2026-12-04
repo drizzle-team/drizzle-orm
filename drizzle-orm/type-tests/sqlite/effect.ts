@@ -27,6 +27,7 @@ import { make, makeWithDefaults } from '~/effect-sqlite-node/index.ts';
 import { migrate } from '~/effect-sqlite-node/migrator.ts';
 import type { EffectSQLiteWasmDatabase } from '~/effect-sqlite-wasm/index.ts';
 import { makeWithDefaults as makeWasmWithDefaults } from '~/effect-sqlite-wasm/index.ts';
+import type { MigrateError } from '~/errors.ts';
 import type { EmptyRelations } from '~/relations.ts';
 import { eq } from '~/sql/expressions/index.ts';
 import { SQLiteEffectDatabase } from '~/sqlite-core/effect/db.ts';
@@ -311,7 +312,7 @@ declare const db: EffectSQLiteNodeDatabase<Record<string, never>>;
 	Expect<
 		Equal<
 			MigrateEffect,
-			Effect.Effect<undefined, SqlError | EffectDrizzleQueryError | MigratorInitError, never>
+			Effect.Effect<undefined, SqlError | EffectDrizzleQueryError | MigratorInitError | MigrateError, never>
 		>
 	>;
 }

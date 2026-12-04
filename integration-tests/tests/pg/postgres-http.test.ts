@@ -4,6 +4,8 @@ import { boolean, getTableConfig, integer, jsonb, pgTable, serial, text, timesta
 import { drizzle as drizzleHttp, type PostgresHttpDatabase } from 'drizzle-orm/postgres/http';
 import { migrate } from 'drizzle-orm/postgres/http/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres/http';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/http/migrator';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import {
@@ -22,6 +24,7 @@ import {
 } from './all-types';
 import { tests } from './common';
 import { postgresHttpTest as test } from './instrumentation';
+import { tests as migratorTests } from './migrator';
 import { usersMigratorTable } from './schema';
 
 const skips = [
@@ -45,6 +48,11 @@ const skips = [
 ];
 
 tests(test, skips);
+// drizzle-orm 0.45 has no `postgres/http`
+migratorTests(test, {
+	migrate,
+	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
 
 // https://github.com/drizzle-team/drizzle-orm/issues/661
 test('raw db.execute type matches returned data', async ({ db: fixtureDb }) => {
@@ -257,7 +265,7 @@ describe('migrator', () => {
 		rmSync(migrationDir, { recursive: true });
 	});
 
-	test('migrator : a failing migration leaves nothing applied', async ({ db }) => {
+	test('migrator : a failing migration leaves broken unapplied', async ({ db }) => {
 		await db.execute(sql`drop schema if exists "drizzle" cascade;`);
 		await db.execute(sql`drop table if exists http_mig_ok`);
 
@@ -277,12 +285,12 @@ describe('migrator', () => {
 		const present = await db.execute<{ present: boolean }>(
 			sql`select to_regclass('public.http_mig_ok') is not null as present`,
 		);
-		expect(present.rows[0]!.present).toBe(false);
+		expect(present.rows[0]!.present).toBe(true);
 
 		const applied = await db.execute<{ n: number }>(
 			sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
 		);
-		expect(applied.rows[0]!.n).toBe(0);
+		expect(applied.rows[0]!.n).toBe(1);
 
 		await db.execute(sql`drop schema "drizzle" cascade`);
 		rmSync(migrationDir, { recursive: true });

@@ -10,10 +10,7 @@ export const GET_VERSION_FOR = {
 		return 0;
 	},
 	pg: (columns: string[]): number => {
-		if (columns.includes('name')) return 1;
-		return 0;
-	},
-	effect: (columns: string[]): number => {
+		if (columns.includes('applied_statements')) return 2;
 		if (columns.includes('name')) return 1;
 		return 0;
 	},
@@ -45,6 +42,32 @@ export interface MigrationRunner {
 	objects(query: SQL, columns: string[]): unknown;
 	/** Runs the statements so that all of them apply or none: in a transaction, or the driver's equivalent */
 	atomically(statements: SQL[]): unknown;
+}
+
+export interface PGMigrationRunner extends MigrationRunner {
+	/**
+	 * `false` where `atomically` can't apply several statements all or none, and runs them one by one (DSQL: one DDL
+	 * statement per transaction). Every migration then runs statement by statement, so a failed one continues from the
+	 * failed statement on the next run
+	 */
+	atomic?: boolean;
+	/** The types of the migrations table's columns that differ by database: `id` is `serial`, or `integer` on DSQL */
+	tableSchema: { id: SQL };
+	/** Where the database has no sequences (DSQL): the next `id` of the migrations table, as a value of an insert */
+	nextId?(table: SQL): SQL;
+	/**
+	 * The driver's error inside a query error of this runner's runtime, for its message. Not needed where the query
+	 * error's `cause` is already the driver's error (`DrizzleQueryError`)
+	 */
+	errorCause?(error: unknown): unknown;
+}
+
+/** The database's own message of a failed statement: the innermost error of the `cause` chain */
+export function databaseErrorMessage(error: unknown): string {
+	let current = error;
+
+	while (current instanceof Error && current.cause instanceof Error) current = current.cause;
+	return current instanceof Error ? current.message : String(current);
 }
 
 /** Gives the rows of an array-mode query as objects of `columns` */

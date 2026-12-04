@@ -11,6 +11,7 @@ import { QueryEffectHKTBase } from '~/effect-core/query-effect.ts';
 import type { EffectMysql2Database, EffectMysql2RawExecuteResult } from '~/effect-mysql2/index.ts';
 import { make, makeWithDefaults } from '~/effect-mysql2/index.ts';
 import { migrate } from '~/effect-mysql2/migrator.ts';
+import type { MigrateError } from '~/errors.ts';
 import { MySqlEffectDatabase } from '~/mysql-core/effect/db.ts';
 import { MySqlQueryResultHKT } from '~/mysql-core/session.ts';
 import type { EmptyRelations } from '~/relations.ts';
@@ -210,7 +211,7 @@ declare const db: EffectMysql2Database<Record<string, never>>;
 	Expect<
 		Equal<
 			MigrateEffect,
-			Effect.Effect<undefined, SqlError | EffectDrizzleQueryError | MigratorInitError, never>
+			Effect.Effect<undefined, SqlError | EffectDrizzleQueryError | MigratorInitError | MigrateError, never>
 		>
 	>;
 }

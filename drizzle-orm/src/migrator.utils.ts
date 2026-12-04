@@ -4,7 +4,13 @@ export interface MigrationMeta {
 	hash: string;
 	bps: boolean;
 	name: string;
+	/** The file starts with {@link NO_TRANSACTION_DIRECTIVE}: its statements run one by one, without a transaction */
+	noTransaction?: boolean;
+	/** Hashes of the statements of a migration without a transaction, as `st<num>:<sha256>` */
+	statementHashes?: string[];
 }
+
+export const NO_TRANSACTION_DIRECTIVE = '-- drizzle:no-transaction';
 
 export function formatToMillis(dateStr: string): number {
 	const year = parseInt(dateStr.slice(0, 4), 10);
@@ -19,12 +25,21 @@ export function formatToMillis(dateStr: string): number {
 
 export function getMigrationsToRun(params: {
 	localMigrations: MigrationMeta[];
-	dbMigrations: { id: number; hash: string; created_at: string; name: string | null }[];
+	dbMigrations: {
+		id: number;
+		hash: string;
+		created_at: string;
+		name: string | null;
+		/** Not null while a migration without a transaction is partially applied */
+		applied_statements?: string[] | null;
+	}[];
 }): MigrationMeta[] {
 	const { localMigrations, dbMigrations } = params;
 
+	// A partially applied migration has to run again, to continue from its next statement
+	// find db migrations that only have applied_statements. that means we filter only fully applied migrations
 	const dbNamesSet = new Set(
-		dbMigrations.map((m) => m.name).filter((n): n is string => n !== null),
+		dbMigrations.filter((m) => !m.applied_statements).map((m) => m.name).filter((n): n is string => n !== null),
 	);
 	return localMigrations.filter((lm) => !lm.name || !dbNamesSet.has(lm.name));
 }
