@@ -7,13 +7,13 @@ import { join } from 'path';
 import { footprintsOf } from '../../dialects/cockroach/commutativity';
 import { cockroachToRelationsPull, createDDL, interimToDDL } from '../../dialects/cockroach/ddl';
 import { ddlDiff } from '../../dialects/cockroach/diff';
-import { assertHistory, cockroachFolder } from '../../dialects/cockroach/folder';
+import { cockroachFormat } from '../../dialects/cockroach/format';
 import { fromDatabaseForDrizzle } from '../../dialects/cockroach/introspect';
 import { ddlToTypeScript as cockroachSequenceSchemaToTypeScript } from '../../dialects/cockroach/typescript';
 import type { EntityFilter } from '../../dialects/pull-utils';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
 import { baseSnapshot } from '../../folder/delta-format';
-import { readEntries } from '../../folder/history';
+import { assertHistory, readEntries } from '../../folder/history';
 import { originUUID } from '../../utils';
 import type { DB } from '../../utils';
 import type { prepareCockroach } from '../connections';
@@ -40,7 +40,7 @@ export const handle = async (
 	db?: Awaited<ReturnType<typeof prepareCockroach>>,
 ) => {
 	const entries = readEntries(out);
-	assertHistory(entries);
+	assertHistory(entries, cockroachFormat);
 	const snapshots = entries.map((it) => it.path);
 
 	if (!db) {
@@ -94,7 +94,7 @@ export const handle = async (
 			'push',
 		);
 
-		const header = { version: cockroachFolder.version, dialect: cockroachFolder.snapshotDialect, id: randomUUID() };
+		const header = { version: cockroachFormat.version, dialect: cockroachFormat.snapshotDialect, id: randomUUID() };
 		({ snapshotPath, migrationPath } = writeResult({
 			snapshot: baseSnapshot(header, [originUUID], footprintsOf(groupedStatements), ddl2.entities.list()),
 			sqlStatements,

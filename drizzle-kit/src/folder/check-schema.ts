@@ -1,4 +1,7 @@
-import { combinedState, type FolderDialect, leafFolders, type MigrationsFolder, type State } from './history';
+import type { SchemaSource } from '../dialects/postgres/drizzle';
+import { mockResolver } from '../utils/mocks';
+import type { DeltaFormat } from './delta-format';
+import { combinedState, leafFolders, type MigrationsFolder } from './history';
 import type { FolderSnapshot } from './reconstruct';
 
 // A warning that `check` reports about the schema. `schema_changed` and `merge_needed` mean that generate would
@@ -8,28 +11,28 @@ export type CheckWarning = { kind: 'schema_changed' | 'merge_needed' | 'not_comp
 // Compares the schema with a migrations folder that already passed `check`, and returns the warnings for the `ok`
 // result of `check`. The schema matches the folder when generate would write no SQL. A schema problem must not
 // fail `check`, so every failure here becomes a `not_compared` warning.
-export const schemaWarnings = async <TState extends State>(options: {
-	migrations: MigrationsFolder<FolderSnapshot>;
-	folder: FolderDialect<TState>;
-	// Loads the schema and converts it to a state. `ddl` is null when the schema has errors.
-	loadSchema: () => Promise<{ ddl: TState | null; errors: unknown[] }>;
-	diff: (from: TState, to: TState) => Promise<{ sqlStatements: string[] }>;
-}): Promise<CheckWarning[]> => {
+export const schemaWarnings = async (
+	migrations: MigrationsFolder<FolderSnapshot>,
+	format: DeltaFormat,
+	filenames: string[],
+	schemaSource?: SchemaSource,
+): Promise<CheckWarning[]> => {
 	const notCompared = (reason: string): CheckWarning[] => [{
 		kind: 'not_compared',
 		message: `The schema was not compared with the migrations, because ${reason}`,
 	}];
 	const explain = 'Run drizzle-kit generate --explain to see the difference, and drizzle-kit generate to write';
 	try {
-		const { ddl: ddlCur, errors } = await options.loadSchema();
+		const { ddl: ddlCur, errors } = await format.loadSchema(filenames, schemaSource);
 		if (!ddlCur || errors.length > 0) {
 			return notCompared('the schema has errors. Run drizzle-kit generate to see them.');
 		}
 
-		const { sqlStatements } = await options.diff(combinedState(options.migrations, options.folder), ddlCur);
+		const ddlPrev = combinedState(migrations, format);
+		const { sqlStatements } = await format.diff(ddlPrev, ddlCur, () => mockResolver(new Set()));
 		if (sqlStatements.length === 0) return [];
 
-		const leaves = leafFolders(options.migrations);
+		const leaves = leafFolders(migrations);
 		if (leaves.length === 0) {
 			return [{
 				kind: 'schema_changed',

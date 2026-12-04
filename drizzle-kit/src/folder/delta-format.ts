@@ -1,8 +1,14 @@
 import type { Footprint } from '../commutativity/engine';
 import { normalizeDDL } from '../dialects/ddl-canonical';
 import { type DDL, type Def, type Delta, parseEntityKey, type Row } from '../dialects/dialect';
+import type { SchemaSource } from '../dialects/postgres/drizzle';
 import { array, validator } from '../dialects/simpleValidator';
+import type { SchemaMetadata } from '../dialects/utils';
+import type { Dialect } from '../utils/schemaValidator';
 import type { ValidationResult } from '../utils/utils-node';
+import type { OldSnapshot, RenameResolverOf } from './convert';
+import type { State } from './history';
+import type { FolderSnapshot } from './reconstruct';
 
 // The shape of a snapshot of the delta format. `version` and `dialect` are literal types of a dialect, and the
 // entity rows come from its DDL.
@@ -29,6 +35,49 @@ export type DiffSnapshot<TVersion extends string, TDialect extends string> = {
 export type DeltaSnapshot<TRow, TVersion extends string, TDialect extends string> =
 	| BaseSnapshot<TRow, TVersion, TDialect>
 	| DiffSnapshot<TVersion, TDialect>;
+
+type Grouped<TStatement> = { jsonStatement: TStatement; sqlStatements: string[] }[];
+
+// Everything that the shared commands need from a dialect with the delta format. The registry maps each dialect
+// to its description, and generate, check, up and the history rules take it. The schema loader and the diff
+// import their modules inside the function, because the CLI loads the registry before it checks that
+// drizzle-orm is installed. The defaults erase the types of a dialect, for the registry and the history rules.
+export type DeltaFormat<TState extends State = any, TStatement = any> = {
+	dialect: Dialect;
+	// The `dialect` and the `version` fields of a snapshot.
+	snapshotDialect: 'postgres' | 'mysql' | 'sqlite' | 'singlestore' | 'mssql' | 'cockroach';
+	version: string;
+	fromEntities: (entities: Row[]) => TState;
+	validate: (snapshot: object) => ValidationResult;
+	footprintsOf: (grouped: Grouped<TStatement>) => Footprint[];
+	// Runs the diff of the dialect. `keepGeneratedNames` is the option of the same name of a diff that has it.
+	diff: (
+		from: TState,
+		to: TState,
+		resolverOf: RenameResolverOf,
+		metadata?: SchemaMetadata,
+		keepGeneratedNames?: boolean,
+	) => Promise<
+		{ sqlStatements: string[]; groupedStatements: Grouped<TStatement>; statements: TStatement[]; deltas: Delta[] }
+	>;
+	// Converts the schema files to a state, with the errors and the warnings as text. A dialect that reads
+	// `schemaSource` loads it in place of the files. `ddl` is null when `stage` failed.
+	loadSchema: (filenames: string[], schemaSource?: SchemaSource) => Promise<
+		{ stage: string; ddl: TState | null; metadata: SchemaMetadata; errors: string[]; warnings: string[] }
+	>;
+	// The conversion of the last format that stores the full state in `ddl`.
+	up: {
+		oldVersion: string;
+		// Reads a snapshot that the status check did not reject. It gives undefined for a file that does not have
+		// the shape of its format, because the status check reads only the version of an older file.
+		readSnapshot: (raw: any) => OldSnapshot<Row> | undefined;
+		convert: (files: { folder: string; snapshot: OldSnapshot<Row> }[]) => Promise<FolderSnapshot[]>;
+		// Gives the rows of an old snapshot with the generated names that `state` holds, when the two can differ.
+		normalizeRows?: (rows: Row[], state: TState) => Row[];
+		// Gives the reason and the fix for an error of `convert` that only this dialect throws.
+		describeError?: (e: unknown) => { reason: string; fix: string } | undefined;
+	};
+};
 
 const isStringList = (it: unknown): it is string[] =>
 	Array.isArray(it) && it.every((value) => typeof value === 'string');

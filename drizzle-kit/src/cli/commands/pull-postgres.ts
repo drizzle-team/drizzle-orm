@@ -7,14 +7,14 @@ import { join } from 'path';
 import { footprintsOf } from '../../dialects/postgres/commutativity';
 import { createDDL, interimToDDL, postgresToRelationsPull } from '../../dialects/postgres/ddl';
 import { ddlDiff } from '../../dialects/postgres/diff';
-import { assertHistory, postgresFolder } from '../../dialects/postgres/folder';
+import { postgresFormat } from '../../dialects/postgres/format';
 import { fromDatabaseForDrizzle } from '../../dialects/postgres/introspect';
 import { splitPulledProcedures } from '../../dialects/postgres/procedures/model';
 import { ddlToTypeScript as postgresSchemaToTypeScript } from '../../dialects/postgres/typescript';
 import type { EntityFilter } from '../../dialects/pull-utils';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
 import { baseSnapshot } from '../../folder/delta-format';
-import { readEntries } from '../../folder/history';
+import { assertHistory, readEntries } from '../../folder/history';
 import { originUUID } from '../../utils';
 import type { DB } from '../../utils';
 import type { preparePostgresDB } from '../connections';
@@ -44,7 +44,7 @@ export const handle = async (
 	db?: Awaited<ReturnType<typeof preparePostgresDB>>,
 ) => {
 	const entries = readEntries(out);
-	assertHistory(entries);
+	assertHistory(entries, postgresFormat);
 	const snapshots = entries.map((it) => it.path);
 
 	if (!db) {
@@ -114,7 +114,7 @@ export const handle = async (
 			'push',
 		);
 
-		const header = { version: postgresFolder.version, dialect: postgresFolder.snapshotDialect, id: randomUUID() };
+		const header = { version: postgresFormat.version, dialect: postgresFormat.snapshotDialect, id: randomUUID() };
 		({ snapshotPath, migrationPath } = writeResult({
 			snapshot: baseSnapshot(header, [originUUID], footprintsOf(groupedStatements), ddl2.entities.list()),
 			sqlStatements,

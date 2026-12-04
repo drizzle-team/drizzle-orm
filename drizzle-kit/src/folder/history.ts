@@ -1,10 +1,10 @@
 import { readFileSync } from 'fs';
 import { basename, dirname } from 'path';
 import { CheckCliError, type DrizzleCliErrorMeta } from '../cli/errors';
-import type { DDL, Row } from '../dialects/dialect';
+import type { DDL } from '../dialects/dialect';
 import { originUUID } from '../utils';
-import type { Dialect } from '../utils/schemaValidator';
-import { assertSnapshotStatus, prepareOutFolder, type ValidationResult } from '../utils/utils-node';
+import { assertSnapshotStatus, prepareOutFolder } from '../utils/utils-node';
+import type { DeltaFormat } from './delta-format';
 import { type FolderSnapshot, KeyCollisionError, reconstruct, startingState } from './reconstruct';
 
 export type State = Pick<DDL, 'entities' | 'key' | '_'>;
@@ -24,16 +24,6 @@ export type MigrationsFolder<TSnapshot> = {
 	// In reverse folder-name order. generate uses this list as the parents of the next snapshot, and the first
 	// parent of a merge must be the leaf with the newest folder name.
 	leafIds: string[];
-};
-
-// What the history rules need to know about a dialect. `snapshotDialect` and `version` are the `dialect` and
-// `version` fields of a snapshot, and `fromEntities` builds a state from the rows of a base snapshot.
-export type FolderDialect<TState extends State> = {
-	dialect: Dialect;
-	snapshotDialect: string;
-	version: string;
-	validate: (snapshot: object) => ValidationResult;
-	fromEntities: (entities: Row[]) => TState;
 };
 
 // Tells whether migration `folder` runs after `parent`. migrate sorts the folders with localeCompare, and
@@ -62,13 +52,13 @@ type Header = { id: string; prevIds: string[]; dialect: unknown; type: unknown }
 
 // Tells whether a parsed file has the fields that the history rules read: an id, the dialect of the folder and
 // the list of parents.
-const hasHeader = (raw: any, { snapshotDialect }: FolderDialect<State>): raw is Header =>
+const hasHeader = (raw: any, { snapshotDialect }: DeltaFormat): raw is Header =>
 	typeof raw?.id === 'string' && raw.dialect === snapshotDialect && Array.isArray(raw.prevIds);
 
 // Throws when the history of the folder is broken: a missing parent, no base snapshot or two of them, or a
 // migration that sorts before its parent. The status check reports a file of another dialect or of an older
 // format.
-export const assertHistory = (entries: FolderEntry[], description: FolderDialect<State>) => {
+export const assertHistory = (entries: FolderEntry[], description: DeltaFormat) => {
 	const nodes = entries.flatMap(({ raw, ...file }) =>
 		hasHeader(raw, description) ? [{ ...file, id: raw.id, prevIds: raw.prevIds, type: raw.type }] : []
 	);
@@ -112,9 +102,9 @@ export const assertHistory = (entries: FolderEntry[], description: FolderDialect
 
 // Turns the entries into snapshot files. It throws the status error for the first entry that is not a valid
 // snapshot of the dialect.
-export const validFiles = <TSnapshot>(
+export const validFiles = <TSnapshot = FolderSnapshot>(
 	entries: FolderEntry[],
-	{ validate }: FolderDialect<State>,
+	{ validate }: DeltaFormat,
 ): FolderFile<TSnapshot>[] => {
 	return entries.map(({ folder, path, raw }) => {
 		assertSnapshotStatus(path, typeof raw === 'object' && raw !== null ? validate(raw).status : 'malformed');
@@ -146,7 +136,7 @@ export const readEntries = (out: string): FolderEntry[] =>
 // comes first, then the history rules, then the status of each file.
 export const readFolder = <TSnapshot extends FolderSnapshot>(
 	out: string,
-	description: FolderDialect<State>,
+	description: DeltaFormat,
 ): MigrationsFolder<TSnapshot> => {
 	const entries = readEntries(out);
 	assertHistory(entries, description);
@@ -179,7 +169,7 @@ const fileOf = <TSnapshot>(migrations: MigrationsFolder<TSnapshot>, id: string) 
 export const stateOf = <TSnapshot extends FolderSnapshot, TState extends State>(
 	migrations: MigrationsFolder<TSnapshot>,
 	id: string,
-	{ fromEntities }: FolderDialect<TState>,
+	{ fromEntities }: DeltaFormat<TState>,
 ): TState => {
 	try {
 		return reconstruct(migrations.snapshots, id, fromEntities);
@@ -196,7 +186,7 @@ export const stateOf = <TSnapshot extends FolderSnapshot, TState extends State>(
 // several leaves.
 export const combinedState = <TSnapshot extends FolderSnapshot, TState extends State>(
 	migrations: MigrationsFolder<TSnapshot>,
-	description: FolderDialect<TState>,
+	description: DeltaFormat<TState>,
 ): TState => {
 	// `stateOf` checks each leaf on its own. `startingState` applies the deltas of the other leaves to the state
 	// of the first leaf, so it can succeed although one of the other leaves does not reconstruct.
