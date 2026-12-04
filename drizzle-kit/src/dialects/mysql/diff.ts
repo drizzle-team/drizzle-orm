@@ -198,6 +198,22 @@ export const ddlDiff = async (
 		.filter((it) => !createdTables.some((x) => x.name === it.table))
 		.map((it) => prepareStatement('create_check', { check: it }));
 
+	// MySQL refuses to rename a column while a check uses it. The check text cannot tell reliably
+	// which columns it uses: MySQL returns non-ASCII names in it double-encoded.
+	// So every check of the table that keeps its name is dropped before the rename and created again after it
+	for (const rename of columnRenames) {
+		for (const check of ddl1.checks.list({ table: rename.from.table })) {
+			const next = ddl2.checks.one({ table: check.table, name: check.name });
+			if (!next) continue;
+			if (dropCheckStatements.some((it) => it.table === check.table && it.constraint === check.name)) continue;
+
+			dropCheckStatements.push(
+				prepareStatement('drop_constraint', { constraint: check.name, table: check.table, dropAutoIndex: false }),
+			);
+			createCheckStatements.push(prepareStatement('create_check', { check: next }));
+		}
+	}
+
 	const createIndexesStatements = indexesDiff.filter((it) => it.$diffType === 'create')
 		.filter((it) => !it.isUnique || !createdTables.some((x) => x.name === it.table))
 		.map((it) => prepareStatement('create_index', { index: it }));
@@ -364,13 +380,13 @@ export const ddlDiff = async (
 			...dropTableStatements,
 			...renameTableStatements,
 
+			...dropCheckStatements,
+
 			...renameColumnsStatement,
 
 			...dropViewStatements,
 			...renameViewStatements,
 			...alterViewStatements,
-
-			...dropCheckStatements,
 
 			...dropIndexeStatements,
 			...dropPKStatements,
