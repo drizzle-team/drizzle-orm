@@ -542,6 +542,7 @@ test('table config: primary keys name', async () => {
 	expect(tableConfig.primaryKeys[0]!.getName()).toBe('custom_pk');
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/5779
 test('select all fields', async () => {
 	const now = Date.now();
 
@@ -839,6 +840,32 @@ test('json insert', async () => {
 		.from(usersTable);
 
 	expect(result).toEqual([{ id: 1, name: 'John', jsonb: ['foo', 'bar'] }]);
+});
+
+// A `json` column keeps the text it is given: the order of keys, and keys that repeat. `jsonb` sorts the keys.
+// A value sent as a `jsonb` parameter is parsed as `jsonb` first and only then cast to `json`, so it reaches
+// the `json` column with its keys already sorted
+test('a json column keeps the order of keys', async () => {
+	const jsonOrderTable = pgTable('jsontest', {
+		id: serial('id').primaryKey(),
+		json: json('json').notNull(),
+		jsonb: jsonb('jsonb').notNull(),
+	});
+
+	const value = { b: 1, a: 2, nested: { z: 1, y: 2 } };
+	await db.insert(jsonOrderTable).values({ json: value, jsonb: value });
+
+	const [stored] = await db
+		.select({ json: sql<string>`${jsonOrderTable.json}::text`, jsonb: sql<string>`${jsonOrderTable.jsonb}::text` })
+		.from(jsonOrderTable);
+	console.log('stored', stored);
+	expect(stored).toStrictEqual({
+		json: '{"b":1,"a":2,"nested":{"z":1,"y":2}}',
+		jsonb: '{"a": 2, "b": 1, "nested": {"y": 2, "z": 1}}',
+	});
+
+	const [row] = await db.select({ json: jsonOrderTable.json }).from(jsonOrderTable);
+	expect(Object.keys(row!.json as object)).toStrictEqual(['b', 'a', 'nested']);
 });
 
 test('char insert', async () => {
@@ -4421,13 +4448,10 @@ test('limit 0', async () => {
 });
 
 test('limit -1', async () => {
-	await db.insert(usersTable).values({ name: 'John' });
-	const users = await db
-		.select()
-		.from(usersTable)
-		.limit(-1);
-
-	expect(users.length).toBeGreaterThan(0);
+	// A negative limit isn't dropped: it reaches the database, which rejects it
+	const query = db.select().from(usersTable).limit(-1);
+	expect(query.toSQL().params).toStrictEqual([-1]);
+	await expect(query.execute()).rejects.toThrow();
 });
 
 test('Object keys as column names', async () => {
