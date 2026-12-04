@@ -560,8 +560,8 @@ importers:
         specifier: 4.1.4
         version: 4.1.4(@effect/wa-sqlite@0.1.2)(effect@4.1.4)
       '@electric-sql/pglite':
-        specifier: ^0.5.15
-        version: 0.5.17
+        specifier: 0.5.15
+        version: 0.5.15
       '@libsql/client':
         specifier: ^0.10.0
         version: 0.10.0(bufferutil@4.0.8)(utf-8-validate@6.0.3)
@@ -781,8 +781,8 @@ importers:
         specifier: ^22.5.4
         version: 22.20.7
       '@types/pg':
-        specifier: ^8.11.6
-        version: 8.23.1
+        specifier: 8.11.6
+        version: 8.11.6
       '@types/uuid':
         specifier: ^10.0.0
         version: 10.0.0
@@ -814,11 +814,11 @@ importers:
         specifier: ^11.0.1
         version: 11.0.3(supports-color@10.2.2)
       mysql2:
-        specifier: ^3.14.1
-        version: 3.24.6(@types/node@22.20.7)
+        specifier: 3.14.1
+        version: 3.14.1
       pg:
-        specifier: ^8.12.0
-        version: 8.23.1
+        specifier: 8.12.0
+        version: 8.12.0
       tslib:
         specifier: ^2.7.0
         version: 2.9.1
@@ -875,7 +875,7 @@ importers:
         version: 3.1179.0
       '@aws/aurora-dsql-node-postgres-connector':
         specifier: ^0.1.9
-        version: 0.1.9(pg-connection-string@2.14.1)(pg@8.23.1)
+        version: 0.1.9(pg-connection-string@2.14.1)(pg@8.11.0)
       '@aws/aurora-dsql-postgresjs-connector':
         specifier: ^0.3.0
         version: 0.3.1(postgres@4.1.1)
@@ -1006,16 +1006,16 @@ importers:
         specifier: ^7.3.1
         version: 7.3.1
       mssql:
-        specifier: ^11.0.1
-        version: 11.0.3(supports-color@10.2.2)
+        specifier: 11.0.1
+        version: 11.0.1(supports-color@10.2.2)
       mysql2:
-        specifier: ^3.14.1
-        version: 3.24.6(@types/node@25.9.12)
+        specifier: 3.14.1
+        version: 3.14.1
       pg:
-        specifier: ^8.11.0
-        version: 8.23.1
+        specifier: 8.11.0
+        version: 8.11.0
       postgres:
-        specifier: ^4.1.1
+        specifier: 4.1.1
         version: 4.1.1
       source-map-support:
         specifier: ^0.5.21
@@ -1062,7 +1062,7 @@ importers:
         version: 0.10.0
       '@netlify/db':
         specifier: ^0.4.0
-        version: 0.4.0(@cloudflare/workers-types@4.20260702.1)(@electric-sql/pglite@0.5.15)(@libsql/client@0.10.0(bufferutil@4.0.8)(utf-8-validate@6.0.3))(@neondatabase/serverless@0.10.0)(@op-engineering/op-sqlite@17.2.0(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1))(@planetscale/database@1.20.2)(@tidbcloud/serverless@0.1.1)(@vercel/postgres@0.8.0)(better-sqlite3@13.0.3)(bufferutil@4.0.8)(bun-types@1.4.5)(mysql2@3.24.6(@types/node@25.9.12))(pg@8.23.1)(postgres@4.1.1)(utf-8-validate@6.0.3)
+        version: 0.4.0(@cloudflare/workers-types@4.20260702.1)(@electric-sql/pglite@0.5.15)(@libsql/client@0.10.0(bufferutil@4.0.8)(utf-8-validate@6.0.3))(@neondatabase/serverless@0.10.0)(@op-engineering/op-sqlite@17.2.0(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1))(@planetscale/database@1.20.2)(@tidbcloud/serverless@0.1.1)(@vercel/postgres@0.8.0)(better-sqlite3@13.0.3)(bufferutil@4.0.8)(bun-types@1.4.5)(mysql2@3.14.1)(pg@8.11.0)(postgres@4.1.1)(utf-8-validate@6.0.3)
       '@originjs/vite-plugin-commonjs':
         specifier: ^1.0.3
         version: 1.0.3
@@ -1085,8 +1085,8 @@ importers:
         specifier: ^25.4.0
         version: 25.9.12
       '@types/pg':
-        specifier: ^8.10.1
-        version: 8.23.1
+        specifier: 8.10.1
+        version: 8.10.1
       '@types/sql.js':
         specifier: ^1.4.4
         version: 1.16.1
@@ -1107,13 +1107,13 @@ importers:
         version: 1.15.0
       kit031:
         specifier: npm:drizzle-kit@0.31.11
-        version: drizzle-kit@0.31.11(e8a34792669877c903ace67049c935fc)
+        version: drizzle-kit@0.31.11(a3a568e32e2af83b357712da41f39a00)
       orm045:
         specifier: npm:drizzle-orm@0.45.4
-        version: drizzle-orm@0.45.4(e8a34792669877c903ace67049c935fc)
+        version: drizzle-orm@0.45.4(a3a568e32e2af83b357712da41f39a00)
       ormRc6:
         specifier: npm:drizzle-orm@1.0.0-rc.6
-        version: drizzle-orm@1.0.0-rc.6(59bfcf26ab00a1cd1b426acae321762f)
+        version: drizzle-orm@1.0.0-rc.6(86acc1738e5ce7c4a768eaa44a8e0cdb)
       ts-node:
         specifier: ^10.9.2
         version: 10.9.2(@types/node@25.9.12)(typescript@6.0.3)
@@ -9158,6 +9158,11 @@ packages:
   msgpackr@1.12.1:
     resolution: {integrity: sha512-4EUH9tQHnMmEgzW/MdAP0KIfa1T9AF+htl0ffe2n5vb2EKn9y2co8ccpgWko6S52Jy1PQZKwRnx5/KkYjtd9MQ==}
 
+  mssql@11.0.1:
+    resolution: {integrity: sha512-KlGNsugoT90enKlR8/G36H0kTxPthDhmtNUCwEHvgRza5Cjpjoj+P2X6eMpFUDN7pFrJZsKadL4x990G8RBE1w==}
+    engines: {node: '>=18'}
+    hasBin: true
+
   mssql@11.0.3:
     resolution: {integrity: sha512-4OH5xwn0L8okyOJ0k9Q3lJW+ZR4RL1lcf1jEyybVxtL9GlVhRpnaiRFVu+0fmgqMIIk1MvP7n+6Lfb6f5nzvpQ==}
     engines: {node: '>=18'}
@@ -9629,6 +9634,15 @@ packages:
 
   pg@8.11.0:
     resolution: {integrity: sha512-meLUVPn2TWgJyLmy7el3fQQVwft4gU5NGyvV0XbD41iU9Jbg8lCH4zexhIkihDzVHJStlt6r088G6/fWeNjhXA==}
+    engines: {node: '>= 8.0.0'}
+    peerDependencies:
+      pg-native: '>=3.0.1'
+    peerDependenciesMeta:
+      pg-native:
+        optional: true
+
+  pg@8.12.0:
+    resolution: {integrity: sha512-A+LHUSnwnxrnL/tZ+OLfqR1SxLN3c/pgDztZ47Rpbsd4jUytsTtwQo/TLPRzPJMp/1pbhYVhH9cuSZLAajNfjQ==}
     engines: {node: '>= 8.0.0'}
     peerDependencies:
       pg-native: '>=3.0.1'
@@ -14568,12 +14582,12 @@ snapshots:
 
   '@neondatabase/serverless@1.2.2': {}
 
-  '@netlify/db@0.4.0(@cloudflare/workers-types@4.20260702.1)(@electric-sql/pglite@0.5.15)(@libsql/client@0.10.0(bufferutil@4.0.8)(utf-8-validate@6.0.3))(@neondatabase/serverless@0.10.0)(@op-engineering/op-sqlite@17.2.0(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1))(@planetscale/database@1.20.2)(@tidbcloud/serverless@0.1.1)(@vercel/postgres@0.8.0)(better-sqlite3@13.0.3)(bufferutil@4.0.8)(bun-types@1.4.5)(mysql2@3.24.6(@types/node@25.9.12))(pg@8.23.1)(postgres@4.1.1)(utf-8-validate@6.0.3)':
+  '@netlify/db@0.4.0(@cloudflare/workers-types@4.20260702.1)(@electric-sql/pglite@0.5.15)(@libsql/client@0.10.0(bufferutil@4.0.8)(utf-8-validate@6.0.3))(@neondatabase/serverless@0.10.0)(@op-engineering/op-sqlite@17.2.0(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1))(@planetscale/database@1.20.2)(@tidbcloud/serverless@0.1.1)(@vercel/postgres@0.8.0)(better-sqlite3@13.0.3)(bufferutil@4.0.8)(bun-types@1.4.5)(mysql2@3.14.1)(pg@8.11.0)(postgres@4.1.1)(utf-8-validate@6.0.3)':
     dependencies:
       '@neondatabase/serverless': 0.10.0
       '@netlify/runtime-utils': 2.3.0
-      pg: 8.23.1
-      waddler: 0.1.1(@cloudflare/workers-types@4.20260702.1)(@electric-sql/pglite@0.5.15)(@libsql/client@0.10.0(bufferutil@4.0.8)(utf-8-validate@6.0.3))(@neondatabase/serverless@0.10.0)(@op-engineering/op-sqlite@17.2.0(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1))(@planetscale/database@1.20.2)(@tidbcloud/serverless@0.1.1)(@vercel/postgres@0.8.0)(better-sqlite3@13.0.3)(bun-types@1.4.5)(mysql2@3.24.6(@types/node@25.9.12))(pg@8.23.1)(postgres@4.1.1)
+      pg: 8.11.0
+      waddler: 0.1.1(@cloudflare/workers-types@4.20260702.1)(@electric-sql/pglite@0.5.15)(@libsql/client@0.10.0(bufferutil@4.0.8)(utf-8-validate@6.0.3))(@neondatabase/serverless@0.10.0)(@op-engineering/op-sqlite@17.2.0(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1))(@planetscale/database@1.20.2)(@tidbcloud/serverless@0.1.1)(@vercel/postgres@0.8.0)(better-sqlite3@13.0.3)(bun-types@1.4.5)(mysql2@3.14.1)(pg@8.11.0)(postgres@4.1.1)
       ws: 8.23.1(bufferutil@4.0.8)(utf-8-validate@6.0.3)
     transitivePeerDependencies:
       - '@clickhouse/client'
@@ -17069,11 +17083,11 @@ snapshots:
     dependencies:
       wordwrap: 1.0.0
 
-  drizzle-kit@0.31.11(e8a34792669877c903ace67049c935fc):
+  drizzle-kit@0.31.11(a3a568e32e2af83b357712da41f39a00):
     dependencies:
       '@drizzle-team/brocli': 0.10.2
       '@esbuild-kit/esm-loader': 2.6.5
-      drizzle-orm: 0.45.4(e8a34792669877c903ace67049c935fc)
+      drizzle-orm: 0.45.4(a3a568e32e2af83b357712da41f39a00)
       esbuild: 0.25.12
       tsx: 4.23.15
     transitivePeerDependencies:
@@ -17155,28 +17169,28 @@ snapshots:
       sql.js: 1.17.0
       sqlite3: 5.1.7(supports-color@10.2.2)
 
-  drizzle-orm@0.45.4(e8a34792669877c903ace67049c935fc):
+  drizzle-orm@0.45.4(a3a568e32e2af83b357712da41f39a00):
     optionalDependencies:
       '@aws-sdk/client-rds-data': 3.1179.0
       '@cloudflare/workers-types': 4.20260702.1
       '@electric-sql/pglite': 0.5.15
       '@libsql/client': 0.10.0(bufferutil@4.0.8)(utf-8-validate@6.0.3)
       '@neondatabase/serverless': 0.10.0
-      '@netlify/db': 0.4.0(@cloudflare/workers-types@4.20260702.1)(@electric-sql/pglite@0.5.15)(@libsql/client@0.10.0(bufferutil@4.0.8)(utf-8-validate@6.0.3))(@neondatabase/serverless@0.10.0)(@op-engineering/op-sqlite@17.2.0(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1))(@planetscale/database@1.20.2)(@tidbcloud/serverless@0.1.1)(@vercel/postgres@0.8.0)(better-sqlite3@13.0.3)(bufferutil@4.0.8)(bun-types@1.4.5)(mysql2@3.24.6(@types/node@25.9.12))(pg@8.23.1)(postgres@4.1.1)(utf-8-validate@6.0.3)
+      '@netlify/db': 0.4.0(@cloudflare/workers-types@4.20260702.1)(@electric-sql/pglite@0.5.15)(@libsql/client@0.10.0(bufferutil@4.0.8)(utf-8-validate@6.0.3))(@neondatabase/serverless@0.10.0)(@op-engineering/op-sqlite@17.2.0(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1))(@planetscale/database@1.20.2)(@tidbcloud/serverless@0.1.1)(@vercel/postgres@0.8.0)(better-sqlite3@13.0.3)(bufferutil@4.0.8)(bun-types@1.4.5)(mysql2@3.14.1)(pg@8.11.0)(postgres@4.1.1)(utf-8-validate@6.0.3)
       '@op-engineering/op-sqlite': 17.2.0(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1)
       '@opentelemetry/api': 1.10.0
       '@planetscale/database': 1.20.2
       '@tidbcloud/serverless': 0.1.1
       '@types/better-sqlite3': 9.6.0
-      '@types/pg': 8.23.1
+      '@types/pg': 8.10.1
       '@types/sql.js': 1.16.1
       '@vercel/postgres': 0.8.0
       better-sqlite3: 13.0.3
       bun-types: 1.4.5
       expo-sqlite: 14.0.6(expo@58.1.0(@babel/core@7.29.16(supports-color@10.2.2))(bufferutil@4.0.8)(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1)(supports-color@10.2.2)(typescript@6.0.3)(utf-8-validate@6.0.3))
       kysely: 0.29.8
-      mysql2: 3.24.6(@types/node@25.9.12)
-      pg: 8.23.1
+      mysql2: 3.14.1
+      pg: 8.11.0
       postgres: 4.1.1
       sql.js: 1.17.0
       sqlite3: 5.1.7(supports-color@10.2.2)
@@ -17219,10 +17233,10 @@ snapshots:
       valibot: 1.0.0-beta.7(typescript@6.0.3)
       zod: 4.6.7
 
-  drizzle-orm@1.0.0-rc.6(59bfcf26ab00a1cd1b426acae321762f):
+  drizzle-orm@1.0.0-rc.6(86acc1738e5ce7c4a768eaa44a8e0cdb):
     optionalDependencies:
       '@aws-sdk/client-rds-data': 3.1179.0
-      '@aws/aurora-dsql-node-postgres-connector': 0.1.9(pg-connection-string@2.14.1)(pg@8.23.1)
+      '@aws/aurora-dsql-node-postgres-connector': 0.1.9(pg-connection-string@2.14.1)(pg@8.11.0)
       '@aws/aurora-dsql-postgresjs-connector': 0.3.1(postgres@4.1.1)
       '@cloudflare/workers-types': 4.20260702.1
       '@effect/sql-d1': 4.1.4(effect@4.1.4)
@@ -17250,7 +17264,7 @@ snapshots:
       '@tursodatabase/sync': 0.7.1
       '@types/better-sqlite3': 9.6.0
       '@types/mssql': 9.1.11(supports-color@10.2.2)
-      '@types/pg': 8.23.1
+      '@types/pg': 8.10.1
       '@types/sql.js': 1.16.1
       '@vercel/postgres': 0.8.0
       arktype: 2.2.10
@@ -17258,9 +17272,9 @@ snapshots:
       bun-types: 1.4.5
       effect: 4.1.4
       expo-sqlite: 14.0.6(expo@58.1.0(@babel/core@7.29.16(supports-color@10.2.2))(bufferutil@4.0.8)(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1)(supports-color@10.2.2)(typescript@6.0.3)(utf-8-validate@6.0.3))
-      mssql: 11.0.3(supports-color@10.2.2)
-      mysql2: 3.24.6(@types/node@25.9.12)
-      pg: 8.23.1
+      mssql: 11.0.1(supports-color@10.2.2)
+      mysql2: 3.14.1
+      pg: 8.11.0
       postgres: 4.1.1
       sql.js: 1.17.0
       sqlite3: 5.1.7(supports-color@10.2.2)
@@ -19472,6 +19486,17 @@ snapshots:
     optionalDependencies:
       msgpackr-extract: 3.0.7
 
+  mssql@11.0.1(supports-color@10.2.2):
+    dependencies:
+      '@tediousjs/connection-string': 0.5.0
+      commander: 11.1.0
+      debug: 4.4.3(supports-color@10.2.2)
+      rfdc: 1.4.1
+      tarn: 3.1.2
+      tedious: 18.6.2(supports-color@10.2.2)
+    transitivePeerDependencies:
+      - supports-color
+
   mssql@11.0.3(supports-color@10.2.2):
     dependencies:
       '@tediousjs/connection-string': 0.5.0
@@ -19510,17 +19535,6 @@ snapshots:
       named-placeholders: 1.1.6
       seq-queue: 0.0.5
       sqlstring: 2.3.3
-
-  mysql2@3.24.6(@types/node@22.20.7):
-    dependencies:
-      '@types/node': 22.20.7
-      aws-ssl-profiles: 1.1.2
-      generate-function: 2.3.1
-      iconv-lite: 0.7.3
-      long: 5.3.2
-      lru.min: 1.1.5
-      named-placeholders: 1.1.6
-      sql-escaper: 1.10.0
 
   mysql2@3.24.6(@types/node@25.9.12):
     dependencies:
@@ -19966,6 +19980,10 @@ snapshots:
     dependencies:
       pg: 8.11.0
 
+  pg-pool@3.14.0(pg@8.12.0):
+    dependencies:
+      pg: 8.12.0
+
   pg-pool@3.14.0(pg@8.16.3):
     dependencies:
       pg: 8.16.3
@@ -20004,6 +20022,16 @@ snapshots:
       packet-reader: 1.0.0
       pg-connection-string: 2.14.1
       pg-pool: 3.14.0(pg@8.11.0)
+      pg-protocol: 1.16.1
+      pg-types: 2.2.0
+      pgpass: 1.0.5
+    optionalDependencies:
+      pg-cloudflare: 1.4.1
+
+  pg@8.12.0:
+    dependencies:
+      pg-connection-string: 2.14.1
+      pg-pool: 3.14.0(pg@8.12.0)
       pg-protocol: 1.16.1
       pg-types: 2.2.0
       pgpass: 1.0.5
@@ -21791,7 +21819,7 @@ snapshots:
     dependencies:
       vscode-languageserver-protocol: 3.18.2
 
-  waddler@0.1.1(@cloudflare/workers-types@4.20260702.1)(@electric-sql/pglite@0.5.15)(@libsql/client@0.10.0(bufferutil@4.0.8)(utf-8-validate@6.0.3))(@neondatabase/serverless@0.10.0)(@op-engineering/op-sqlite@17.2.0(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1))(@planetscale/database@1.20.2)(@tidbcloud/serverless@0.1.1)(@vercel/postgres@0.8.0)(better-sqlite3@13.0.3)(bun-types@1.4.5)(mysql2@3.24.6(@types/node@25.9.12))(pg@8.23.1)(postgres@4.1.1):
+  waddler@0.1.1(@cloudflare/workers-types@4.20260702.1)(@electric-sql/pglite@0.5.15)(@libsql/client@0.10.0(bufferutil@4.0.8)(utf-8-validate@6.0.3))(@neondatabase/serverless@0.10.0)(@op-engineering/op-sqlite@17.2.0(react-native@0.88.1(@babel/core@7.29.16(supports-color@10.2.2))(@types/react@18.3.32)(bufferutil@4.0.8)(react@18.3.1)(supports-color@10.2.2)(utf-8-validate@6.0.3))(react@18.3.1))(@planetscale/database@1.20.2)(@tidbcloud/serverless@0.1.1)(@vercel/postgres@0.8.0)(better-sqlite3@13.0.3)(bun-types@1.4.5)(mysql2@3.14.1)(pg@8.11.0)(postgres@4.1.1):
     optionalDependencies:
       '@cloudflare/workers-types': 4.20260702.1
       '@electric-sql/pglite': 0.5.15
@@ -21803,8 +21831,8 @@ snapshots:
       '@vercel/postgres': 0.8.0
       better-sqlite3: 13.0.3
       bun-types: 1.4.5
-      mysql2: 3.24.6(@types/node@25.9.12)
-      pg: 8.23.1
+      mysql2: 3.14.1
+      pg: 8.11.0
       postgres: 4.1.1
 
   wcwidth@1.0.1:

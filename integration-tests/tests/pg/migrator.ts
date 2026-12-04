@@ -1,3 +1,4 @@
+import { types as neonTypes } from '@neondatabase/serverless';
 import { execSync } from 'child_process';
 import { createHash } from 'crypto';
 import { Hint } from 'drizzle-kit/cli';
@@ -6,7 +7,7 @@ import { type MigrationConfig, readMigrationFiles } from 'drizzle-orm/migrator';
 import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/migrator.utils';
 import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { describe, expect, vi } from 'vitest';
-import type { Test } from './instrumentation';
+import type { PgTestFixtures, Test } from './instrumentation';
 
 // The tests of drizzle-kit set it, and drizzle-kit adds it to the path of the schema file.
 // Empty instead of deleted: drizzle-kit 0.31 loads `.env` again, and dotenv doesn't override a variable that is set
@@ -125,6 +126,28 @@ export type Config = { migrationsFolder: string; migrationsSchema: string; migra
  */
 type OldMigrate = (client: any, config: Config, database: string | undefined) => Promise<unknown>;
 
+/**
+ * Old drizzle versions also change Neon's process-wide type parsers, read by every client of `@neondatabase/serverless`
+ * (0.45 neon-http and netlify-db make dates and intervals come back as text). The parser table is private to its
+ * `pg-types`, so each change made during the test is recorded with the parser it replaced, and put back after it
+ */
+const trackTypeParsers = () => {
+	const { setTypeParser } = neonTypes;
+	const undo: (() => void)[] = [];
+	neonTypes.setTypeParser = ((oid: any, format: any, parser?: any) => {
+		// `setTypeParser(oid, parser)` sets the text format's
+		const parserFormat = typeof format === 'function' ? 'text' : format;
+		const previous = neonTypes.getTypeParser(oid, parserFormat);
+		undo.push(() => setTypeParser(oid, parserFormat, previous));
+		return setTypeParser(oid, format, parser);
+	}) as typeof setTypeParser;
+
+	return () => {
+		neonTypes.setTypeParser = setTypeParser;
+		for (const fn of undo.reverse()) fn();
+	};
+};
+
 export function tests(
 	test: Test,
 	{ migrate, migrateV0, migrateV1, rawBatchErrors }: {
@@ -141,6 +164,21 @@ export function tests(
 	},
 ) {
 	describe('migrator', () => {
+		// Old drizzle versions change the client they get (0.45 postgres-js stops encoding json and date params): each test
+		// here gets a client of its own, on one of the pool's databases, closed after it, so no other test runs on it.
+		// `override` in this describe: only its tests, and the file's pool stays one (`extend` would start a second one)
+		test.override('kit', async ({ provider }, { onCleanup }) => {
+			const restoreTypeParsers = trackTypeParsers();
+			const pooled = await provider();
+			const { client, query, batch, database }: PgTestFixtures['kit'] = await pooled.reopen();
+			onCleanup(async () => {
+				await (client.end?.() ?? client.close?.() ?? client.pool?.end());
+				pooled.release();
+				restoreTypeParsers();
+			});
+			return { client, query, batch, database };
+		});
+
 		test.beforeEach(async ({ db }) => {
 			await db.execute(sql`drop schema if exists public cascade`);
 			await db.execute(sql`create schema public`);

@@ -52,8 +52,9 @@ export const provideForBunSql = async () => {
 	);
 	await recreateDatabases(dbs);
 
+	// `reopen`: a new client on the same database, for the migrator tests (see `tests/pg/migrator.ts`)
 	const clients = [];
-	for (const db of dbs) clients.push(await prepareBunSql(db));
+	for (const db of dbs) clients.push({ ...await prepareBunSql(db), reopen: () => prepareBunSql(db) });
 	return createProvider(clients);
 };
 
