@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import { render } from 'hanji';
 import type { Resolver } from '../dialects/common';
+import type { RenameResolverOf } from '../folder/convert';
 import { isInteractive } from './context';
 import { InvalidHintsCliError } from './errors';
 import { tuplesEqual } from './hints';
@@ -183,6 +184,25 @@ export const resolver = <T extends PromptEntityBase>(
 		return isInteractive() ? resolveTtyMode() : resolveFromHints();
 	};
 };
+
+const hintKinds: Record<string, RenameCreateHintKind> = {
+	schemas: 'schema',
+	enums: 'enum',
+	sequences: 'sequence',
+	policies: 'policy',
+	roles: 'role',
+	tables: 'table',
+	columns: 'column',
+	views: 'view',
+	uniques: 'unique',
+	indexes: 'index',
+	checks: 'check',
+	pks: 'primary_key',
+	fks: 'foreign key',
+};
+
+export const resolverOf = (hints?: HintsHandler): RenameResolverOf => (entityType) =>
+	resolver(hintKinds[entityType]!, hints);
 
 const applySelection = <T extends PromptEntityBase>(
 	selection: RenamePromptItem<T> | T,

@@ -1,6 +1,6 @@
+import type { RenameResolverOf } from '../../folder/convert';
 import { mockResolver } from '../../utils/mocks';
 import { diffStringArrays } from '../../utils/sequence-matcher';
-import type { Resolver } from '../common';
 import { type Delta, delta, diff, type Row } from '../dialect';
 import { columnsOfCheck } from '../grammar';
 import { groupDiffs, preserveEntityNames, sortCreateViews } from '../utils';
@@ -36,41 +36,12 @@ export const ddlDiffDry = async (
 	ddlTo: CockroachDDL,
 	mode: 'default' | 'push',
 	$metadata?: SchemaMetadata,
-) => {
-	const mocks = new Set<string>();
-	return ddlDiff(
-		ddlFrom,
-		ddlTo,
-		mockResolver(mocks),
-		mockResolver(mocks),
-		mockResolver(mocks),
-		mockResolver(mocks),
-		mockResolver(mocks),
-		mockResolver(mocks),
-		mockResolver(mocks),
-		mockResolver(mocks),
-		mockResolver(mocks),
-		mockResolver(mocks),
-		mockResolver(mocks),
-		mode,
-		$metadata,
-	);
-};
+) => ddlDiff(ddlFrom, ddlTo, () => mockResolver(new Set()), mode, $metadata);
 
 export const ddlDiff = async (
 	ddl1: CockroachDDL,
 	ddl2: CockroachDDL,
-	schemasResolver: Resolver<Schema>,
-	enumsResolver: Resolver<Enum>,
-	sequencesResolver: Resolver<Sequence>,
-	policyResolver: Resolver<Policy>,
-	tablesResolver: Resolver<CockroachEntities['tables']>,
-	columnsResolver: Resolver<Column>,
-	viewsResolver: Resolver<View>,
-	indexesResolver: Resolver<Index>,
-	checksResolver: Resolver<CheckConstraint>,
-	pksResolver: Resolver<PrimaryKey>,
-	fksResolver: Resolver<ForeignKey>,
+	resolverOf: RenameResolverOf,
 	mode: 'default' | 'push',
 	$metadata?: SchemaMetadata,
 ): Promise<{
@@ -94,7 +65,9 @@ export const ddlDiff = async (
 	};
 
 	const schemasDiff = diff(ddl1, ddl2, 'schemas');
-	const { created: createdSchemas, deleted: deletedSchemas, renamedOrMoved: renamedSchemas } = await schemasResolver({
+	const { created: createdSchemas, deleted: deletedSchemas, renamedOrMoved: renamedSchemas } = await resolverOf(
+		'schemas',
+	)<Schema>({
 		created: schemasDiff.filter((it) => it.$diffType === 'create'),
 		deleted: schemasDiff.filter((it) => it.$diffType === 'drop'),
 	});
@@ -104,7 +77,9 @@ export const ddlDiff = async (
 	}
 
 	const enumsDiff = diff(ddl1, ddl2, 'enums');
-	const { created: createdEnums, deleted: deletedEnums, renamedOrMoved: renamedOrMovedEnums } = await enumsResolver({
+	const { created: createdEnums, deleted: deletedEnums, renamedOrMoved: renamedOrMovedEnums } = await resolverOf(
+		'enums',
+	)<Enum>({
 		created: enumsDiff.filter((it) => it.$diffType === 'create'),
 		deleted: enumsDiff.filter((it) => it.$diffType === 'drop'),
 	});
@@ -121,7 +96,7 @@ export const ddlDiff = async (
 
 	const sequencesDiff = diff(ddl1, ddl2, 'sequences');
 	const { created: createdSequences, deleted: deletedSequences, renamedOrMoved: renamedOrMovedSequences } =
-		await sequencesResolver({
+		await resolverOf('sequences')<Sequence>({
 			created: sequencesDiff.filter((it) => it.$diffType === 'create'),
 			deleted: sequencesDiff.filter((it) => it.$diffType === 'drop'),
 		});
@@ -140,7 +115,9 @@ export const ddlDiff = async (
 
 	const tablesDiff = diff(ddl1, ddl2, 'tables');
 
-	const { created: createdTables, deleted: deletedTables, renamedOrMoved: orMovedTables } = await tablesResolver(
+	const { created: createdTables, deleted: deletedTables, renamedOrMoved: orMovedTables } = await resolverOf('tables')<
+		CockroachEntities['tables']
+	>(
 		{
 			created: tablesDiff.filter((it) => it.$diffType === 'create'),
 			deleted: tablesDiff.filter((it) => it.$diffType === 'drop'),
@@ -162,7 +139,10 @@ export const ddlDiff = async (
 	const groupedByTable = groupDiffs(columnsDiff);
 
 	for (let it of groupedByTable) {
-		const { created, deleted, renamedOrMoved } = await columnsResolver({ created: it.inserted, deleted: it.deleted });
+		const { created, deleted, renamedOrMoved } = await resolverOf('columns')({
+			created: it.inserted,
+			deleted: it.deleted,
+		});
 
 		columnsToCreate.push(...created);
 		columnsToDelete.push(...deleted);
@@ -184,7 +164,7 @@ export const ddlDiff = async (
 	const checkDeletes = [] as CheckConstraint[];
 
 	for (const entry of groupedChecksDiff) {
-		const { renamedOrMoved, created, deleted } = await checksResolver({
+		const { renamedOrMoved, created, deleted } = await resolverOf('checks')({
 			created: entry.inserted,
 			deleted: entry.deleted,
 		});
@@ -205,7 +185,7 @@ export const ddlDiff = async (
 	const indexesDeletes = [] as Index[];
 
 	for (const entry of groupedIndexesDiff) {
-		const { renamedOrMoved, created, deleted } = await indexesResolver({
+		const { renamedOrMoved, created, deleted } = await resolverOf('indexes')({
 			created: entry.inserted,
 			deleted: entry.deleted,
 		});
@@ -226,7 +206,10 @@ export const ddlDiff = async (
 	const pksDeletes = [] as PrimaryKey[];
 
 	for (const entry of groupedPKsDiff) {
-		const { renamedOrMoved, created, deleted } = await pksResolver({ created: entry.inserted, deleted: entry.deleted });
+		const { renamedOrMoved, created, deleted } = await resolverOf('pks')({
+			created: entry.inserted,
+			deleted: entry.deleted,
+		});
 
 		pksCreates.push(...created);
 		pksDeletes.push(...deleted);
@@ -244,7 +227,10 @@ export const ddlDiff = async (
 	const fksDeletes = [] as ForeignKey[];
 
 	for (const entry of groupedFKsDiff) {
-		const { renamedOrMoved, created, deleted } = await fksResolver({ created: entry.inserted, deleted: entry.deleted });
+		const { renamedOrMoved, created, deleted } = await resolverOf('fks')({
+			created: entry.inserted,
+			deleted: entry.deleted,
+		});
 
 		fksCreates.push(...created);
 		fksDeletes.push(...deleted);
@@ -263,7 +249,7 @@ export const ddlDiff = async (
 	const policyDeletes = [] as Policy[];
 
 	for (const entry of policiesDiffGrouped) {
-		const { renamedOrMoved, created, deleted } = await policyResolver({
+		const { renamedOrMoved, created, deleted } = await resolverOf('policies')({
 			created: entry.inserted,
 			deleted: entry.deleted,
 		});
@@ -279,7 +265,9 @@ export const ddlDiff = async (
 
 	const viewsDiff = diff(ddl1, ddl2, 'views');
 
-	const { created: createdViews, deleted: deletedViews, renamedOrMoved: renamedOrMovedViews } = await viewsResolver({
+	const { created: createdViews, deleted: deletedViews, renamedOrMoved: renamedOrMovedViews } = await resolverOf(
+		'views',
+	)<View>({
 		created: viewsDiff.filter((it) => it.$diffType === 'create'),
 		deleted: viewsDiff.filter((it) => it.$diffType === 'drop'),
 	});

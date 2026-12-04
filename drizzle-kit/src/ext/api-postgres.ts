@@ -4,22 +4,7 @@ import type { PgAsyncDatabase } from 'drizzle-orm/pg-core/async';
 import type { Hint } from '../cli/hints';
 import type { EntitiesFilterConfig } from '../cli/validations/common';
 import type { PostgresCredentials } from '../cli/validations/postgres';
-import type {
-	CheckConstraint,
-	Column,
-	Enum,
-	ForeignKey,
-	Index,
-	Policy,
-	PostgresEntities,
-	PostgresEntity,
-	PrimaryKey,
-	Role,
-	Schema,
-	Sequence,
-	UniqueConstraint,
-	View,
-} from '../dialects/postgres/ddl';
+import type { PostgresEntity } from '../dialects/postgres/ddl';
 import { fromEntities, interimToDDL } from '../dialects/postgres/ddl';
 import type { PostgresBaseSnapshot, PostgresBaseSnapshotV9, PostgresSchemaState } from '../dialects/postgres/snapshot';
 import { isSnapshotV8, latestVersion, upToV10, upToV8 } from '../dialects/postgres/versions';
@@ -86,7 +71,7 @@ export const generateMigration = async (
 	cur: PostgresSchemaState | Record<string, any>,
 	options?: { hints?: Hint[] },
 ) => {
-	const { resolver } = await import('../cli/prompts');
+	const { resolverOf } = await import('../cli/prompts');
 	const { ddlDiff } = await import('../dialects/postgres/diff');
 	const { runWithApiHints } = await import('../cli/hints');
 
@@ -94,19 +79,7 @@ export const generateMigration = async (
 		const { sqlStatements } = await ddlDiff(
 			fromEntities(up(prev).snapshot.ddl),
 			fromEntities(up(cur).snapshot.ddl),
-			resolver<Schema>('schema', hints),
-			resolver<Enum>('enum', hints),
-			resolver<Sequence>('sequence', hints),
-			resolver<Policy>('policy', hints),
-			resolver<Role>('role', hints),
-			resolver<PostgresEntities['tables']>('table', hints),
-			resolver<Column>('column', hints),
-			resolver<View>('view', hints),
-			resolver<UniqueConstraint>('unique', hints),
-			resolver<Index>('index', hints),
-			resolver<CheckConstraint>('check', hints),
-			resolver<PrimaryKey>('primary_key', hints),
-			resolver<ForeignKey>('foreign key', hints),
+			resolverOf(hints),
 			'default',
 		);
 		hints.throwIfMissingHints();
@@ -126,7 +99,7 @@ export const pushSchema = async (
 	options?: { hints?: Hint[] },
 ) => {
 	const { prepareEntityFilter } = await import('src/dialects/pull-utils');
-	const { resolver } = await import('../cli/prompts');
+	const { resolverOf } = await import('../cli/prompts');
 	const { runWithApiHints } = await import('../cli/hints');
 	const { fromDatabaseForDrizzle } = await import('src/dialects/postgres/introspect');
 	const { fromDrizzleSchema, fromExports } = await import('../dialects/postgres/drizzle');
@@ -172,19 +145,7 @@ export const pushSchema = async (
 		const { sqlStatements, statements } = await ddlDiff(
 			from,
 			to,
-			resolver<Schema>('schema', userHints),
-			resolver<Enum>('enum', userHints),
-			resolver<Sequence>('sequence', userHints),
-			resolver<Policy>('policy', userHints),
-			resolver<Role>('role', userHints),
-			resolver<PostgresEntities['tables']>('table', userHints),
-			resolver<Column>('column', userHints),
-			resolver<View>('view', userHints),
-			resolver<UniqueConstraint>('unique', userHints),
-			resolver<Index>('index', userHints),
-			resolver<CheckConstraint>('check', userHints),
-			resolver<PrimaryKey>('primary_key', userHints),
-			resolver<ForeignKey>('foreign key', userHints),
+			resolverOf(userHints),
 			'push',
 		);
 		// An unresolved rename is diffed as a drop plus a create, so a data loss check on it would report a false drop.

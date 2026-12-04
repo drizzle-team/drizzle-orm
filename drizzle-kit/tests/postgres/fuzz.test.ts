@@ -66,8 +66,8 @@ const statesOf = ({ before, after }: Pair) => {
 
 type ResolvedRename = Record<'from' | 'to', { entityType: string; schema?: string; table?: string; name: string }>;
 
-// The resolver arguments of ddlDiff, which record every resolved rename in `resolved`. mockResolver keeps no
-// state between calls, so one resolver fills every argument.
+// The resolver of ddlDiff, which records every resolved rename in `resolved`. mockResolver keeps no state
+// between calls, so one resolver serves every entity type.
 const renameResolvers = (renames: string[], resolved: ResolvedRename[]) => {
 	const mock = mockResolver<any>(new Set(renames));
 	const same: typeof mock = async (it) => {
@@ -75,7 +75,7 @@ const renameResolvers = (renames: string[], resolved: ResolvedRename[]) => {
 		resolved.push(...result.renamedOrMoved);
 		return result;
 	};
-	return [same, same, same, same, same, same, same, same, same, same, same, same, same] as const;
+	return () => same;
 };
 
 test('the deltas of ddlDiff reconstruct the new state', async () => {
@@ -156,7 +156,7 @@ const writeFormat8Folder = async (steps: Step[], dir: string) => {
 			const renames = renameDecisions(start, next, step.ops).map(toRenameString);
 			const from = fromEntities(structuredClone(latest?.ddl ?? []));
 			const resolved: ResolvedRename[] = [];
-			const result = await ddlDiff(from, to, ...renameResolvers(renames, resolved), 'default');
+			const result = await ddlDiff(from, to, renameResolvers(renames, resolved), 'default');
 			if (result.sqlStatements.length === 0) return;
 			snapshot = {
 				version: '8',
