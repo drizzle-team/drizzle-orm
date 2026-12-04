@@ -56,7 +56,7 @@ Pick the right script. Most users want one of these:
 | `pnpm --filter drizzle-kit test:types` | repo root | no | — | — |
 | `pnpm --filter drizzle-kit test:postgres` | repo root | yes (PGlite by default) | none required; **set `PG_VERSION=16\|17\|18`** to use real postgres → then need `postgres16` / `postgres17` / `postgres18`; postgis subset → `postgres-postgis` | `PG_VERSION`, `PG16_URL`, `PG17_URL`, `PG18_URL`, `POSTGIS_URL` |
 | `pnpm --filter drizzle-kit test:other` | repo root | yes (mysql subset) | `mysql` | `MYSQL_CONNECTION_STRING` |
-| `pnpm --filter drizzle-kit test:cockroach` | repo root | yes | `cockroach` (or `cockroach-many` for `;`-separated multi-URL parallelism) | `COCKROACH_CONNECTION_STRING` |
+| `pnpm --filter drizzle-kit test:cockroach` | repo root | yes | `cockroach` (or `cockroach-many` for `;`-separated multi-URL parallelism, see the notes) | `COCKROACH_CONNECTION_STRING` |
 | `pnpm --filter drizzle-kit test:mssql` | repo root | yes | `mssql` | `MSSQL_CONNECTION_STRING` |
 | `pnpm --filter drizzle-kit test:singlestore` | repo root | yes | `singlestore` (see overload below) | `MYSQL_CONNECTION_STRING` |
 | `pnpm --filter drizzle-orm test` | repo root | no | — | — |
@@ -68,6 +68,8 @@ Pick the right script. Most users want one of these:
 
 Notes:
 - `drizzle-kit test:postgres` runs against PGlite (in-process) **unless** `PG_VERSION` is set. If the user wants to test against real Postgres (e.g., to repro a production-only behavior), set `PG_VERSION=18` (or 17/16) AND have the matching `postgres18` image running.
+- `drizzle-kit test:postgres` (PGlite, no `PG_VERSION`) runs its test files side by side, with at most 3 workers. Every other script, a direct `vitest run`, and every CI run (unless the shard sets it) run files one after another. To override: `KIT_FILE_PARALLELISM=1` or `0` turns file parallelism on or off, and `KIT_MAX_WORKERS=N` sets the worker count. On a 16 GiB machine, memory limits the worker count, so keep it at 3 or less.
+- `drizzle-kit test:cockroach` runs files side by side only with `KIT_FILE_PARALLELISM=1 KIT_MAX_WORKERS=3` and the 3 `;`-separated `cockroach-many` URLs in `COCKROACH_CONNECTION_STRING`. Each worker then gets a server of its own. Never run it in parallel against one server, and never with more workers than URLs: each file's setup drops the `drizzle` database and every role on its server. On a 16 GiB Mac this was no faster than one file at a time.
 - `drizzle-kit test:other` mixes pure-vitest sqlite/`other` tests with mysql tests — only the mysql portion needs Docker.
 - `integration-tests` is a separate package with a separate `.env` (`integration-tests/.env`) and different port conventions — do not confuse the two .env files.
 - Every integration-tests common suite (pg, mysql, sqlite, singlestore, dsql, their Effect variants, bun) has `all types … - upstash` tests that **fail** without `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`. Run them against the local Upstash REST API: `bash compose/dockers.sh up upstash`, then `UPSTASH_REDIS_REST_URL=http://localhost:8079` and `UPSTASH_REDIS_REST_TOKEN=drizzle_local_upstash_token` (`integration-tests/.env.example` has both).
@@ -93,7 +95,8 @@ bash compose/dockers.sh up <image> [<image>...]
 bash compose/dockers.sh up postgres                    # for PG_CONNECTION_STRING tests
 bash compose/dockers.sh up postgres18                  # for PG_VERSION=18 ./postgres/ tests
 bash compose/dockers.sh up mysql                       # for test:other (mysql subset) or test:mysql
-bash compose/dockers.sh up cockroach                   # for test:cockroach
+bash compose/dockers.sh up cockroach                   # for test:cockroach, one file at a time
+bash compose/dockers.sh up cockroach-many              # for test:cockroach with KIT_FILE_PARALLELISM=1 KIT_MAX_WORKERS=3 (3 URLs)
 bash compose/dockers.sh up mssql                       # for test:mssql
 bash compose/dockers.sh up singlestore                 # for test:singlestore (after .env swap)
 bash compose/dockers.sh up postgres mysql cockroach    # multiple images in one go
