@@ -66,7 +66,7 @@ const createShop = () => {
 		id INTEGER PRIMARY KEY,
 		email TEXT UNIQUE,
 		age INTEGER,
-		CONSTRAINT users_email_check CHECK (email <> '')
+		CONSTRAINT users_age_check CHECK (age >= 0)
 	);`);
 	exec(`CREATE INDEX users_age ON users (age);`);
 	exec(`CREATE TABLE posts (
@@ -96,6 +96,8 @@ const userEdits: { name: string; table?: string; renames?: string[]; edit: (sche
 		edit: (s) => {
 			s.columns = s.columns.filter((it) => !(it.table === 'users' && it.name === 'age'));
 			s.indexes = s.indexes.filter((it) => it.name !== 'users_age');
+			// with its check, the table is recreated
+			s.checks = s.checks.filter((it) => it.name !== 'users_age_check');
 		},
 	},
 	{
@@ -116,6 +118,8 @@ const userEdits: { name: string; table?: string; renames?: string[]; edit: (sche
 			column(s, 'users', 'age').name = 'years';
 			const index = s.indexes.find((it) => it.name === 'users_age')!;
 			index.columns = index.columns.map((it) => ({ ...it, value: 'years' }));
+			const check = s.checks.find((it) => it.name === 'users_age_check')!;
+			check.value = check.value.replace('age', 'years');
 		},
 	},
 	{
