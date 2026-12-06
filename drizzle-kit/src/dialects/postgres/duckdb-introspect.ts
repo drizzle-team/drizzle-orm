@@ -120,28 +120,30 @@ export const introspectCatalog = async (
 export type DuckDbIntrospectCatalog = Awaited<ReturnType<typeof introspectCatalog>>;
 
 /**
- * Which of the given relations still exist, by their oids. A catalog read earlier can list relations that were dropped
- * since, and a relation dropped and created again has a new oid.
+ * The current schema and name of the given relations that still exist, by their oids. A catalog read earlier can list
+ * relations that were dropped since or renamed, and a relation dropped and created again has a new oid.
  */
 export const existingRelationIds = async (
 	db: DB,
 	database: string,
 	relationIds: Oid[],
 	queryCallback: QueryCallback = () => {},
-): Promise<Set<string>> => {
-	if (relationIds.length === 0) return new Set();
+): Promise<Map<string, { schema: string; name: string }>> => {
+	if (relationIds.length === 0) return new Map();
 	const ids = oidList(relationIds);
 	const databaseSQL = sqlString(database);
 	const rows = await traced(
 		'existing',
 		queryCallback,
-		db.query<{ oid: Oid }>(`
-			SELECT table_oid AS "oid" FROM duckdb_tables() WHERE database_name = ${databaseSQL} AND table_oid IN (${ids})
+		db.query<{ oid: Oid; schema: string; name: string }>(`
+			SELECT table_oid AS "oid", schema_name AS "schema", table_name AS "name"
+			FROM duckdb_tables() WHERE database_name = ${databaseSQL} AND table_oid IN (${ids})
 			UNION ALL
-			SELECT view_oid AS "oid" FROM duckdb_views() WHERE database_name = ${databaseSQL} AND view_oid IN (${ids})
+			SELECT view_oid AS "oid", schema_name AS "schema", view_name AS "name"
+			FROM duckdb_views() WHERE database_name = ${databaseSQL} AND view_oid IN (${ids})
 		`),
 	);
-	return new Set(rows.map((it) => String(it.oid)));
+	return new Map(rows.map((it) => [String(it.oid), { schema: trimChar(it.schema, '"'), name: it.name }]));
 };
 
 const mapColumnType = (type: string) => {

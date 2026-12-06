@@ -327,11 +327,49 @@ test('introspectTables with no tables runs no queries', async () => {
 	expect(queries).toStrictEqual([]);
 });
 
-test('unnamed checks of a table loaded alone are numbered from 1', async () => {
+test('unnamed checks of a table loaded alone have the names a load of every table gives them', async () => {
 	exec(`CREATE TABLE a (x INTEGER CHECK (x > 0));`);
+	exec(`CREATE TABLE named (x INTEGER, CONSTRAINT "positive" CHECK (x > 0));`);
 	exec(`CREATE TABLE b (y INTEGER CHECK (y > 0), CHECK (y < 10));`);
-	expect((await whole()).checks.map((it) => it.name)).toStrictEqual(['a_check_1', 'b_check_2', 'b_check_3']);
-	expect((await loadTables([{ name: 'b' }])).checks.map((it) => it.name)).toStrictEqual(['b_check_1', 'b_check_2']);
+	exec(`CREATE TABLE c (z INTEGER CHECK (z > 0));`);
+	expect((await whole()).checks.map((it) => it.name)).toStrictEqual([
+		'a_check_1',
+		'positive',
+		'b_check_2',
+		'b_check_3',
+		'c_check_4',
+	]);
+	expect((await loadTables([{ name: 'b' }])).checks.map((it) => it.name)).toStrictEqual(['b_check_2', 'b_check_3']);
+	expect((await loadTables([{ name: 'c' }, { name: 'a' }])).checks.map((it) => it.name)).toStrictEqual([
+		'a_check_1',
+		'c_check_4',
+	]);
+});
+
+test('the tables before a loaded one are read only for its unnamed checks', async () => {
+	exec(`CREATE TABLE a (x INTEGER CHECK (x > 0));`);
+	exec(`CREATE TABLE b (y INTEGER, CONSTRAINT "named" CHECK (y > 0));`);
+	const catalog = await introspectCatalog(db);
+
+	const first = recording();
+	await introspectTables(first.db, catalog, [{ name: 'b' }]);
+	expect(first.queries.some((it) => it.includes('SELECT name, sql FROM sqlite_master'))).toBe(false);
+
+	// a table loaded with every table before it continues their count without reading them again
+	const second = recording();
+	await introspectTables(second.db, catalog, [{ name: 'a' }, { name: 'b' }]);
+	expect(second.queries.some((it) => it.includes('SELECT name, sql FROM sqlite_master'))).toBe(false);
+});
+
+test('a filter counts only the tables it keeps, as a load of every table does', async () => {
+	exec(`CREATE TABLE hidden (x INTEGER CHECK (x > 0));`);
+	exec(`CREATE TABLE b (y INTEGER CHECK (y > 0));`);
+	const filter = (it: { type: string; name: string }) => it.name !== 'hidden';
+	expect((await fromDatabase(db, filter)).checks.map((it) => it.name)).toStrictEqual(['b_check_1']);
+
+	const catalog = await introspectCatalog(db, filter);
+	const { checks } = await introspectTables(db, catalog, [{ name: 'b' }]);
+	expect(checks.map((it) => it.name)).toStrictEqual(['b_check_1']);
 });
 
 // The foreign keys as `table -> tableTo`, sorted

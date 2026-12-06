@@ -124,8 +124,8 @@ export type IntrospectCatalog = Awaited<ReturnType<typeof introspectCatalog>>;
 /**
  * Columns, indexes and constraints of the given tables, and the given views.
  * `relations` is `catalog.relations` or a part of it.
- * Unnamed checks are numbered across the given tables, `<table>_check_<n>`, so a table loaded alone can number them
- * differently than a load of every table does.
+ * Unnamed checks are named `<table>_check_<n>`, numbered across the tables of the catalog: a table loaded alone gets the
+ * names a load of every table gives it.
  */
 export const introspectRelations = async (
 	db: DB,
@@ -661,21 +661,38 @@ export const introspectRelations = async (
 
 	progressCallback('views', viewsCount, 'done');
 
+	// Unnamed checks are numbered across the tables of the catalog, in its order: names pulled before stay the same.
+	// A table loaded without the tables before it continues their count, so it gets the names a read of every table
+	// gives it. Their sql is read for that only when a loaded table has an unnamed check.
+	const unnamedChecks = (parsed: ReturnType<typeof parseSqliteDdl>) => parsed.checks.filter((it) => !it.name).length;
+	const lastWithUnnamed = catalog.tables.findLastIndex((it) =>
+		it.name in tableToParsedDdl && unnamedChecks(tableToParsedDdl[it.name]) > 0
+	);
+	const precedingNotLoaded = catalog.tables.slice(0, Math.max(lastWithUnnamed, 0))
+		.filter((it) => !(it.name in tableToParsedDdl));
+	const precedingSQL = precedingNotLoaded.length === 0 ? new Map<string, string>() : await traced(
+		'checksBefore',
+		queryCallback,
+		db.query<{ name: string; sql: string | null }>(
+			`SELECT name, sql FROM sqlite_master WHERE type = 'table' ${notSystem('tbl_name')};`,
+		),
+	).then((rows) => new Map(rows.map((it) => [it.name, it.sql ?? ''])));
+
 	let checkCounter = 0;
-	const checkConstraints: Record<string, CheckConstraint> = {};
-
 	const checks: CheckConstraint[] = [];
-	for (const table of Object.keys(tablesToSQL)) {
-		for (const it of tableToParsedDdl[table].checks) {
-			const { name, value } = it;
-
-			let checkName = name ? name : `${table}_check_${++checkCounter}`;
+	for (const { name: table } of catalog.tables) {
+		const parsed = tableToParsedDdl[table];
+		if (!parsed) {
+			const sql = precedingSQL.get(table);
+			if (sql) checkCounter += unnamedChecks(parseSqliteDdl(sql));
+			continue;
+		}
+		for (const { name, value } of parsed.checks) {
+			const checkName = name ? name : `${table}_check_${++checkCounter}`;
 			checks.push({ entityType: 'checks', table, name: checkName, value: value.trim() });
 		}
-
-		checksCount += Object.values(checkConstraints).length;
-		progressCallback('checks', checksCount, 'fetching');
 	}
+	checksCount = checks.length;
 
 	progressCallback('checks', checksCount, 'done');
 

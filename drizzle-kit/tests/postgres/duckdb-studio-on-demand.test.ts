@@ -186,6 +186,27 @@ test('relations dropped, or dropped and created again, since the catalog was rea
 	]);
 });
 
+test('relations renamed since the catalog was read are not found, and have no details', async () => {
+	await createShop();
+	await run(`CREATE TABLE kept (id INTEGER)`);
+	const catalog = await introspectDuckDbCatalog(db, 'memory');
+	await run(`ALTER TABLE kept RENAME TO renamed; ALTER VIEW user_emails RENAME TO emails`);
+
+	const details = await introspectDuckDbTables(db, catalog, [
+		{ schema: 'main', name: 'kept' },
+		{ schema: 'main', name: 'user_emails' },
+		{ schema: 'main', name: 'comments' },
+	]);
+	expect(details.tables.map((it) => it.name)).toStrictEqual(['comments']);
+	expect([...new Set(details.columns.map((it) => it.table))]).toStrictEqual(['comments']);
+	expect(details.views).toStrictEqual([]);
+	expect(details.viewColumns).toStrictEqual([]);
+	expect(details.notFound).toStrictEqual([
+		{ schema: 'main', name: 'kept' },
+		{ schema: 'main', name: 'user_emails' },
+	]);
+});
+
 test('no detail queries for no relations', async () => {
 	await createShop();
 	const catalog = await introspectDuckDbCatalog(db, 'memory');

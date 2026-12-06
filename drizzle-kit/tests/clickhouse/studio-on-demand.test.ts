@@ -142,3 +142,15 @@ test('names with quotes and backslashes', async () => {
 	expect(details.notFound).toStrictEqual([]);
 	expect(details.columns.map((it) => [it.table, it.name])).toStrictEqual([[name, 'id']]);
 });
+
+test('the storage table of a materialized view is not in the catalog', async () => {
+	await _.db.query(`CREATE TABLE events (id Int32) ENGINE = MergeTree ORDER BY id`);
+	await _.db.query(`CREATE MATERIALIZED VIEW events_mv ENGINE = MergeTree ORDER BY id AS SELECT id FROM events`);
+	const inner = await _.db.query(
+		`SELECT name FROM system.tables WHERE database = 'default' AND startsWith(name, '.inner')`,
+	);
+	expect(inner).toHaveLength(1);
+
+	const catalog = await introspectCatalog(db);
+	expect(catalog.tables.map((it) => it.name)).toStrictEqual(['events', 'events_mv']);
+});

@@ -415,18 +415,22 @@ const oidArraySQL = (tableIds: (number | string)[]) =>
 	tableIds.length > 0 ? `'{${tableIds.map((it) => Number(it)).join(',')}}'::pg_catalog.oid[]` : '';
 
 /**
- * Which of the given relations still exist, by their oids. A catalog read earlier can list relations that were dropped
- * since, and a relation dropped and created again has a new oid.
+ * The current schema and name of the given relations that still exist, by their oids. A catalog read earlier can list
+ * relations that were dropped since, renamed or moved to another schema, which keeps the oid, and a relation dropped
+ * and created again has a new oid.
  */
 export const existingRelationIds = async (
 	db: DB,
 	relationIds: (number | string)[],
 	queryCallback: QueryCallback = () => {},
-): Promise<Set<string>> => {
+): Promise<Map<string, { schema: string; name: string }>> => {
 	const filterByIds = oidArraySQL(relationIds);
-	if (!filterByIds) return new Set();
-	const rows = await db.query<{ oid: number | string }>(`
-		SELECT oid FROM pg_catalog.pg_class WHERE oid OPERATOR(pg_catalog.=) ANY (${filterByIds});
+	if (!filterByIds) return new Map();
+	const rows = await db.query<{ oid: number | string; schema: string; name: string }>(`
+		SELECT c.oid, n.nspname AS "schema", c.relname AS "name"
+		FROM pg_catalog.pg_class c
+		JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+		WHERE c.oid OPERATOR(pg_catalog.=) ANY (${filterByIds});
 	`).then((rows) => {
 		queryCallback('existing', rows, null);
 		return rows;
@@ -434,7 +438,7 @@ export const existingRelationIds = async (
 		queryCallback('existing', [], err);
 		throw err;
 	});
-	return new Set(rows.map((it) => String(it.oid)));
+	return new Map(rows.map((it) => [String(it.oid), { schema: it.schema, name: it.name }]));
 };
 
 /** The policies of the given tables, by their oids. */
@@ -890,7 +894,7 @@ export const introspectRelations = async (
         SELECT
           pg_catalog.pg_get_expr(indexprs, indrelid) AS "expression",
           pg_catalog.pg_get_expr(indpred, indrelid) AS "where",
-          indrelid::int AS "tableId",
+          indrelid::pg_catalog.int8 AS "tableId",
           indkey::int[] as "columnOrdinals",
           indoption::int[] as "options",
           indisunique as "isUnique",

@@ -437,6 +437,48 @@ test('introspectTables lists the relations dropped, or dropped and created again
 	expect(fresh.notFound).toStrictEqual([]);
 });
 
+test('introspectTables lists the relations renamed or moved since the catalog was read in notFound, without their details', async () => {
+	await db.query(`CREATE SCHEMA other;`);
+	await db.query(`CREATE TABLE users (id int PRIMARY KEY, email text);`);
+	await db.query(`CREATE INDEX users_email_idx ON users (email);`);
+	await db.query(`CREATE TABLE posts (id int, author_id int REFERENCES users(id));`);
+	await db.query(`CREATE TABLE moved (id int);`);
+	await db.query(`CREATE TABLE kept (id int);`);
+	await db.query(`CREATE VIEW user_ids AS SELECT id FROM users;`);
+	const catalog = await introspectCatalog(db);
+	await db.query(`ALTER TABLE users RENAME TO people;`);
+	await db.query(`ALTER TABLE moved SET SCHEMA other;`);
+	await db.query(`ALTER VIEW user_ids RENAME TO people_ids;`);
+
+	const result = await introspectTables(db, catalog, [
+		{ schema: 'public', name: 'users' },
+		{ schema: 'public', name: 'moved' },
+		{ schema: 'public', name: 'user_ids' },
+		{ schema: 'public', name: 'kept' },
+	]);
+	expect(result.tables.map((it) => it.name)).toStrictEqual(['kept']);
+	for (const key of ['columns', 'indexes', 'pks', 'fks', 'uniques', 'checks', 'policies'] as const) {
+		expect(result[key].map((it) => it.table), key).toStrictEqual(key === 'columns' ? ['kept'] : []);
+	}
+	expect(result.referencingFks).toStrictEqual([]);
+	expect(result.views).toStrictEqual([]);
+	expect(result.viewColumns).toStrictEqual([]);
+	expect(result.notFound).toStrictEqual([
+		{ schema: 'public', name: 'users' },
+		{ schema: 'public', name: 'moved' },
+		{ schema: 'public', name: 'user_ids' },
+	]);
+
+	// a fresh catalog finds them under their new names
+	const fresh = await introspectTables(db, await introspectCatalog(db), [
+		{ schema: 'public', name: 'people' },
+		{ schema: 'other', name: 'moved' },
+	]);
+	expect(fresh.notFound).toStrictEqual([]);
+	expect(fresh.indexes.find((it) => it.name === 'users_email_idx')?.table).toBe('people');
+	expect(fresh.referencingFks.map((it) => [it.table, it.tableTo])).toStrictEqual([['posts', 'people']]);
+});
+
 test('introspectTables with no tables runs no queries', async () => {
 	await db.query(`CREATE TABLE users (id int);`);
 	const catalog = await introspectCatalog(db);

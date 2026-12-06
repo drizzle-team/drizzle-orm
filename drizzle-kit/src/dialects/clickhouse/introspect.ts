@@ -39,7 +39,12 @@ export const introspectCatalog = async (
 	const tablesList = await traced(
 		'tables',
 		queryCallback,
-		db.query<TableListItem>(`SELECT name FROM system.tables WHERE database = ${sqlString(database)} ORDER BY name`),
+		// the storage tables of materialized views (`.inner.<name>`, `.inner_id.<uuid>`) are internal
+		db.query<TableListItem>(`
+			SELECT name FROM system.tables
+			WHERE database = ${sqlString(database)} AND NOT is_temporary AND NOT startsWith(name, '.inner')
+			ORDER BY name
+		`),
 	);
 
 	const relations = tablesList.filter((it) => filter({ type: 'table', schema: false, name: it.name }));

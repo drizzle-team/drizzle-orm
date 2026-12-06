@@ -245,6 +245,25 @@ export type RelationRef = { schema: string; name: string };
 // JSON keeps schema and name apart, so no pair of names can collide
 const refKey = (it: RelationRef) => JSON.stringify([it.schema, it.name]);
 
+type DetailRow = { schema: string; table?: string; view?: string; name?: string; schemaTo?: string; tableTo?: string };
+
+/**
+ * The details without the rows of the relations that are gone: dropped, or renamed or moved since the catalog was
+ * read. A renamed relation still has details, some under the name of the catalog and some under its current one, so
+ * both names are left out. The referencing foreign keys that point at one are left out too.
+ */
+const withoutGone = <T extends Record<string, unknown>>(details: T, goneKeys: Set<string>): T => {
+	const relationOf = (it: DetailRow) => refKey({ schema: it.schema, name: it.table ?? it.view ?? it.name! });
+	const out: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(details)) {
+		out[key] = !Array.isArray(value) ? value : (value as DetailRow[]).filter((it) =>
+			!goneKeys.has(relationOf(it))
+			&& !(key === 'referencingFks' && goneKeys.has(refKey({ schema: it.schemaTo!, name: it.tableTo! })))
+		);
+	}
+	return out as T;
+};
+
 const findRelations = (catalog: StudioCatalog, refs: RelationRef[]) => {
 	const byKey = new Map(catalog.relations.map((it) => [refKey(it), it]));
 	const found: TableListItem[] = [];
@@ -267,7 +286,8 @@ export const introspectCatalog = (
 /**
  * Details of the given tables and views, without privileges: see `introspectPrivileges`. `notFound` lists the refs that are not in the catalog:
  * created after it was fetched, dropped by its filter, or partitions (see `fetchPartitions`); and the refs the catalog
- * lists but the database no longer has: dropped since, or dropped and created again, which a fresh catalog finds.
+ * lists but the database no longer has under that name: dropped since, renamed or moved to another schema, or dropped
+ * and created again, which a fresh catalog finds.
  * `referencingFks` are the foreign keys of other tables in the catalog that point at the given tables, read in the
  * same query as `fks`. A foreign key between two given tables, or of a table to itself, is in `fks` only.
  */
@@ -283,19 +303,23 @@ export const introspectTables = async (
 		erl(db, found.map((it) => it.oid), queryCallback),
 	]);
 	const refOf = (it: TableListItem): RelationRef => ({ schema: trimChar(it.schema, "'"), name: it.name });
-	// a relation that is gone has empty details, it is left out of them
-	const gone = new Set(found.filter((it) => !existing.has(String(it.oid))).map((it) => refKey(refOf(it))));
+	const gone = found.filter((it) => {
+		const current = existing.get(String(it.oid));
+		return !current || refKey(current) !== refKey(refOf(it));
+	});
+	const goneKeys = new Set(gone.flatMap((it) => {
+		const current = existing.get(String(it.oid));
+		return current ? [refKey(refOf(it)), refKey(current)] : [refKey(refOf(it))];
+	}));
 	const tableKeys = new Set(
 		found.filter((it) => it.kind === 'r' || it.kind === 'p').map((it) => refKey(refOf(it))).filter((it) =>
-			!gone.has(it)
+			!goneKeys.has(it)
 		),
 	);
 	return {
 		tables: catalog.tables.filter((it) => tableKeys.has(refKey(it))),
-		...details,
-		views: details.views.filter((it) => !gone.has(refKey(it))),
-		viewColumns: details.viewColumns.filter((it) => !gone.has(refKey({ schema: it.schema, name: it.view }))),
-		notFound: [...notFound, ...found.map(refOf).filter((it) => gone.has(refKey(it)))],
+		...withoutGone(details, goneKeys),
+		notFound: [...notFound, ...gone.map(refOf)],
 	};
 };
 
@@ -337,8 +361,8 @@ export const introspectDuckDbCatalog = (
 
 /**
  * Details of the given tables and views. `notFound` lists the refs that are not in the catalog: created after it was
- * fetched or dropped by its filter; and the refs the catalog lists but the database no longer has: dropped since, or
- * dropped and created again, which a fresh catalog finds. `referencingFks` are the foreign keys of other tables in the
+ * fetched or dropped by its filter; and the refs the catalog lists but the database no longer has under that name:
+ * dropped since, renamed, or dropped and created again, which a fresh catalog finds. `referencingFks` are the foreign keys of other tables in the
  * catalog that point at the given tables. A foreign key between two given tables, or of a table to itself, is in `fks`
  * only.
  */
@@ -361,18 +385,19 @@ export const introspectDuckDbTables = async (
 		dir(db, catalog, found, undefined, queryCallback, { referencingFks: true }),
 		derl(db, catalog.database, found.map((it) => it.oid), queryCallback),
 	]);
-	// a relation that is gone has empty details, it is left out of them
-	const gone = new Set(found.filter((it) => !existing.has(it.oid)).map(refKey));
-	const tableKeys = new Set(found.filter((it) => it.kind === 'table').map(refKey).filter((it) => !gone.has(it)));
+	const gone = found.filter((it) => {
+		const current = existing.get(it.oid);
+		return !current || refKey(current) !== refKey(it);
+	});
+	const goneKeys = new Set(gone.flatMap((it) => {
+		const current = existing.get(it.oid);
+		return current ? [refKey(it), refKey(current)] : [refKey(it)];
+	}));
+	const tableKeys = new Set(found.filter((it) => it.kind === 'table').map(refKey).filter((it) => !goneKeys.has(it)));
 	return {
 		tables: catalog.tables.filter((it) => tableKeys.has(refKey(it))),
-		...details,
-		views: details.views.filter((it) => !gone.has(refKey(it))),
-		viewColumns: details.viewColumns.filter((it) => !gone.has(refKey({ schema: it.schema, name: it.view }))),
-		notFound: [
-			...notFound,
-			...found.filter((it) => gone.has(refKey(it))).map(({ schema, name }) => ({ schema, name })),
-		],
+		...withoutGone(details, goneKeys),
+		notFound: [...notFound, ...gone.map(({ schema, name }) => ({ schema, name }))],
 	};
 };
 export const fetchPartitions = fp;
