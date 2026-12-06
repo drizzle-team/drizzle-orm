@@ -19,7 +19,14 @@ import type {
 } from '../dialects/postgres/ddl';
 import { interimToDDL } from '../dialects/postgres/ddl';
 import { ddlDiff } from '../dialects/postgres/diff';
-import { fromDatabase as dfd } from '../dialects/postgres/duckdb-introspect';
+import {
+	type DuckDbIntrospectCatalog,
+	type DuckDbRelationListItem,
+	existingRelationIds as derl,
+	fromDatabase as dfd,
+	introspectCatalog as dic,
+	introspectRelations as dir,
+} from '../dialects/postgres/duckdb-introspect';
 import {
 	catalogTableIds,
 	existingRelationIds as erl,
@@ -314,6 +321,60 @@ export const introspectPrivileges = (
 ) => ipr(db, catalogTableIds(catalog), queryCallback);
 
 export const fromDuckDbDatabase = dfd;
+
+// On-demand introspection of DuckDB, as of Postgres above: `introspectDuckDbCatalog`, then `introspectDuckDbTables`
+// with the tables and views studio opens. DuckDB has no enums, sequences, roles, privileges or policies to read.
+
+export type DuckDbStudioCatalog = DuckDbIntrospectCatalog;
+
+export const introspectDuckDbCatalog = (
+	db: Parameters<typeof dic>[0],
+	database: Parameters<typeof dic>[1],
+	filter?: Parameters<typeof dic>[2],
+	progressCallback?: Parameters<typeof dic>[3],
+	queryCallback?: Parameters<typeof dic>[4],
+) => dic(db, database, filter ?? (() => true), progressCallback, queryCallback);
+
+/**
+ * Details of the given tables and views. `notFound` lists the refs that are not in the catalog: created after it was
+ * fetched or dropped by its filter; and the refs the catalog lists but the database no longer has: dropped since, or
+ * dropped and created again, which a fresh catalog finds. `referencingFks` are the foreign keys of other tables in the
+ * catalog that point at the given tables. A foreign key between two given tables, or of a table to itself, is in `fks`
+ * only.
+ */
+export const introspectDuckDbTables = async (
+	db: Parameters<typeof dir>[0],
+	catalog: DuckDbStudioCatalog,
+	refs: RelationRef[],
+	queryCallback?: Parameters<typeof dir>[4],
+) => {
+	const byKey = new Map(catalog.relations.map((it) => [refKey(it), it]));
+	const found: DuckDbRelationListItem[] = [];
+	const notFound: RelationRef[] = [];
+	for (const ref of refs) {
+		const relation = byKey.get(refKey(ref));
+		if (relation) found.push(relation);
+		else notFound.push(ref);
+	}
+
+	const [details, existing] = await Promise.all([
+		dir(db, catalog, found, undefined, queryCallback, { referencingFks: true }),
+		derl(db, catalog.database, found.map((it) => it.oid), queryCallback),
+	]);
+	// a relation that is gone has empty details, it is left out of them
+	const gone = new Set(found.filter((it) => !existing.has(it.oid)).map(refKey));
+	const tableKeys = new Set(found.filter((it) => it.kind === 'table').map(refKey).filter((it) => !gone.has(it)));
+	return {
+		tables: catalog.tables.filter((it) => tableKeys.has(refKey(it))),
+		...details,
+		views: details.views.filter((it) => !gone.has(refKey(it))),
+		viewColumns: details.viewColumns.filter((it) => !gone.has(refKey({ schema: it.schema, name: it.view }))),
+		notFound: [
+			...notFound,
+			...found.filter((it) => gone.has(refKey(it))).map(({ schema, name }) => ({ schema, name })),
+		],
+	};
+};
 export const fetchPartitions = fp;
 
 /**
