@@ -20,7 +20,20 @@ import type {
 import { interimToDDL } from '../dialects/postgres/ddl';
 import { ddlDiff } from '../dialects/postgres/diff';
 import { fromDatabase as dfd } from '../dialects/postgres/duckdb-introspect';
-import { fetchPartitions as fp, fromDatabase as fd } from '../dialects/postgres/introspect';
+import {
+	catalogTableIds,
+	fetchPartitions as fp,
+	fetchTablesUsingEnum as ftue,
+	fromDatabase as fd,
+	type IntrospectCatalog,
+	introspectCatalog as ic,
+	introspectPoliciesOf as ipo,
+	introspectPrivilegesOf as ipr,
+	introspectRelations as ir,
+	introspectRoles as irl,
+	type TableListItem,
+} from '../dialects/postgres/introspect';
+import { trimChar } from '../utils';
 // import { ddlToTypeScript as dtt } from '../dialects/postgres/typescript';
 import { mockResolver } from '../utils/mocks';
 
@@ -210,8 +223,90 @@ export const fromDatabase = (
 	progressCallback?: Parameters<typeof fd>[2],
 	queryCallback?: Parameters<typeof fd>[3],
 ) => fd(db, filter, progressCallback, queryCallback, { procedures: false });
+
+// On-demand introspection. `fromDatabase` reads the whole database at once. Instead, studio can:
+// 1. call `introspectCatalog` for the list of schemas, tables, views, enums and sequences, without their details;
+// 2. call `introspectTables` with the tables and views it opens, for their columns, indexes, constraints and
+//    policies, and the foreign keys of other tables that point at them;
+// 3. call `introspectRoles` when it shows roles, and `introspectPrivileges` for the privileges on every table.
+// The catalog keeps the oids of the tables. After a change of the schema, call `introspectCatalog` again.
+
+export type StudioCatalog = IntrospectCatalog;
+export type RelationRef = { schema: string; name: string };
+
+// JSON keeps schema and name apart, so no pair of names can collide
+const refKey = (it: RelationRef) => JSON.stringify([it.schema, it.name]);
+
+const findRelations = (catalog: StudioCatalog, refs: RelationRef[]) => {
+	const byKey = new Map(catalog.relations.map((it) => [refKey(it), it]));
+	const found: TableListItem[] = [];
+	const notFound: RelationRef[] = [];
+	for (const ref of refs) {
+		const relation = byKey.get(refKey(ref));
+		if (relation) found.push(relation);
+		else notFound.push(ref);
+	}
+	return { found, notFound };
+};
+
+export const introspectCatalog = (
+	db: Parameters<typeof ic>[0],
+	filter?: Parameters<typeof ic>[1],
+	progressCallback?: Parameters<typeof ic>[2],
+	queryCallback?: Parameters<typeof ic>[3],
+) => ic(db, filter, progressCallback, queryCallback);
+
+/**
+ * Details of the given tables and views, without privileges: see `introspectPrivileges`. `notFound` lists the refs that are not in the catalog:
+ * created after it was fetched, dropped by its filter, or partitions (see `fetchPartitions`).
+ * `referencingFks` are the foreign keys of other tables in the catalog that point at the given tables, read in the
+ * same query as `fks`. A foreign key between two given tables, or of a table to itself, is in `fks` only.
+ */
+export const introspectTables = async (
+	db: Parameters<typeof ir>[0],
+	catalog: StudioCatalog,
+	refs: RelationRef[],
+	queryCallback?: Parameters<typeof ir>[4],
+) => {
+	const { found, notFound } = findRelations(catalog, refs);
+	const details = await ir(db, catalog, found, undefined, queryCallback, { referencingFks: true });
+	const tableKeys = new Set(
+		found.filter((it) => it.kind === 'r' || it.kind === 'p').map((it) =>
+			refKey({ schema: trimChar(it.schema, "'"), name: it.name })
+		),
+	);
+	return { tables: catalog.tables.filter((it) => tableKeys.has(refKey(it))), ...details, notFound };
+};
+
+export const introspectRoles = irl;
+
+/**
+ * The policies of every table in the catalog, in one query: what `introspectTables` gives of the tables it loads,
+ * without loading them. Partitions are not in the catalog, see `fetchPartitions`.
+ */
+export const introspectPolicies = (
+	db: Parameters<typeof ipo>[0],
+	catalog: StudioCatalog,
+	queryCallback?: Parameters<typeof ipo>[2],
+) => ipo(db, catalogTableIds(catalog), queryCallback);
+
+/**
+ * The privileges on every table in the catalog, in one query. `introspectTables` doesn't read them.
+ */
+export const introspectPrivileges = (
+	db: Parameters<typeof ipr>[0],
+	catalog: StudioCatalog,
+	queryCallback?: Parameters<typeof ipr>[2],
+) => ipr(db, catalogTableIds(catalog), queryCallback);
+
 export const fromDuckDbDatabase = dfd;
 export const fetchPartitions = fp;
+
+/**
+ * The tables with a column of this enum, or of an array of it, by one query: those a change of its values rewrites,
+ * to load for its diff rather than every table.
+ */
+export const fetchTablesUsingEnum = ftue;
 
 // export const ddlToTypeScript = (schema: InterimStudioSchema) => {
 // 	const interimSchema = fromInterims(schema);

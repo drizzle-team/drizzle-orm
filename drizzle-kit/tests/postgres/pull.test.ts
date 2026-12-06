@@ -49,7 +49,12 @@ import fs from 'fs';
 import { fromDatabase, fromDatabaseForDrizzle } from 'src/dialects/postgres/introspect';
 import { proceduresEnabled } from 'src/dialects/postgres/procedures/model';
 import { prepareEntityFilter } from 'src/dialects/pull-utils';
-import { fetchPartitions, fromDatabase as studioFromDatabase } from 'src/ext/studio-postgres';
+import {
+	fetchPartitions,
+	fromDatabase as studioFromDatabase,
+	introspectCatalog,
+	introspectTables,
+} from 'src/ext/studio-postgres';
 import { DB } from 'src/utils';
 import { diffIntrospect, prepareTestDatabase, push, TestDatabase } from 'tests/postgres/mocks';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
@@ -1908,6 +1913,78 @@ test('studio fromDatabase does not introspect procedures', async () => {
 	expect(result.procedures).toStrictEqual([]);
 	expect(result.tables.map((it) => it.name)).toStrictEqual(['users']);
 	expect(queries.some((it) => it.includes('pg_catalog.pg_proc'))).toBe(false);
+});
+
+test('studio introspectTables returns the details fromDatabase has for the same tables', async () => {
+	await db.query(`CREATE TYPE mood AS ENUM ('sad', 'happy');`);
+	await db.query(`CREATE SCHEMA "mySchema";`);
+	await db.query(`CREATE TABLE users (id int PRIMARY KEY, name text UNIQUE, mood mood DEFAULT 'sad');`);
+	await db.query(`CREATE TABLE "mySchema"."Posts" (
+		id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+		author int REFERENCES users(id) ON DELETE CASCADE,
+		body text CHECK (body <> '')
+	);`);
+	await db.query(`CREATE INDEX posts_author ON "mySchema"."Posts" (author DESC);`);
+	await db.query(`ALTER TABLE "mySchema"."Posts" ENABLE ROW LEVEL SECURITY;`);
+	await db.query(`CREATE POLICY own ON "mySchema"."Posts" USING (author = 1);`);
+	await db.query(`CREATE POLICY other ON users USING (true);`);
+	await db.query(`CREATE VIEW authors AS SELECT author FROM "mySchema"."Posts";`);
+
+	const full = await fromDatabase(db);
+	const catalog = await introspectCatalog(db);
+	expect(catalog.relations.map((it) => it.name)).toStrictEqual(['Posts', 'authors', 'users']);
+	expect(catalog.enums.map((it) => it.name)).toStrictEqual(['mood']);
+
+	const of = (names: string[]) => <T extends { table?: string; view?: string; name?: string }>(list: T[]) =>
+		list.filter((it) => names.includes(it.table ?? it.view ?? it.name ?? ''));
+	const posts = of(['Posts', 'authors']);
+	const result = await introspectTables(db, catalog, [
+		{ schema: 'mySchema', name: 'Posts' },
+		{ schema: 'public', name: 'authors' },
+		{ schema: 'public', name: 'missing' },
+	]);
+	expect(result.notFound).toStrictEqual([{ schema: 'public', name: 'missing' }]);
+	expect(result.tables).toStrictEqual(posts(full.tables));
+	expect(result.columns).toStrictEqual(posts(full.columns));
+	expect(result.indexes).toStrictEqual(posts(full.indexes));
+	expect(result.pks).toStrictEqual(posts(full.pks));
+	expect(result.fks).toStrictEqual(posts(full.fks));
+	expect(result.checks).toStrictEqual(posts(full.checks));
+	expect(result.policies).toStrictEqual(posts(full.policies));
+	// * Left to introspectPrivileges
+	expect('privileges' in result).toBe(false);
+	expect(result.views).toStrictEqual(posts(full.views));
+	expect(result.viewColumns).toStrictEqual(posts(full.viewColumns));
+	expect(result.columns.map((it) => it.name)).toStrictEqual(['id', 'author', 'body']);
+	expect(result.policies.map((it) => it.name)).toStrictEqual(['own']);
+
+	// an enum column of a table loaded on its own still gets its enum type
+	const users = await introspectTables(db, catalog, [{ schema: 'public', name: 'users' }]);
+	expect(users.columns.find((it) => it.name === 'mood')).toMatchObject({ type: 'mood', typeSchema: 'public' });
+	// the foreign key of Posts to users comes with users as a referencing one
+	expect(result.referencingFks).toStrictEqual([]);
+	expect(users.referencingFks).toStrictEqual(posts(full.fks));
+});
+
+test('studio introspectCatalog leaves out the tables its filter drops', async () => {
+	await db.query(`CREATE TABLE users (id int);`);
+	await db.query(`CREATE TABLE logs (id int);`);
+	await db.query(`CREATE VIEW logs_view AS SELECT id FROM logs;`);
+
+	const queries: string[] = [];
+	const catalog = await introspectCatalog(
+		{
+			query: (sql, params) => {
+				queries.push(sql);
+				return db.query(sql, params);
+			},
+		},
+		(it) => it.type !== 'table' || !it.name.startsWith('logs'),
+	);
+	expect(catalog.relations.map((it) => it.name)).toStrictEqual(['users']);
+	expect(catalog.tables.map((it) => it.name)).toStrictEqual(['users']);
+	// the catalog does not read view definitions, they come with the details of a view
+	expect(queries.some((it) => it.includes('pg_get_viewdef'))).toBe(false);
 });
 
 test('fromDatabase returns privileges of tables only, in a schema with uppercase letters too', async () => {
@@ -4632,4 +4709,54 @@ test.skipIf(postponed)('Issue No6590 #2', async () => {
 	expect(generateSqlStatements).toStrictEqual([]);
 	// expect(ddlAfterPull.columns.list().map((it) => [it.name, it.default])).toStrictEqual();
 	// expect(schema2.indexes.map((it) => [it.name, it.columns])).toStrictEqual();
+});
+
+// The defaults query gives pg_get_expr the table only for expressions that reference columns, for speed
+test('introspect defaults next to generated columns that reference other columns', async () => {
+	await db.query(`CREATE TYPE "mood" AS ENUM ('sad', 'happy');`);
+	await db.query(`CREATE SEQUENCE "counter";`);
+	await db.query(`CREATE TABLE "t" (
+		"id" serial PRIMARY KEY,
+		"identity" int GENERATED ALWAYS AS IDENTITY,
+		"price" numeric(10, 2) DEFAULT 9.99,
+		"quantity" int DEFAULT 1,
+		"name" text DEFAULT 'it''s',
+		"created" timestamp DEFAULT now(),
+		"day" date DEFAULT CURRENT_DATE,
+		"tags" text[] DEFAULT '{}'::text[],
+		"mood" "mood" DEFAULT 'sad',
+		"counted" bigint DEFAULT nextval('counter'),
+		"random" double precision DEFAULT (random() * 10),
+		"total" numeric GENERATED ALWAYS AS ("price" * "quantity") STORED,
+		"upper" text GENERATED ALWAYS AS (upper("name") || ' ' || "id"::text) STORED,
+		"row" text GENERATED ALWAYS AS (CASE WHEN "quantity" > 1 THEN 'many' ELSE 'one' END) STORED
+	);`);
+
+	const defaults: Record<string, unknown>[] = [];
+	const result = await fromDatabase(db, undefined, undefined, (id, rows) => {
+		if (id === 'defaults') defaults.push(...rows);
+	});
+
+	// what pg_get_expr gives with the table for every default
+	const expected = await db.query<{ ordinality: number; expression: string }>(
+		`SELECT adnum AS "ordinality", pg_catalog.pg_get_expr(adbin, adrelid) AS "expression"
+		FROM pg_catalog.pg_attrdef WHERE adrelid = '"t"'::regclass`,
+	);
+	const byPosition = (rows: Record<string, unknown>[]) =>
+		rows.map((it) => ({ ordinality: Number(it['ordinality']), expression: it['expression'] }))
+			.sort((a, b) => a.ordinality - b.ordinality);
+	expect(byPosition(defaults)).toStrictEqual(byPosition(expected));
+
+	const generated = Object.fromEntries(
+		result.columns.filter((it) => it.generated).map((it) => [it.name, it.generated?.as]),
+	);
+	expect(generated).toStrictEqual({
+		total: '(price * (quantity)::numeric)',
+		upper: "((upper(name) || ' '::text) || (id)::text)",
+		row: "\nCASE\n    WHEN (quantity > 1) THEN 'many'::text\n    ELSE 'one'::text\nEND",
+	});
+
+	const { pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'defaults-next-to-generated');
+	expect(pushSqlStatements).toStrictEqual([]);
+	expect(generateSqlStatements).toStrictEqual([]);
 });
