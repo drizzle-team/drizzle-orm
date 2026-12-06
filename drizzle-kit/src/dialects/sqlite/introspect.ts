@@ -32,11 +32,7 @@ import {
 export const fromDatabaseForDrizzle = async (
 	db: DB,
 	filter: EntityFilter = () => true,
-	progressCallback: (
-		stage: IntrospectStage,
-		count: number,
-		status: IntrospectStatus,
-	) => void = () => {},
+	progressCallback: ProgressCallback = () => {},
 	migrations: {
 		table: string;
 		schema: string;
@@ -146,6 +142,12 @@ export const introspectRelations = async (
 	const viewNames = new Set(relations.filter((it) => it.kind === 'view').map((it) => it.name));
 	const tableNamesSQL = sqlList(tableNames);
 	const viewNamesSQL = sqlList(viewNames);
+	// `fromDatabase` reads every table and view. Then the names stay out of the SQL, whose size is limited (100 KB on
+	// D1), and the rows of other tables are dropped here.
+	const everyTable = catalog.tables.every((it) => tableNames.has(it.name));
+	const everyView = catalog.relations.every((it) => it.kind !== 'view' || viewNames.has(it.name));
+	const inTables = (column: string) => everyTable ? `(1 = 1 ${notSystem(column)})` : `${column} IN (${tableNamesSQL})`;
+	const inViews = (column: string) => everyView ? `(1 = 1 ${notSystem(column)})` : `${column} IN (${viewNamesSQL})`;
 
 	const tableColumnsQuery = ifAny(tableNamesSQL, () =>
 		traced(
@@ -177,7 +179,7 @@ export const introspectRelations = async (
 				JOIN pragma_table_xinfo(m.name) AS p
 			WHERE 
 				(l.type = 'table' OR l.type = 'virtual')
-				AND m.name IN (${tableNamesSQL})
+				AND ${inTables('m.name')}
 			ORDER BY p.cid;
 		`,
 			),
@@ -196,7 +198,7 @@ export const introspectRelations = async (
 				m.sql
 			FROM sqlite_master AS m
 			WHERE m.type = 'view'
-				AND m.name IN (${viewNamesSQL})
+				AND ${inViews('m.name')}
 			ORDER BY m.name COLLATE NOCASE
 			;`,
 			),
@@ -247,7 +249,7 @@ export const introspectRelations = async (
 				JOIN pragma_table_xinfo(m.name) AS p
 			WHERE 
 				m.type = 'view'
-				AND m.name IN (${viewNamesSQL})
+				AND ${inViews('m.name')}
 			ORDER BY m.name COLLATE NOCASE, p.cid;
 		`,
 			),
@@ -261,7 +263,7 @@ export const introspectRelations = async (
 				name: string;
 			}>(
 				`SELECT * FROM sqlite_master WHERE name != 'sqlite_sequence' 
-				AND name IN (${tableNamesSQL})
+				AND ${inTables('name')}
 				AND sql GLOB '*[ *' || CHAR(9) || CHAR(10) || CHAR(13) || ']AUTOINCREMENT[^'']*';`,
 			),
 		)).then((rows) => rows.filter((it) => tableNames.has(it.name)));
@@ -296,7 +298,7 @@ export const introspectRelations = async (
 				ON idx.type = 'index'
 				AND idx.name = il.name
 			WHERE m.type = 'table'
-				AND m.name IN (${tableNamesSQL})
+				AND ${inTables('m.name')}
 			ORDER BY m.name COLLATE NOCASE, il.seq, ii.seqno;
 		`),
 		)).then((rows) => rows.filter((it) => tableNames.has(it.table)));
@@ -304,8 +306,8 @@ export const introspectRelations = async (
 	// With `referencingFks`, the foreign keys of other tables that point at the given ones come in the same query.
 	// A foreign key names its table as it was written, and SQLite matches table names ignoring the case.
 	const fksWhere = options.referencingFks
-		? `(m.name IN (${tableNamesSQL}) OR f."table" COLLATE NOCASE IN (${tableNamesSQL}))`
-		: `m.name IN (${tableNamesSQL})`;
+		? `(${inTables('m.name')} OR f."table" COLLATE NOCASE IN (${tableNamesSQL}))`
+		: inTables('m.name');
 	const fksQuery = ifAny(tableNamesSQL, () =>
 		traced(
 			'fks',
@@ -386,7 +388,6 @@ export const introspectRelations = async (
 	}
 
 	let columnsCount = 0;
-	let tablesCount = new Set();
 	let indexesCount = 0;
 	let foreignKeysCount = 0;
 	let checksCount = 0;
@@ -478,10 +479,6 @@ export const introspectRelations = async (
 
 		progressCallback('columns', columnsCount, 'fetching');
 
-		tablesCount.add(column.table);
-
-		progressCallback('tables', tablesCount.size, 'fetching');
-
 		const name = column.name;
 		const notNull = column.notNull === 1; // 'YES', 'NO'
 		const type = sqlTypeFrom(column.columnType); // varchar(256)
@@ -548,7 +545,6 @@ export const introspectRelations = async (
 	}
 
 	progressCallback('columns', columnsCount, 'done');
-	progressCallback('tables', tablesCount.size, 'done');
 
 	type DBFK = typeof fkRows[number];
 	// the names of foreign keys are in the ddl of their table, which comes with each row

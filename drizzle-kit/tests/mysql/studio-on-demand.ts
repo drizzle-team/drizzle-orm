@@ -323,6 +323,40 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		expect(queries.length).toBeGreaterThan(full.columns.length);
 	});
 
+	// INFORMATION_SCHEMA can compare names ignoring case and accents: a batch that ends on one of these names must not
+	// skip the other
+	test('batches keep the names that the collation takes for equal', async () => {
+		const names = ['Users', 'users', 'cafe', 'café'];
+		for (const [i, name] of names.entries()) {
+			await db.query(`CREATE TABLE \`${name}\` (
+				id int PRIMARY KEY,
+				ref int,
+				INDEX \`${name}_ref\` (ref),
+				CONSTRAINT fk_${i} FOREIGN KEY (ref) REFERENCES \`${name}\`(id)
+			);`);
+			await db.query(`CREATE VIEW \`${name}_view\` AS SELECT id FROM \`${name}\`;`);
+		}
+		const full = await whole();
+		expect(full.tables.map((it) => it.name).sort()).toStrictEqual([...names].sort());
+
+		const one = { tables: 1, views: 1, columns: 1, indexes: 1, pks: 1, fks: 1 };
+		expect(await fromDatabase(db, schema, () => true, undefined, undefined, one)).toStrictEqual(full);
+	});
+
+	test('introspectTables lists the tables and views dropped since the catalog was read in notFound', async () => {
+		await db.query(`CREATE TABLE users (id int);`);
+		await db.query(`CREATE TABLE posts (id int);`);
+		await db.query(`CREATE VIEW user_ids AS SELECT id FROM users;`);
+		const catalog = await introspectCatalog(db, schema);
+		await db.query(`DROP VIEW user_ids;`);
+		await db.query(`DROP TABLE posts;`);
+
+		const result = await introspectTables(db, catalog, [{ name: 'users' }, { name: 'posts' }, { name: 'user_ids' }]);
+		expect(result.tables.map((it) => it.name)).toStrictEqual(['users']);
+		expect(result.views).toStrictEqual([]);
+		expect(result.notFound).toStrictEqual([{ name: 'posts' }, { name: 'user_ids' }]);
+	});
+
 	// The foreign keys as `table -> tableTo`, sorted
 	const fkNames = (fks: { table: string; tableTo: string; name: string }[]) =>
 		fks.map((it) => `${it.table} -> ${it.tableTo} (${it.name})`).sort();

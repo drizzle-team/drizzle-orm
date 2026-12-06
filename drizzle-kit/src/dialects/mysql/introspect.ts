@@ -24,11 +24,7 @@ export const fromDatabaseForDrizzle = async (
 	db: DB,
 	schema: string,
 	filter: EntityFilter = () => true,
-	progressCallback: (
-		stage: IntrospectStage,
-		count: number,
-		status: IntrospectStatus,
-	) => void = () => {},
+	progressCallback: ProgressCallback = () => {},
 	migrations: {
 		table: string;
 		schema: string;
@@ -57,6 +53,9 @@ type QueryCallback = (id: string, rows: Record<string, unknown>[], error: Error 
 
 const sqlString = (value: string) => `'${escapeForSqlDefault(value)}'`;
 const sqlList = (values: Iterable<string>) => [...values].map(sqlString).join(',');
+// The batches go by name. Names are compared and ordered as bytes: the collation of INFORMATION_SCHEMA can ignore
+// case and accents, and names it takes for equal, such as `Users` and `users`, would end one batch and be skipped by
+// the next.
 // `IN ()` is a syntax error, so a query with an empty list of names is not run
 const ifAny = <T>(namesSQL: string, query: () => Promise<T[]>): Promise<T[]> =>
 	namesSQL ? query() : Promise.resolve([]);
@@ -119,8 +118,8 @@ export const introspectCatalog = async (
 			FROM INFORMATION_SCHEMA.TABLES
 			WHERE TABLE_SCHEMA = ${sqlString(schema)}
 				AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')
-				${cursor ? `AND TABLE_NAME > ${sqlString(cursor.TABLE_NAME)}` : ''}
-			ORDER BY TABLE_NAME
+				${cursor ? `AND CAST(TABLE_NAME AS BINARY) > ${sqlString(cursor.TABLE_NAME)}` : ''}
+			ORDER BY CAST(TABLE_NAME AS BINARY)
 			LIMIT ${limit}
 		`,
 			(count) => {
@@ -224,12 +223,16 @@ export const introspectRelations = async (
 					AND INFORMATION_SCHEMA.STATISTICS.TABLE_NAME IN (${tableNamesSQL})
 					${
 					cursor
-						? `AND (TABLE_NAME > ${sqlString(cursor.TABLE_NAME)} OR (TABLE_NAME = ${sqlString(cursor.TABLE_NAME)}
-							AND (INDEX_NAME > ${sqlString(cursor.INDEX_NAME)} OR (INDEX_NAME = ${sqlString(cursor.INDEX_NAME)}
+						? `AND (CAST(TABLE_NAME AS BINARY) > ${sqlString(cursor.TABLE_NAME)} OR (CAST(TABLE_NAME AS BINARY) = ${
+							sqlString(cursor.TABLE_NAME)
+						}
+							AND (CAST(INDEX_NAME AS BINARY) > ${sqlString(cursor.INDEX_NAME)} OR (CAST(INDEX_NAME AS BINARY) = ${
+							sqlString(cursor.INDEX_NAME)
+						}
 							AND SEQ_IN_INDEX > ${Number(cursor.SEQ_IN_INDEX)}))))`
 						: ''
 				}
-				ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
+				ORDER BY CAST(TABLE_NAME AS BINARY), CAST(INDEX_NAME AS BINARY), SEQ_IN_INDEX
 				LIMIT ${limit}
 			`,
 				(count) => {
@@ -276,12 +279,12 @@ export const introspectRelations = async (
 				AND TABLE_NAME IN (${columnSourcesSQL})
 				${
 					cursor
-						? `AND (TABLE_NAME > ${sqlString(cursor.TABLE_NAME)} OR (TABLE_NAME = ${
+						? `AND (CAST(TABLE_NAME AS BINARY) > ${sqlString(cursor.TABLE_NAME)} OR (CAST(TABLE_NAME AS BINARY) = ${
 							sqlString(cursor.TABLE_NAME)
 						} AND ORDINAL_POSITION > ${Number(cursor.ORDINAL_POSITION)}))`
 						: ''
 				}
-			ORDER BY TABLE_NAME, ORDINAL_POSITION
+			ORDER BY CAST(TABLE_NAME AS BINARY), ORDINAL_POSITION
 			LIMIT ${limit}
 		`,
 				(count) => {
@@ -334,16 +337,18 @@ export const introspectRelations = async (
 				AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
 				${
 					cursor
-						? `AND (kcu.TABLE_NAME > ${sqlString(cursor.TABLE_NAME)} OR (kcu.TABLE_NAME = ${
+						? `AND (CAST(kcu.TABLE_NAME AS BINARY) > ${
 							sqlString(cursor.TABLE_NAME)
-						}
-							AND (kcu.CONSTRAINT_NAME > ${sqlString(cursor.CONSTRAINT_NAME)} OR (kcu.CONSTRAINT_NAME = ${
+						} OR (CAST(kcu.TABLE_NAME AS BINARY) = ${sqlString(cursor.TABLE_NAME)}
+							AND (CAST(kcu.CONSTRAINT_NAME AS BINARY) > ${
+							sqlString(cursor.CONSTRAINT_NAME)
+						} OR (CAST(kcu.CONSTRAINT_NAME AS BINARY) = ${
 							sqlString(cursor.CONSTRAINT_NAME)
 						} AND kcu.ORDINAL_POSITION > ${Number(cursor.ORDINAL_POSITION)}))))`
 						: ''
 				}
 			-- the columns of a key in their order
-			ORDER BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION
+			ORDER BY CAST(kcu.TABLE_NAME AS BINARY), CAST(kcu.CONSTRAINT_NAME AS BINARY), kcu.ORDINAL_POSITION
 			LIMIT ${limit}
 		`,
 				(count) => {
@@ -402,8 +407,8 @@ export const introspectRelations = async (
 				FROM INFORMATION_SCHEMA.VIEWS
 				WHERE TABLE_SCHEMA = ${schemaSQL}
 					AND TABLE_NAME IN (${viewNamesSQL})
-					${cursor ? `AND TABLE_NAME > ${sqlString(cursor.TABLE_NAME)}` : ''}
-				ORDER BY TABLE_NAME
+					${cursor ? `AND CAST(TABLE_NAME AS BINARY) > ${sqlString(cursor.TABLE_NAME)}` : ''}
+				ORDER BY CAST(TABLE_NAME AS BINARY)
 				LIMIT ${limit}`,
 				(count) => {
 					progressCallback('views', count, 'fetching');

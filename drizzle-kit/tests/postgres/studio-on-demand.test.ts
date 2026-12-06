@@ -409,6 +409,34 @@ test('introspectTables does not find partitions, they are loaded with fetchParti
 	expect(notFound).toStrictEqual([{ schema: 'public', name: 'measurements_2026' }]);
 });
 
+test('introspectTables lists the relations dropped, or dropped and created again, since the catalog was read in notFound', async () => {
+	await db.query(`CREATE TABLE users (id int);`);
+	await db.query(`CREATE TABLE posts (id int);`);
+	await db.query(`CREATE VIEW user_ids AS SELECT id FROM users;`);
+	const catalog = await introspectCatalog(db);
+	await db.query(`DROP VIEW user_ids;`);
+	await db.query(`DROP TABLE posts;`);
+	await db.query(`CREATE TABLE posts (id int, title text);`);
+
+	const result = await introspectTables(db, catalog, [
+		{ schema: 'public', name: 'users' },
+		{ schema: 'public', name: 'posts' },
+		{ schema: 'public', name: 'user_ids' },
+	]);
+	expect(result.tables.map((it) => it.name)).toStrictEqual(['users']);
+	expect(result.columns.map((it) => it.table)).toStrictEqual(['users']);
+	expect(result.views).toStrictEqual([]);
+	expect(result.notFound).toStrictEqual([
+		{ schema: 'public', name: 'posts' },
+		{ schema: 'public', name: 'user_ids' },
+	]);
+
+	// a fresh catalog finds the table created again
+	const fresh = await introspectTables(db, await introspectCatalog(db), [{ schema: 'public', name: 'posts' }]);
+	expect(fresh.columns.map((it) => it.name)).toStrictEqual(['id', 'title']);
+	expect(fresh.notFound).toStrictEqual([]);
+});
+
 test('introspectTables with no tables runs no queries', async () => {
 	await db.query(`CREATE TABLE users (id int);`);
 	const catalog = await introspectCatalog(db);

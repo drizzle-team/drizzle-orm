@@ -162,7 +162,7 @@ export const introspectCatalog = (
 
 /**
  * Details of the given tables and views. `notFound` lists the refs that are not in the catalog: created after it was
- * fetched, or dropped by its filter.
+ * fetched, or dropped by its filter; and the refs the catalog lists but the database no longer has.
  * `referencingFks` are the foreign keys of other tables in the catalog that point at the given tables, read in the
  * same query as `fks`. A foreign key between two given tables, or of a table to itself, is in `fks` only.
  * Unnamed checks are numbered across the given tables, so a table loaded alone can number them differently than
@@ -183,7 +183,10 @@ export const introspectTables = async (
 		else notFound.push(ref);
 	}
 	const details = await ir(db, catalog, found, undefined, queryCallback, { referencingFks: true });
-	return { ...details, notFound };
+	// tables come from their columns and views from their ddl, so the ones that are gone are not in them
+	const back = new Set([...details.tables.map((it) => it.name), ...details.views.map((it) => it.name)]);
+	const gone = found.filter((it) => !back.has(it.name)).map((it) => ({ name: it.name }));
+	return { ...details, notFound: [...notFound, ...gone] };
 };
 
 // export const ddlToTypeScript = (schema: InterimStudioSchema) => {

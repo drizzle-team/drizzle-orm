@@ -22,6 +22,7 @@ import { ddlDiff } from '../dialects/postgres/diff';
 import { fromDatabase as dfd } from '../dialects/postgres/duckdb-introspect';
 import {
 	catalogTableIds,
+	existingRelationIds as erl,
 	fetchPartitions as fp,
 	fetchTablesUsingEnum as ftue,
 	fromDatabase as fd,
@@ -258,7 +259,8 @@ export const introspectCatalog = (
 
 /**
  * Details of the given tables and views, without privileges: see `introspectPrivileges`. `notFound` lists the refs that are not in the catalog:
- * created after it was fetched, dropped by its filter, or partitions (see `fetchPartitions`).
+ * created after it was fetched, dropped by its filter, or partitions (see `fetchPartitions`); and the refs the catalog
+ * lists but the database no longer has: dropped since, or dropped and created again, which a fresh catalog finds.
  * `referencingFks` are the foreign keys of other tables in the catalog that point at the given tables, read in the
  * same query as `fks`. A foreign key between two given tables, or of a table to itself, is in `fks` only.
  */
@@ -269,13 +271,25 @@ export const introspectTables = async (
 	queryCallback?: Parameters<typeof ir>[4],
 ) => {
 	const { found, notFound } = findRelations(catalog, refs);
-	const details = await ir(db, catalog, found, undefined, queryCallback, { referencingFks: true });
+	const [details, existing] = await Promise.all([
+		ir(db, catalog, found, undefined, queryCallback, { referencingFks: true }),
+		erl(db, found.map((it) => it.oid), queryCallback),
+	]);
+	const refOf = (it: TableListItem): RelationRef => ({ schema: trimChar(it.schema, "'"), name: it.name });
+	// a relation that is gone has empty details, it is left out of them
+	const gone = new Set(found.filter((it) => !existing.has(String(it.oid))).map((it) => refKey(refOf(it))));
 	const tableKeys = new Set(
-		found.filter((it) => it.kind === 'r' || it.kind === 'p').map((it) =>
-			refKey({ schema: trimChar(it.schema, "'"), name: it.name })
+		found.filter((it) => it.kind === 'r' || it.kind === 'p').map((it) => refKey(refOf(it))).filter((it) =>
+			!gone.has(it)
 		),
 	);
-	return { tables: catalog.tables.filter((it) => tableKeys.has(refKey(it))), ...details, notFound };
+	return {
+		tables: catalog.tables.filter((it) => tableKeys.has(refKey(it))),
+		...details,
+		views: details.views.filter((it) => !gone.has(refKey(it))),
+		viewColumns: details.viewColumns.filter((it) => !gone.has(refKey({ schema: it.schema, name: it.view }))),
+		notFound: [...notFound, ...found.map(refOf).filter((it) => gone.has(refKey(it)))],
+	};
 };
 
 export const introspectRoles = irl;

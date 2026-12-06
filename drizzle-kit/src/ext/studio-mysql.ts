@@ -179,7 +179,7 @@ export const introspectCatalog = (
 
 /**
  * Details of the given tables and views. `notFound` lists the refs that are not in the catalog: created after it was
- * fetched, or dropped by its filter.
+ * fetched, or dropped by its filter; and the refs the catalog lists but the database no longer has.
  * `referencingFks` are the foreign keys of other tables in the catalog that point at the given tables, read in the
  * same query as `fks`. A foreign key between two given tables, or of a table to itself, is in `fks` only.
  */
@@ -199,8 +199,18 @@ export const introspectTables = async (
 		else notFound.push(ref);
 	}
 	const details = await ir(db, catalog, found, undefined, queryCallback, { referencingFks: true, batchSizes });
-	const tableNames = new Set(found.filter((it) => it.kind === 'table').map((it) => it.name));
-	return { tables: catalog.tables.filter((it) => tableNames.has(it.name)), ...details, notFound };
+	// a table has a column and a view has its row in VIEWS, even a broken one: the ones without came back empty
+	// because they are gone
+	const tablesBack = new Set(details.columns.map((it) => it.table));
+	const viewsBack = new Set(details.views.map((it) => it.name));
+	const gone = found.filter((it) => !(it.kind === 'table' ? tablesBack : viewsBack).has(it.name));
+	const goneNames = new Set(gone.map((it) => it.name));
+	const tableNames = new Set(found.filter((it) => it.kind === 'table' && !goneNames.has(it.name)).map((it) => it.name));
+	return {
+		tables: catalog.tables.filter((it) => tableNames.has(it.name)),
+		...details,
+		notFound: [...notFound, ...gone.map((it) => ({ name: it.name }))],
+	};
 };
 
 // export const ddlToTypeScript = (schema: InterimStudioSchema) => {

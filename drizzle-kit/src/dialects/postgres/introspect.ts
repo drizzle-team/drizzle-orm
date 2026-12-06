@@ -64,6 +64,9 @@ import { canonicalParams, proceduresEnabled, type UnsupportedProcedure } from '.
 // So they are written out, a list as a typed array: a OPERATOR(pg_catalog.=) ANY ('{r,p}'::pg_catalog."char"[])
 // instead of a IN ('r', 'p'). The array is typed so pg_catalog.= matches it exactly, without an implicit cast.
 
+type ProgressCallback = (stage: IntrospectStage, count: number, status: IntrospectStatus) => void;
+type QueryCallback = (id: string, rows: Record<string, unknown>[], error: Error | null) => void;
+
 type Namespace = {
 	oid: number | string;
 	name: string;
@@ -116,16 +119,8 @@ type SequenceListItem = {
 export const introspectCatalog = async (
 	db: DB,
 	filter: EntityFilter = () => true,
-	progressCallback: (
-		stage: IntrospectStage,
-		count: number,
-		status: IntrospectStatus,
-	) => void = () => {},
-	queryCallback: (
-		id: string,
-		rows: Record<string, unknown>[],
-		error: Error | null,
-	) => void = () => {},
+	progressCallback: ProgressCallback = () => {},
+	queryCallback: QueryCallback = () => {},
 ) => {
 	const schemas: Schema[] = [];
 	const enums: Enum[] = [];
@@ -416,10 +411,31 @@ export const introspectCatalog = async (
 
 export type IntrospectCatalog = Awaited<ReturnType<typeof introspectCatalog>>;
 
-type QueryCallback = (id: string, rows: Record<string, unknown>[], error: Error | null) => void;
-
 const oidArraySQL = (tableIds: (number | string)[]) =>
 	tableIds.length > 0 ? `'{${tableIds.map((it) => Number(it)).join(',')}}'::pg_catalog.oid[]` : '';
+
+/**
+ * Which of the given relations still exist, by their oids. A catalog read earlier can list relations that were dropped
+ * since, and a relation dropped and created again has a new oid.
+ */
+export const existingRelationIds = async (
+	db: DB,
+	relationIds: (number | string)[],
+	queryCallback: QueryCallback = () => {},
+): Promise<Set<string>> => {
+	const filterByIds = oidArraySQL(relationIds);
+	if (!filterByIds) return new Set();
+	const rows = await db.query<{ oid: number | string }>(`
+		SELECT oid FROM pg_catalog.pg_class WHERE oid OPERATOR(pg_catalog.=) ANY (${filterByIds});
+	`).then((rows) => {
+		queryCallback('existing', rows, null);
+		return rows;
+	}).catch((err) => {
+		queryCallback('existing', [], err);
+		throw err;
+	});
+	return new Set(rows.map((it) => String(it.oid)));
+};
 
 /** The policies of the given tables, by their oids. */
 export const introspectPoliciesOf = async (
@@ -577,16 +593,8 @@ export const introspectRelations = async (
 	db: DB,
 	catalog: IntrospectCatalog,
 	relations: TableListItem[],
-	progressCallback: (
-		stage: IntrospectStage,
-		count: number,
-		status: IntrospectStatus,
-	) => void = () => {},
-	queryCallback: (
-		id: string,
-		rows: Record<string, unknown>[],
-		error: Error | null,
-	) => void = () => {},
+	progressCallback: ProgressCallback = () => {},
+	queryCallback: QueryCallback = () => {},
 	options: {
 		// also the foreign keys of other tables that point at the given ones, in `referencingFks`
 		referencingFks?: boolean;
@@ -1082,10 +1090,10 @@ export const introspectRelations = async (
 	// the foreign keys of other tables that point at the given ones, of the tables in the catalog only
 	const referencingFks: ForeignKey[] = [];
 	const givenTableIds = new Set(filteredTableIds.map(String));
-	const catalogTableIds = new Set(catalog.relations.map((it) => String(it.oid)));
+	const catalogRelationIds = new Set(catalog.relations.map((it) => String(it.oid)));
 	for (const fk of fksList) {
 		const own = givenTableIds.has(String(fk.tableId));
-		if (!own && !catalogTableIds.has(String(fk.tableId))) continue;
+		if (!own && !catalogRelationIds.has(String(fk.tableId))) continue;
 		(own ? fks : referencingFks).push({
 			entityType: 'fks',
 			schema: fk.schema,
@@ -1320,11 +1328,7 @@ export const introspectRelations = async (
 
 export const introspectRoles = async (
 	db: DB,
-	queryCallback: (
-		id: string,
-		rows: Record<string, unknown>[],
-		error: Error | null,
-	) => void = () => {},
+	queryCallback: QueryCallback = () => {},
 ): Promise<Role[]> => {
 	const roles: Role[] = [];
 	const rolesQuery = db.query<
@@ -1387,16 +1391,8 @@ export const introspectRoles = async (
 export const fromDatabase = async (
 	db: DB,
 	filter: EntityFilter = () => true,
-	progressCallback: (
-		stage: IntrospectStage,
-		count: number,
-		status: IntrospectStatus,
-	) => void = () => {},
-	queryCallback: (
-		id: string,
-		rows: Record<string, unknown>[],
-		error: Error | null,
-	) => void = () => {},
+	progressCallback: ProgressCallback = () => {},
+	queryCallback: QueryCallback = () => {},
 	// studio does not show procedures, so it skips their query
 	options: { procedures?: boolean } = {},
 ): Promise<InterimSchema & { tables: TableWithPartition[] }> => {
@@ -1528,11 +1524,7 @@ const introspectProcedures = async (
 export const fromDatabaseForDrizzle = async (
 	db: DB,
 	filter: EntityFilter,
-	progressCallback: (
-		stage: IntrospectStage,
-		count: number,
-		status: IntrospectStatus,
-	) => void = () => {},
+	progressCallback: ProgressCallback = () => {},
 	migrations: {
 		schema: string;
 		table: string;
@@ -1611,9 +1603,12 @@ export const fetchTablesUsingEnum = async (
 		WHERE
 			attr.attnum OPERATOR(pg_catalog.>) 0
 			AND NOT attr.attisdropped
-			AND cls.relkind IN ('r', 'p')
+			AND cls.relkind OPERATOR(pg_catalog.=) ANY ('{r,p}'::pg_catalog."char"[])
 			AND NOT cls.relispartition
-			AND (typ.oid IN (SELECT oid FROM "enum") OR typ.typelem IN (SELECT oid FROM "enum"))
+			AND (
+				typ.oid OPERATOR(pg_catalog.=) ANY (ARRAY(SELECT oid FROM "enum"))
+				OR typ.typelem OPERATOR(pg_catalog.=) ANY (ARRAY(SELECT oid FROM "enum"))
+			)
 		ORDER BY "schema", "name";
 	`);
 };

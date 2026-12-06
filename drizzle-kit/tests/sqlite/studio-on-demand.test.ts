@@ -280,6 +280,42 @@ test('introspectTables lists the names that are not in the catalog in notFound',
 	expect(notFound).toStrictEqual([{ name: 'later' }]);
 });
 
+test('introspectTables lists the tables and views dropped since the catalog was read in notFound', async () => {
+	exec(`CREATE TABLE users (id INTEGER);`);
+	exec(`CREATE TABLE posts (id INTEGER);`);
+	exec(`CREATE VIEW user_ids AS SELECT id FROM users;`);
+	const catalog = await introspectCatalog(db);
+	exec(`DROP VIEW user_ids;`);
+	exec(`DROP TABLE posts;`);
+
+	const result = await introspectTables(db, catalog, [{ name: 'users' }, { name: 'posts' }, { name: 'user_ids' }]);
+	expect(result.tables.map((it) => it.name)).toStrictEqual(['users']);
+	expect(result.views).toStrictEqual([]);
+	expect(result.notFound).toStrictEqual([{ name: 'posts' }, { name: 'user_ids' }]);
+});
+
+test('fromDatabase does not write the names of the tables into its queries', async () => {
+	// D1 limits a statement to 100 KB, which the names of a few thousand tables would fill
+	exec(`CREATE TABLE users_table (id INTEGER PRIMARY KEY, name TEXT);`);
+	exec(`CREATE INDEX users_table_name ON users_table (name);`);
+	exec(`CREATE VIEW users_view AS SELECT id FROM users_table;`);
+	const { queries, db: recorded } = recording();
+	const result = await fromDatabase(recorded, () => true);
+
+	expect(result.indexes.map((it) => it.name)).toStrictEqual(['users_table_name']);
+	expect(queries.filter((it) => it.includes(`'users_table'`) || it.includes(`'users_view'`))).toStrictEqual([]);
+});
+
+test('fromDatabase reports the tables done once', async () => {
+	exec(`CREATE TABLE a (id INTEGER, x TEXT);`);
+	exec(`CREATE TABLE b (id INTEGER);`);
+	const tables: string[] = [];
+	await fromDatabase(db, () => true, (stage, count, status) => {
+		if (stage === 'tables') tables.push(`${count} ${status}`);
+	});
+	expect(tables).toStrictEqual(['2 done']);
+});
+
 test('introspectTables with no tables runs no queries', async () => {
 	exec(`CREATE TABLE users (id INTEGER);`);
 	const catalog = await introspectCatalog(db);
