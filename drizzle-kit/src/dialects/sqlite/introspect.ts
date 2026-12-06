@@ -665,9 +665,11 @@ export const introspectRelations = async (
 	// A table loaded without the tables before it continues their count, so it gets the names a read of every table
 	// gives it. Their sql is read for that only when a loaded table has an unnamed check.
 	const unnamedChecks = (parsed: ReturnType<typeof parseSqliteDdl>) => parsed.checks.filter((it) => !it.name).length;
-	const lastWithUnnamed = catalog.tables.findLastIndex((it) =>
-		it.name in tableToParsedDdl && unnamedChecks(tableToParsedDdl[it.name]) > 0
-	);
+	// the last loaded table with an unnamed check: only the tables before it count
+	let lastWithUnnamed = -1;
+	catalog.tables.forEach((it, index) => {
+		if (it.name in tableToParsedDdl && unnamedChecks(tableToParsedDdl[it.name]) > 0) lastWithUnnamed = index;
+	});
 	const precedingNotLoaded = catalog.tables.slice(0, Math.max(lastWithUnnamed, 0))
 		.filter((it) => !(it.name in tableToParsedDdl));
 	const precedingSQL = precedingNotLoaded.length === 0 ? new Map<string, string>() : await traced(
