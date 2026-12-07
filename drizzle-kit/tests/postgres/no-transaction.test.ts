@@ -4,10 +4,11 @@ import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/migrator.utils';
 import { index, integer, pgSchema, pgTable, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
 import { stripAnsi } from 'hanji/utils';
 import { BREAKPOINT } from 'src/utils';
-import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterAll, assert, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { handle as pushPostgres } from '../../src/cli/commands/push-postgres';
 import { runWithCliContext } from '../../src/cli/context';
 import { HintsHandler } from '../../src/cli/hints';
+import { formatMissingHintsText } from '../../src/cli/missing-hints-report';
 import { fromExports, SchemaSource } from '../../src/dialects/postgres/drizzle';
 import { createFolderFlow } from './folder-flow';
 import { diff, prepareTestDatabase, push, type TestDatabase } from './mocks';
@@ -247,6 +248,137 @@ test('a concurrently hint for an index of a table created in the same migration 
 	const sql = flow.sql('main', first.folder);
 	expect(sql).not.toContain(NO_TRANSACTION_DIRECTIVE);
 	expect(sql).not.toContain('CONCURRENTLY');
+});
+
+test('generate: a new index on a renamed table in a renamed schema takes its hint by the new names, after the renames', async () => {
+	const app = pgSchema('app');
+	const app2 = pgSchema('app2');
+	const from = { app, users: app.table('users', { id: integer(), email: varchar() }) };
+	const to = {
+		app2,
+		members: app2.table('members', { id: integer(), email: varchar() }, (t) => [
+			index('members_email_idx').on(t.email),
+		]),
+	};
+	const flow = createFolderFlow();
+	await flow.generate('main', from);
+
+	// Until the renames are decided the table counts as a new one, whose indexes take no hint
+	const first = await flow.tryGenerate('main', to);
+	expect(first).toStrictEqual({
+		status: 'missing_hints',
+		unresolved: [
+			{ type: 'rename_or_create', kind: 'schema', entity: ['app2'] },
+			{ type: 'rename_or_create', kind: 'table', entity: ['app2', 'members'] },
+		],
+	});
+
+	const second = await flow.tryGenerate('main', to, {
+		hints: [
+			{ type: 'rename', kind: 'schema', from: ['app'], to: ['app2'] },
+			{ type: 'rename', kind: 'table', from: ['app2', 'users'], to: ['app2', 'members'] },
+		],
+	});
+	expect(second).toStrictEqual({
+		status: 'missing_hints',
+		unresolved: [{ type: 'concurrently', kind: 'create_index', entity: ['app2', 'members', 'members_email_idx'] }],
+	});
+
+	const third = await flow.generate('main', to, {
+		hints: [
+			{ type: 'rename', kind: 'schema', from: ['app'], to: ['app2'] },
+			{ type: 'rename', kind: 'table', from: ['app2', 'users'], to: ['app2', 'members'] },
+			{ type: 'concurrently', kind: 'create_index', entity: ['app2', 'members', 'members_email_idx'], value: true },
+		],
+	});
+
+	const sql = flow.sql('main', third.folder);
+	expect(sql.startsWith(`${NO_TRANSACTION_DIRECTIVE}\n`)).toBe(true);
+	expect(sql.slice(NO_TRANSACTION_DIRECTIVE.length + 1).split(BREAKPOINT)).toStrictEqual([
+		'ALTER SCHEMA "app" RENAME TO "app2";\n',
+		'ALTER TABLE "app2"."users" RENAME TO "members";',
+		'CREATE INDEX CONCURRENTLY "members_email_idx" ON "app2"."members" ("email");',
+	]);
+});
+
+test('push: a new index on a renamed table in a renamed schema takes its hint by the new names, after the renames', async () => {
+	const app2 = pgSchema('app2');
+	const to = {
+		app2,
+		members: app2.table('members', { id: integer(), email: varchar() }, (t) => [
+			index('members_email_idx').on(t.email),
+		]),
+	};
+	const client = await borrowPGlite();
+	await client.exec('CREATE SCHEMA "app"; CREATE TABLE "app"."users" ("id" integer, "email" varchar);');
+
+	const first = await runWithCliContext({ output: 'json', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(to)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler(),
+		));
+	expect(first).toStrictEqual({
+		status: 'missing_hints',
+		unresolved: [
+			{ type: 'rename_or_create', kind: 'schema', entity: ['app2'] },
+			{ type: 'rename_or_create', kind: 'table', entity: ['app2', 'members'] },
+		],
+	});
+
+	const second = await runWithCliContext({ output: 'json', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(to)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler([
+				{ type: 'rename', kind: 'schema', from: ['app'], to: ['app2'] },
+				{ type: 'rename', kind: 'table', from: ['app2', 'users'], to: ['app2', 'members'] },
+			]),
+		));
+	expect(second).toStrictEqual({
+		status: 'missing_hints',
+		unresolved: [{ type: 'concurrently', kind: 'create_index', entity: ['app2', 'members', 'members_email_idx'] }],
+	});
+
+	const query = vi.spyOn(client, 'query');
+	const third = await runWithCliContext({ output: 'json', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(to)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler([
+				{ type: 'rename', kind: 'schema', from: ['app'], to: ['app2'] },
+				{ type: 'rename', kind: 'table', from: ['app2', 'users'], to: ['app2', 'members'] },
+				{ type: 'concurrently', kind: 'create_index', entity: ['app2', 'members', 'members_email_idx'], value: true },
+			]),
+		));
+
+	expect(third).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
+	const statements = query.mock.calls.map(([sql]) => String(sql)).filter((sql) =>
+		sql.startsWith('ALTER') || sql.startsWith('CREATE INDEX')
+	);
+	expect(statements).toStrictEqual([
+		'ALTER SCHEMA "app" RENAME TO "app2";\n',
+		'ALTER TABLE "app2"."users" RENAME TO "members";',
+		'CREATE INDEX CONCURRENTLY "members_email_idx" ON "app2"."members" ("email");',
+	]);
+
+	query.mockRestore();
+	await returnPGlite(client);
 });
 
 // Push runs each statement on its own, outside a transaction: it asks the same as generate, and runs a CONCURRENTLY
@@ -500,6 +632,317 @@ test('push ignores a concurrently hint for an index of a table it creates', asyn
 	]);
 
 	query.mockRestore();
+	await returnPGlite(client);
+});
+
+// Which hints generate and push ask for, where it differs from one hint for each index that changes
+
+test('generate: the indexes of a dropped column and of a dropped table take no hint', async () => {
+	const withEmail = {
+		users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }, (t) => [
+			index('users_email_idx').on(t.email),
+			index('users_email_name_idx').on(t.email, t.name),
+		]),
+	};
+	const withoutEmail = { users: pgTable('users', { id: integer(), name: varchar() }) };
+	const flow = createFolderFlow();
+	await flow.generate('main', withEmail);
+
+	const second = await flow.generate('main', withoutEmail);
+	const third = await flow.generate('main', {});
+
+	expect(flow.sql('main', second.folder)).toBe('ALTER TABLE "users" DROP COLUMN "email";');
+	expect(flow.sql('main', third.folder)).toBe('DROP TABLE "users";');
+});
+
+test('push: the indexes of a dropped column and of a dropped table take no hint', async () => {
+	const withoutEmail = { users: pgTable('users', { id: integer(), name: varchar() }) };
+	const client = await borrowPGlite();
+	await client.exec(`
+		CREATE TABLE "users" ("id" integer, "email" varchar, "name" varchar);
+		CREATE INDEX "users_email_idx" ON "users" ("email");
+		CREATE INDEX "users_email_name_idx" ON "users" ("email", "name");
+	`);
+	const query = vi.spyOn(client, 'query');
+
+	const dropColumn = await runWithCliContext({ output: 'json', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(withoutEmail)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler(),
+		));
+	const dropTable = await runWithCliContext({ output: 'json', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports({})),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler(),
+		));
+
+	expect(dropColumn).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
+	expect(dropTable).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
+	const statements = query.mock.calls.map(([sql]) => String(sql)).filter((sql) =>
+		sql.startsWith('ALTER') || sql.startsWith('DROP')
+	);
+	expect(statements).toStrictEqual(['ALTER TABLE "users" DROP COLUMN "email";', 'DROP TABLE "users";']);
+
+	query.mockRestore();
+	await returnPGlite(client);
+});
+
+test('an index with a changed where: generate takes a recreate hint, while push keeps the index and takes none', async () => {
+	const from = {
+		users: pgTable('users', { id: integer(), email: varchar() }, (t) => [
+			index('users_email_idx').on(t.email).where(sql`email is not null`),
+		]),
+	};
+	const to = {
+		users: pgTable('users', { id: integer(), email: varchar() }, (t) => [
+			index('users_email_idx').on(t.email).where(sql`email <> ''`),
+		]),
+	};
+	const flow = createFolderFlow();
+	await flow.generate('main', from);
+
+	const generated = await flow.tryGenerate('main', to);
+	expect(generated).toStrictEqual({
+		status: 'missing_hints',
+		unresolved: [{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_email_idx'] }],
+	});
+
+	const client = await borrowPGlite();
+	await client.exec(`
+		CREATE TABLE "users" ("id" integer, "email" varchar);
+		CREATE INDEX "users_email_idx" ON "users" ("email") WHERE email is not null;
+	`);
+	const pushed = await runWithCliContext({ output: 'json', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(to)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler(),
+		));
+	expect(pushed).toStrictEqual({ status: 'no_changes', dialect: 'postgresql' });
+
+	await returnPGlite(client);
+});
+
+test('an index that moves to a table created with it takes one hint, for its drop from the old table', async () => {
+	const from = {
+		users: pgTable('users', { id: integer(), email: varchar() }, (t) => [index('email_idx').on(t.email)]),
+	};
+	const to = {
+		users: pgTable('users', { id: integer(), email: varchar() }),
+		accounts: pgTable('accounts', { id: integer(), email: varchar() }, (t) => [index('email_idx').on(t.email)]),
+	};
+	const flow = createFolderFlow();
+	await flow.generate('main', from);
+
+	const generated = await flow.tryGenerate('main', to);
+	expect(generated).toStrictEqual({
+		status: 'missing_hints',
+		unresolved: [{ type: 'concurrently', kind: 'drop_index', entity: ['public', 'users', 'email_idx'] }],
+	});
+
+	const client = await borrowPGlite();
+	await client.exec(`
+		CREATE TABLE "users" ("id" integer, "email" varchar);
+		CREATE INDEX "email_idx" ON "users" ("email");
+	`);
+	const pushed = await runWithCliContext({ output: 'json', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(to)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler(),
+		));
+	expect(pushed).toStrictEqual({
+		status: 'missing_hints',
+		unresolved: [{ type: 'concurrently', kind: 'drop_index', entity: ['public', 'users', 'email_idx'] }],
+	});
+
+	await returnPGlite(client);
+});
+
+// TODO: the ALTER TABLE that recreates the column already locks the table. Asked as any other index for now
+test('generate: the index of a recreated column takes a create hint', async () => {
+	const from = {
+		users: pgTable('users', { id: integer(), name: varchar(), upper: varchar() }, (t) => [
+			index('users_upper_idx').on(t.upper),
+		]),
+	};
+	const to = {
+		users: pgTable('users', {
+			id: integer(),
+			name: varchar(),
+			upper: varchar().generatedAlwaysAs(sql`upper(${from.users.name})`),
+		}, (t) => [index('users_upper_idx').on(t.upper)]),
+	};
+	const flow = createFolderFlow();
+	await flow.generate('main', from);
+
+	const generated = await flow.tryGenerate('main', to);
+
+	expect(generated).toStrictEqual({
+		status: 'missing_hints',
+		unresolved: [{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_upper_idx'] }],
+	});
+});
+
+// A recreated index in text output, without a terminal: the report that names the hint, the plan of --explain, and
+// the statements a verbose push prints
+
+test('generate and push in text report a recreated index as one decision, with both hints', async () => {
+	const unique = {
+		users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }, (t) => [
+			index('users_email_idx').on(t.email),
+			uniqueIndex('users_name_idx').on(t.name),
+		]),
+	};
+	const flow = createFolderFlow();
+	await flow.generate('main', v2);
+	const client = await borrowPGlite();
+	await client.exec(`
+		CREATE TABLE "users" ("id" integer, "email" varchar, "name" varchar);
+		CREATE INDEX "users_email_idx" ON "users" ("email");
+		CREATE INDEX "users_name_idx" ON "users" ("name");
+	`);
+
+	const generated = await flow.tryGenerate('main', unique, { output: 'text' });
+	const pushed = await runWithCliContext({ output: 'text', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(unique)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler(),
+		));
+
+	// The commands print this report of their result and exit with code 2
+	for (const result of [generated, pushed]) {
+		if (result.status !== 'missing_hints') assert.fail(result.status, 'missing_hints');
+		const report = stripAnsi(formatMissingHintsText(result));
+		expect(report).toContain('missing_hints: 1 unresolved decisions');
+		expect(report).toMatch(/1\. Recreate index concurrently\?\s+—\s+public\.users\.users_name_idx/);
+		expect(report).toContain(
+			`{ "type": "concurrently", "kind": "recreate_index", "entity": ["public", "users", "users_name_idx"], "value": true }`,
+		);
+		expect(report).toContain(
+			`{ "type": "concurrently", "kind": "recreate_index", "entity": ["public", "users", "users_name_idx"], "value": false }`,
+		);
+	}
+
+	await returnPGlite(client);
+});
+
+test('push --explain in text shows a recreated index with CONCURRENTLY, and applies nothing', async () => {
+	const unique = {
+		users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }, (t) => [
+			index('users_email_idx').on(t.email),
+			uniqueIndex('users_name_idx').on(t.name),
+		]),
+	};
+	const client = await borrowPGlite();
+	await client.exec(`
+		CREATE TABLE "users" ("id" integer, "email" varchar, "name" varchar);
+		CREATE INDEX "users_email_idx" ON "users" ("email");
+		CREATE INDEX "users_name_idx" ON "users" ("name");
+	`);
+	const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+	const result = await runWithCliContext({ output: 'text', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(unique)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			true,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler([
+				{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_name_idx'], value: true },
+			]),
+		));
+
+	expect(result).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
+	const printed = stripAnsi(log.mock.calls.map(([line]) => String(line)).join('\n'));
+	expect(printed).toContain('DROP INDEX CONCURRENTLY "users_name_idx";');
+	expect(printed).toContain('CREATE UNIQUE INDEX CONCURRENTLY "users_name_idx" ON "users" ("name");');
+	const indexes = await client.query(
+		`select indexdef from pg_indexes where tablename = 'users' and indexname = 'users_name_idx'`,
+	);
+	expect(indexes.rows).toStrictEqual([{ indexdef: 'CREATE INDEX users_name_idx ON public.users USING btree (name)' }]);
+
+	log.mockRestore();
+	await returnPGlite(client);
+});
+
+test('push --verbose in text prints the statements of a recreated index with CONCURRENTLY, and runs them', async () => {
+	const unique = {
+		users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }, (t) => [
+			index('users_email_idx').on(t.email),
+			uniqueIndex('users_name_idx').on(t.name),
+		]),
+	};
+	const client = await borrowPGlite();
+	await client.exec(`
+		CREATE TABLE "users" ("id" integer, "email" varchar, "name" varchar);
+		CREATE INDEX "users_email_idx" ON "users" ("email");
+		CREATE INDEX "users_name_idx" ON "users" ("name");
+	`);
+	const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+	const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+
+	const result = await runWithCliContext({ output: 'text', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(unique)),
+			true,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler([
+				{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_name_idx'], value: true },
+			]),
+		));
+
+	expect(result).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
+	const printed = log.mock.calls.map(([line]) => stripAnsi(String(line)));
+	expect(printed.filter((line) => line.includes('INDEX'))).toStrictEqual([
+		'DROP INDEX CONCURRENTLY "users_name_idx";',
+		'CREATE UNIQUE INDEX CONCURRENTLY "users_name_idx" ON "users" ("name");',
+	]);
+	expect(stripAnsi(write.mock.calls.map(([chunk]) => String(chunk)).join(''))).toContain('[✓] Changes applied');
+	const indexes = await client.query(
+		`select indexdef from pg_indexes where tablename = 'users' and indexname = 'users_name_idx'`,
+	);
+	expect(indexes.rows).toStrictEqual([
+		{ indexdef: 'CREATE UNIQUE INDEX users_name_idx ON public.users USING btree (name)' },
+	]);
+
+	log.mockRestore();
+	write.mockRestore();
 	await returnPGlite(client);
 });
 
