@@ -845,10 +845,12 @@ export function tests(
 
 		describe('without a transaction', () => {
 			test('migrator : CONCURRENTLY with the directive', async ({ db }) => {
-				const users = await generate({
-					name: 'users',
+				// The table first: an index of a table created in the same migration is never CONCURRENTLY
+				const users = await generate({ name: 'users', tables: ['users'], when: Date.UTC(2025, 0, 1) });
+				const index = await generate({
+					name: 'index',
 					tables: ['users'],
-					when: Date.UTC(2025, 0, 1),
+					when: Date.UTC(2025, 0, 2),
 					indexes: [{
 						name: 'id_idx',
 						table: 'users',
@@ -861,7 +863,8 @@ export function tests(
 					}],
 				});
 
-				expect(users).toContain(NO_TRANSACTION_DIRECTIVE);
+				expect(users).not.toContain(NO_TRANSACTION_DIRECTIVE);
+				expect(index).toContain(NO_TRANSACTION_DIRECTIVE);
 
 				await migrate(db, migrationConfig);
 
@@ -883,6 +886,7 @@ export function tests(
 				expect(indexes).toEqual([{ name: 'id_idx', valid: true }]);
 				expect(rows).toEqual([
 					{ id: 1, name: '20250101000000_users', hash: sha256(users) },
+					{ id: 2, name: '20250102000000_index', hash: sha256(index) },
 				].map((it) => ({ ...it, applied: true, error_statement: null, error: null, applied_statements: null })));
 			});
 
