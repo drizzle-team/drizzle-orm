@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/migrator.utils';
 import { index, integer, pgSchema, pgTable, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
 import { stripAnsi } from 'hanji/utils';
+import { postponed } from 'node_modules/@drizzle/test-utils/src';
 import { BREAKPOINT } from 'src/utils';
 import { afterAll, assert, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { handle as pushPostgres } from '../../src/cli/commands/push-postgres';
@@ -945,6 +946,98 @@ test('push --verbose in text prints the statements of a recreated index with CON
 	write.mockRestore();
 	await returnPGlite(client);
 });
+
+// A CONCURRENTLY build that fails leaves its index in the database, marked invalid: Postgres can't roll it back, as
+// it isn't in a transaction. The index has to be dropped before it can be built again
+
+test('push: a unique index that fails to build CONCURRENTLY stops the push and leaves an invalid index', async () => {
+	const to = {
+		users: pgTable('users', { id: integer(), name: varchar() }, (t) => [uniqueIndex('users_name_idx').on(t.name)]),
+	};
+	const client = await borrowPGlite();
+	await client.exec(`
+		CREATE TABLE "users" ("id" integer, "name" varchar);
+		INSERT INTO "users" VALUES (1, 'drizzle'), (2, 'drizzle');
+	`);
+
+	const pushed = runWithCliContext({ output: 'json', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(to)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler([
+				{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_name_idx'], value: true },
+			]),
+		));
+
+	await expect(pushed).rejects.toThrow('could not create unique index "users_name_idx"');
+	const indexes = await client.query(
+		`select c.relname as name, i.indisvalid as valid from pg_index i join pg_class c on c.oid = i.indexrelid
+		where c.relname = 'users_name_idx'`,
+	);
+	expect(indexes.rows).toStrictEqual([{ name: 'users_name_idx', valid: false }]);
+
+	await returnPGlite(client);
+});
+
+// TODO: push reads the invalid index as the index of the schema and answers no_changes from then on, with the data
+// fixed too, so the index is never built. An invalid index should be dropped and created again
+// skipIf(postponed) - just to make it searchable
+test.skipIf(postponed)(
+	'push: after the data is fixed, the next push builds the index that failed CONCURRENTLY',
+	async () => {
+		const to = {
+			users: pgTable('users', { id: integer(), name: varchar() }, (t) => [uniqueIndex('users_name_idx').on(t.name)]),
+		};
+		const client = await borrowPGlite();
+		await client.exec(`
+			CREATE TABLE "users" ("id" integer, "name" varchar);
+			INSERT INTO "users" VALUES (1, 'drizzle'), (2, 'drizzle');
+		`);
+		const pushed = runWithCliContext({ output: 'json', interactive: false }, () =>
+			pushPostgres(
+				SchemaSource.fromSchema(fromExports(to)),
+				false,
+				{ driver: 'pglite', client } as never,
+				[] as never,
+				false,
+				false,
+				{ table: '__drizzle_migrations', schema: 'drizzle' },
+				new HintsHandler([
+					{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_name_idx'], value: true },
+				]),
+			));
+		await expect(pushed).rejects.toThrow();
+		await client.exec('DELETE FROM "users" WHERE "id" = 2;');
+
+		await runWithCliContext({ output: 'json', interactive: false }, () =>
+			pushPostgres(
+				SchemaSource.fromSchema(fromExports(to)),
+				false,
+				{ driver: 'pglite', client } as never,
+				[] as never,
+				false,
+				false,
+				{ table: '__drizzle_migrations', schema: 'drizzle' },
+				new HintsHandler([
+					{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_name_idx'], value: true },
+					{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_name_idx'], value: true },
+				]),
+			));
+
+		const indexes = await client.query(
+			`select c.relname as name, i.indisvalid as valid from pg_index i join pg_class c on c.oid = i.indexrelid
+			where c.relname = 'users_name_idx'`,
+		);
+		expect(indexes.rows).toStrictEqual([{ name: 'users_name_idx', valid: true }]);
+
+		await returnPGlite(client);
+	},
+);
 
 // ddlDiff as generate and push run it, with each index's CONCURRENTLY decision given by `schema.table.name`, as the
 // hints give it. Push runs the statements, outside a transaction, and checks that a second push has nothing to do

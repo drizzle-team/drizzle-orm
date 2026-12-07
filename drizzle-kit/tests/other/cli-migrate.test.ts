@@ -824,7 +824,7 @@ describe('migrate on PGlite', () => {
 		expect(exit).toHaveBeenCalledWith(1);
 	});
 
-	test.only('migrate: a failed statement without a transaction, whose text is in the migration twice, is on its own line', async () => {
+	test('migrate: a failed statement without a transaction, whose text is in the migration twice, is on its own line', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -865,7 +865,7 @@ describe('migrate on PGlite', () => {
 		expect(exit).toHaveBeenCalledWith(1);
 	});
 
-	test.only('migrate: a failed statement in a transaction, whose text is in the migration twice, is shown without a line', async () => {
+	test('migrate: a failed statement in a transaction, whose text is in the migration twice, is shown without a line', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
