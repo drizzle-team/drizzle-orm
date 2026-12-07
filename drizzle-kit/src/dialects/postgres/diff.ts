@@ -96,7 +96,7 @@ export const ddlDiff = async (
 	// Keeps the old name of a constraint whose generated name differs between the states, so no statement
 	// changes it. With false, the constraint is dropped and created with its new name.
 	keepGeneratedNames = true,
-	// Only generate asks. Push and the other callers run every index statement in the usual way.
+	// Generate and push ask. The other callers run every index statement in the usual way.
 	concurrentlyResolver: ConcurrentlyResolver = async () => false,
 ): Promise<{
 	statements: JsonStatement[];
@@ -400,9 +400,18 @@ export const ddlDiff = async (
 	};
 
 	const jsonCreateIndexes = indexesCreates.map((index) => prepareStatement('create_index', { index }));
-	const jsonDropIndexes = indexesDeletes.filter(tablesFilter('deleted')).map((index) =>
-		prepareStatement('drop_index', { index })
-	);
+	// An index of a column this migration drops gets no statement either: DROP COLUMN drops every index that uses the
+	// column, as DROP TABLE drops the indexes of the table
+	const jsonDropIndexes = indexesDeletes
+		.filter(tablesFilter('deleted'))
+		.filter((index) =>
+			!columnsToDelete.some((col) =>
+				col.schema === index.schema
+				&& col.table === index.table
+				&& index.columns.some((indexCol) => indexCol.value === col.name)
+			)
+		)
+		.map((index) => prepareStatement('drop_index', { index }));
 
 	const jsonRenameIndexes = indexesRenames.map((r) => {
 		return prepareStatement('rename_index', {
@@ -1165,6 +1174,15 @@ export const ddlDiff = async (
 	// Asked in the order of the migration, once each statement is final
 	let noTransaction = false;
 	for (const statement of jsonStatements) {
+		// An index of a table this migration creates: the table is new and empty, and nothing uses it yet, so a plain
+		// CREATE INDEX blocks nothing and the migration keeps its transaction
+		if (
+			statement.type === 'create_index'
+			&& createdTables.some((it) => it.schema === statement.index.schema && it.name === statement.index.table)
+		) {
+			continue;
+		}
+
 		if (statement.type === 'create_index' || statement.type === 'drop_index' || statement.type === 'recreate_index') {
 			if (await concurrentlyResolver({ kind: statement.type, index: statement.index })) {
 				statement.concurrently = true;

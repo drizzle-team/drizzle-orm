@@ -876,3 +876,26 @@ test('an index that keeps its name and moves to another table is dropped and cre
 	expect(st).toStrictEqual(st0);
 	expect(pst).toStrictEqual(st0);
 });
+
+test('drop column: the indexes that use it go with it, without an index statement', async () => {
+	const before = {
+		users: pgTable('users', { id: integer(), email: text(), name: text() }, (t) => [
+			index('users_email_idx').on(t.email),
+			index('users_email_name_idx').on(t.email, t.name),
+			index('users_name_idx').on(t.name),
+		]),
+	};
+	const after = {
+		users: pgTable('users', { id: integer(), name: text() }, (t) => [index('users_name_idx').on(t.name)]),
+	};
+
+	const { sqlStatements: st, noTransaction } = await diff(before, after, []);
+
+	await push({ db, to: before });
+	const { sqlStatements: pst } = await push({ db, to: after });
+
+	const st0 = ['ALTER TABLE "users" DROP COLUMN "email";'];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+	expect(noTransaction).toBe(false);
+});

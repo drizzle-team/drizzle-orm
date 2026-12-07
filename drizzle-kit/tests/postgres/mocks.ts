@@ -42,7 +42,7 @@ import {
 	postgresToRelationsPull,
 	SchemaError,
 } from 'src/dialects/postgres/ddl';
-import { ddlDiff, ddlDiffDry } from 'src/dialects/postgres/diff';
+import { type ConcurrentlyResolver, ddlDiff, ddlDiffDry } from 'src/dialects/postgres/diff';
 import {
 	defaultFromColumn,
 	fromDrizzleSchema,
@@ -178,11 +178,17 @@ const expectValidFootprints = (footprints: Footprint[]) => {
 	expect(stored.filter((it) => !isFootprint(it)), 'footprints that the validator rejects').toStrictEqual([]);
 };
 
+// Answers the CONCURRENTLY question as `concurrentlyResolver` does with hints: true for an index in `concurrently`, by
+// `schema.table.name` as the renames name it, false for any other
+export const mockConcurrentlyResolver = (concurrently: Set<string>): ConcurrentlyResolver => async ({ index }) =>
+	concurrently.has(`${index.schema}.${index.table}.${index.name}`);
+
 // 2 schemas -> 2 ddls -> diff
 export const diff = async (
 	left: PostgresSchema | PostgresDDL,
 	right: PostgresSchema | PostgresDDL,
 	renamesArr: string[],
+	concurrently: string[] = [],
 ) => {
 	const { ddl: ddl1, errors: err1 } = 'entities' in left && '_' in left
 		? { ddl: left as PostgresDDL, errors: [] }
@@ -198,7 +204,7 @@ export const diff = async (
 	const renames = new Set(renamesArr);
 
 	const parent = ddl1.clone();
-	const { sqlStatements, statements, groupedStatements, deltas } = await ddlDiff(
+	const { sqlStatements, statements, groupedStatements, deltas, noTransaction } = await ddlDiff(
 		ddl1,
 		ddl2,
 		mockResolver(renames),
@@ -216,11 +222,13 @@ export const diff = async (
 		mockResolver(renames),
 		'default',
 		metadata,
+		true,
+		mockConcurrentlyResolver(new Set(concurrently)),
 	);
 	expectDeltasRebuildState(parent, deltas, ddl2);
 	const footprints = footprintsOf(groupedStatements);
 	expectValidFootprints(footprints);
-	return { sqlStatements, statements, footprints, groupedStatements, deltas, next: ddl2 };
+	return { sqlStatements, statements, footprints, groupedStatements, deltas, next: ddl2, noTransaction };
 };
 
 // init schema flush to db -> introspect db to ddl -> compare ddl with destination schema
@@ -238,6 +246,8 @@ export const push = async (config: {
 		schema?: string;
 		table?: string;
 	};
+	// The indexes to run CONCURRENTLY, by `schema.table.name`
+	concurrently?: string[];
 }) => {
 	const { db, to } = config;
 
@@ -303,6 +313,8 @@ export const push = async (config: {
 		mockResolver(renames),
 		'push',
 		metadata,
+		true,
+		mockConcurrentlyResolver(new Set(config.concurrently ?? [])),
 	);
 	expectDeltasRebuildState(parent, deltas, ddl2);
 

@@ -204,4 +204,24 @@ describe('formatMissingHintsText', () => {
 			`{ "type": "concurrently", "kind": "create_index", "entity": ["public", "users", "users_email_idx"], "value": false }`,
 		);
 	});
+
+	test('concurrently words the question after a dropped and a recreated index', () => {
+		const out = formatMissingHintsText(
+			responseOf(
+				{ type: 'concurrently', kind: 'drop_index', entity: ['public', 'users', 'users_email_idx'] },
+				{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_name_idx'] },
+			),
+		);
+		const stripped = strip(out);
+
+		expect(stripped).toContain('missing_hints: 2 unresolved decisions');
+		expect(stripped).toMatch(/1\. Drop index concurrently\?\s+—\s+public\.users\.users_email_idx/);
+		expect(stripped).toMatch(/2\. Recreate index concurrently\?\s+—\s+public\.users\.users_name_idx/);
+		expect(stripped).toContain(
+			`{ "type": "concurrently", "kind": "drop_index", "entity": ["public", "users", "users_email_idx"], "value": true }`,
+		);
+		expect(stripped).toContain(
+			`{ "type": "concurrently", "kind": "recreate_index", "entity": ["public", "users", "users_name_idx"], "value": false }`,
+		);
+	});
 });
