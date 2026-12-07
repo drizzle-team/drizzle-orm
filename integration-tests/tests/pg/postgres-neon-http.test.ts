@@ -1,5 +1,5 @@
 import { createPool as createNeonHttpClient } from '@drizzle-team/postgres/neon-http';
-import { DrizzleQueryError, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { boolean, getTableConfig, integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 import { drizzle as drizzleNeonHttp, type PostgresNeonHttpDatabase } from 'drizzle-orm/postgres/neon-http';
 import { migrate } from 'drizzle-orm/postgres/neon-http/migrator';
@@ -285,11 +285,11 @@ describe('migrator', () => {
 			'CREATE TABLE "neon_http_mig_ok" ("id" integer);',
 		);
 
-		const error = await migrate(db as any as PostgresNeonHttpDatabase<any>, { migrationsFolder: migrationDir }).catch((
-			e,
-		) => e);
-		expect(error).toBeInstanceOf(DrizzleQueryError);
-		expect((error as DrizzleQueryError).cause?.message).toMatch(/already exists/i);
+		// The statements of a migration go as one batch, and this driver gives the database's error for it as it is
+		await expect(migrate(db as any as PostgresNeonHttpDatabase<any>, { migrationsFolder: migrationDir })).rejects
+			.toThrow(
+				/already exists/i,
+			);
 
 		const present = await db.execute<{ present: boolean }>(
 			sql`select to_regclass('public.neon_http_mig_ok') is not null as present`,
