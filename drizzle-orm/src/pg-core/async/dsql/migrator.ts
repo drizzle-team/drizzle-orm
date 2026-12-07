@@ -1,4 +1,5 @@
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import type { PgMigrationMeta } from '~/migrator.utils.ts';
 import type { PgQueryResultHKT } from '~/pg-core/session.ts';
 import { runAsyncProgram } from '~/runtime/async.ts';
 import { migrate as migrateProgram } from '~/up-migrations/pg-program.ts';
@@ -11,7 +12,7 @@ import type { DsqlAsyncDatabase } from './db.ts';
  * next run
  */
 export function migrate(
-	migrations: MigrationMeta[],
+	migrations: PgMigrationMeta[],
 	db: DsqlAsyncDatabase<PgQueryResultHKT, any>,
 	config: string | MigrationConfig,
 ): Promise<void | MigratorInitFailResponse> {

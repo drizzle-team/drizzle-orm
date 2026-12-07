@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { readMigrationFiles } from 'drizzle-orm/migrator';
+import { readPgMigrationFiles } from 'drizzle-orm/migrator';
 import { getMigrationsToRun, type MigrationMeta } from 'drizzle-orm/migrator.utils';
 import { readFileSync } from 'fs';
 import { stringWidth } from 'hanji/utils';
@@ -143,7 +143,7 @@ export const handle = async (
 		return;
 	}
 
-	const local = readMigrationFiles({ migrationsFolder: config.migrationsFolder });
+	const local = readPgMigrationFiles({ migrationsFolder: config.migrationsFolder });
 	// In the order `migrate` runs them, by folder name. A partially applied one continues after its last applied
 	// statement, and `migrate` stops at the first one that fails
 	const pending = getMigrationsToRun({ localMigrations: local, dbMigrations: rows });

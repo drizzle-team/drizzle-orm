@@ -4,10 +4,14 @@ export interface MigrationMeta {
 	hash: string;
 	bps: boolean;
 	name: string;
+}
+
+/** A migration as the Postgres migrator takes it: only Postgres has migrations without a transaction */
+export interface PgMigrationMeta extends MigrationMeta {
 	/** The file starts with {@link NO_TRANSACTION_DIRECTIVE}: its statements run one by one, without a transaction */
-	noTransaction?: boolean;
-	/** Hashes of the statements of a migration without a transaction, as `st<num>:<sha256>` */
-	statementHashes?: string[];
+	noTransaction: boolean;
+	/** Hashes of the statements in their order, as `st<num>:<sha256>` */
+	statementHashes: string[];
 }
 
 export const NO_TRANSACTION_DIRECTIVE = '-- drizzle:no-transaction';
@@ -23,8 +27,8 @@ export function formatToMillis(dateStr: string): number {
 	return Date.UTC(year, month, day, hour, minute, second);
 }
 
-export function getMigrationsToRun(params: {
-	localMigrations: MigrationMeta[];
+export function getMigrationsToRun<T extends MigrationMeta>(params: {
+	localMigrations: T[];
 	dbMigrations: {
 		id: number;
 		hash: string;
@@ -33,7 +37,7 @@ export function getMigrationsToRun(params: {
 		/** Not null while a migration without a transaction is partially applied */
 		applied_statements?: string[] | null;
 	}[];
-}): MigrationMeta[] {
+}): T[] {
 	const { localMigrations, dbMigrations } = params;
 
 	// A partially applied migration has to run again, to continue from its next statement

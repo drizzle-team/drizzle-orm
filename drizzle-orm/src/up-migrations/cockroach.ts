@@ -1,6 +1,6 @@
 import type { CockroachSession } from '~/cockroach-core/session.ts';
 import { MigrateError } from '~/errors.ts';
-import type { MigrationMeta } from '~/migrator.ts';
+import type { MigrationMeta } from '~/migrator.utils.ts';
 import { sql } from '~/sql/sql.ts';
 import { GET_VERSION_FOR, type UpgradeResult } from './utils.ts';
 

@@ -1,5 +1,5 @@
 import type { MigrationConfig } from '~/migrator.ts';
-import { readMigrationFiles } from '~/migrator.ts';
+import { readPgMigrationFiles } from '~/migrator.ts';
 import { migrate as migrateDsql } from '~/pg-core/async/dsql/migrator.ts';
 import type { AnyRelations } from '~/relations.ts';
 import type { NodePgDsqlDatabase } from './driver.ts';
@@ -9,5 +9,5 @@ export async function migrate<TRelations extends AnyRelations>(
 	db: NodePgDsqlDatabase<TRelations>,
 	config: MigrationConfig,
 ) {
-	return await migrateDsql(readMigrationFiles(config), db, config);
+	return await migrateDsql(readPgMigrationFiles(config), db, config);
 }

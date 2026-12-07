@@ -10,7 +10,8 @@ import type { EffectLoggerShape } from '~/effect-core/logger.ts';
 import type { QueryEffectHKTBase } from '~/effect-core/query-effect.ts';
 import { entityKind } from '~/entity.ts';
 import type { MigrateError } from '~/errors.ts';
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import type { PgMigrationMeta } from '~/migrator.utils.ts';
 import type { PgDialect } from '~/pg-core/dialect.ts';
 import { PgEffectPreparedQuery, PgEffectSession, type PgEffectTransaction } from '~/pg-core/effect/session.ts';
 import type { PgTransactionConfig, PreparedQueryConfig } from '~/pg-core/session.ts';
@@ -261,7 +262,7 @@ type HttpMigrationSession = Pick<
  * @internal
  */
 export const migrateHttp = Effect.fn('migrate')(function*(
-	migrations: MigrationMeta[],
+	migrations: PgMigrationMeta[],
 	session: HttpMigrationSession,
 	config: MigrationConfig,
 ) {

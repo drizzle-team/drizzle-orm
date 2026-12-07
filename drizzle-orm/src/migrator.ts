@@ -1,7 +1,12 @@
 import crypto from 'node:crypto';
 import fs, { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { formatToMillis, type MigrationMeta, NO_TRANSACTION_DIRECTIVE } from './migrator.utils.ts';
+import {
+	formatToMillis,
+	type MigrationMeta,
+	NO_TRANSACTION_DIRECTIVE,
+	type PgMigrationMeta,
+} from './migrator.utils.ts';
 
 export interface KitConfig {
 	out: string;
@@ -41,8 +46,27 @@ export interface MigratorInitFailResponse {
  * Hashes of the migration's statements in their order, as `st<num>:<sha256>`. The migrations table stores them for the
  * applied statements of a migration that runs without a transaction.
  */
-export function hashStatements(migration: MigrationMeta): string[] {
+export function hashStatements(migration: Pick<PgMigrationMeta, 'sql'>): string[] {
 	return migration.sql.map((stmt, i) => `st${i + 1}:${crypto.createHash('sha256').update(stmt.trim()).digest('hex')}`);
+}
+
+/**
+ * The migrations of a folder for the Postgres migrator: {@link readMigrationFiles}, with the no-transaction directive
+ * taken off the first statement and the statements hashed. Only Postgres has migrations without a transaction, so the
+ * other dialects read their folders without either.
+ */
+export function readPgMigrationFiles(config: MigrationConfig): PgMigrationMeta[] {
+	return readMigrationFiles(config).map((migration) => {
+		const [first = '', ...rest] = migration.sql;
+		const [firstLine = ''] = first.split(/\r?\n/, 1);
+		const noTransaction = firstLine.trim() === NO_TRANSACTION_DIRECTIVE;
+
+		// The directive isn't part of the first statement, so it's not sent to the database
+		const sql = noTransaction ? [first.slice(firstLine.length), ...rest] : migration.sql;
+		// Hashed here, where `node:crypto` is: the migrator itself also runs where it isn't
+		// Every migration: on DSQL all of them run statement by statement
+		return { ...migration, sql, noTransaction, statementHashes: hashStatements({ sql }) };
+	});
 }
 
 export function readMigrationFiles(config: MigrationConfig): MigrationMeta[] {
@@ -69,27 +93,17 @@ export function readMigrationFiles(config: MigrationConfig): MigrationMeta[] {
 		const migrationDate = migration.name.slice(0, 14);
 		const query = fs.readFileSync(migrationPath).toString();
 
-		const [firstLine = ''] = query.split(/\r?\n/, 1);
-		const noTransaction = firstLine.trim() === NO_TRANSACTION_DIRECTIVE;
-
-		// The directive isn't part of the first statement, so it's not sent to the database
-		const statements = noTransaction ? query.slice(firstLine.length) : query;
-		const result = statements.split('--> statement-breakpoint');
+		const result = query.split('--> statement-breakpoint');
 
 		const millis = formatToMillis(migrationDate);
 
-		const meta: MigrationMeta = {
+		migrationQueries.push({
 			sql: result,
 			bps: true,
-			noTransaction,
 			folderMillis: millis,
 			hash: crypto.createHash('sha256').update(query).digest('hex'),
 			name: migration.name,
-		};
-		// Hashed here, where `node:crypto` is: the migrator itself also runs where it isn't
-		// Every migration: on DSQL all of them run statement by statement
-		meta.statementHashes = hashStatements(meta);
-		migrationQueries.push(meta);
+		});
 	}
 
 	return migrationQueries;

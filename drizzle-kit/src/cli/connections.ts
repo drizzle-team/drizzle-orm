@@ -3,7 +3,7 @@ import type { SQLiteCloudRowset } from '@sqlitecloud/drivers';
 import { DrizzleQueryError, is } from 'drizzle-orm';
 import type { AwsDataApiSessionOptions } from 'drizzle-orm/aws-data-api/pg';
 import type { MigrationConfig, MigratorInitFailResponse } from 'drizzle-orm/migrator';
-import type { MigrationMeta } from 'drizzle-orm/migrator.utils';
+import type { PgMigrationMeta } from 'drizzle-orm/migrator.utils';
 import type { PreparedQueryConfig } from 'drizzle-orm/pg-core';
 import type { Decoder, Pool } from 'drizzle-orm/postgres';
 import type { SqliteProxyExecutors } from 'drizzle-orm/sqlite-proxy';
@@ -64,14 +64,14 @@ const normalisePGliteUrl = (it: string) => {
  * `apply` runs one migration
  */
 const migrateStepsOf = async (runner: PGMigrationRunner) => {
-	const { readMigrationFiles } = await import('drizzle-orm/migrator');
+	const { readPgMigrationFiles } = await import('drizzle-orm/migrator');
 	const { runAsyncProgram } = await import('drizzle-orm/runtime/async');
 	const { prepareMigrate, applyMigration } = await import('drizzle-orm/up-migrations/pg-program');
 
 	return {
 		prepare: (config: MigrationConfig) =>
-			runAsyncProgram(() => prepareMigrate(readMigrationFiles(config), runner, config)),
-		apply: (migration: MigrationMeta, prepared: PreparedMigrations) =>
+			runAsyncProgram(() => prepareMigrate(readPgMigrationFiles(config), runner, config)),
+		apply: (migration: PgMigrationMeta, prepared: PreparedMigrations) =>
 			runAsyncProgram(() => applyMigration(migration, runner, prepared)),
 	};
 };

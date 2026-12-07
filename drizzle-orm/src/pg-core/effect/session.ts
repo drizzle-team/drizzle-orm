@@ -6,7 +6,8 @@ import type { EffectLoggerShape } from '~/effect-core/logger.ts';
 import type { QueryEffectHKTBase, QueryEffectKind } from '~/effect-core/query-effect.ts';
 import { entityKind } from '~/entity.ts';
 import type { MigrateError } from '~/errors.ts';
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import type { PgMigrationMeta } from '~/migrator.utils.ts';
 import type { QueryRuntimeHKT } from '~/query-builders/runtime.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import type { QueryRuntime } from '~/runtime/core.ts';
@@ -192,7 +193,7 @@ export abstract class PgEffectTransaction<
 }
 
 export const migrate = Effect.fn('migrate')(function*<TEffectHKT extends QueryEffectHKTBase>(
-	migrations: MigrationMeta[],
+	migrations: PgMigrationMeta[],
 	session: PgEffectSession<TEffectHKT>,
 	config: string | MigrationConfig,
 ) {

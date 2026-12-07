@@ -1,6 +1,6 @@
 import { MigrateError } from '~/errors.ts';
 import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import { getMigrationsToRun, type MigrationMeta } from '~/migrator.utils.ts';
+import { getMigrationsToRun, type PgMigrationMeta } from '~/migrator.utils.ts';
 import { perform, type QueryProgram } from '~/runtime/core.ts';
 import { type SQL, sql } from '~/sql/sql.ts';
 import { databaseErrorMessage, GET_VERSION_FOR, type PGMigrationRunner, type UpgradeResult } from './utils.ts';
@@ -16,7 +16,7 @@ import { databaseErrorMessage, GET_VERSION_FOR, type PGMigrationRunner, type Upg
  */
 function* upToV1(
 	runner: PGMigrationRunner,
-	localMigrations: MigrationMeta[],
+	localMigrations: PgMigrationMeta[],
 	table: SQL,
 ): QueryProgram<void> {
 	// 1. Read all existing DB migrations
@@ -30,8 +30,8 @@ function* upToV1(
 		a.folderMillis !== b.folderMillis ? a.folderMillis - b.folderMillis : (a.name ?? '').localeCompare(b.name ?? '')
 	);
 
-	const byMillis = new Map<number, MigrationMeta[]>();
-	const byHash = new Map<string, MigrationMeta>();
+	const byMillis = new Map<number, PgMigrationMeta[]>();
+	const byHash = new Map<string, PgMigrationMeta>();
 	for (const lm of localMigrations) {
 		if (!byMillis.has(lm.folderMillis)) {
 			byMillis.set(lm.folderMillis, []);
@@ -50,7 +50,7 @@ function* upToV1(
 		const millis = Number(stringified.substring(0, stringified.length - 3) + '000');
 		const candidates = byMillis.get(millis);
 
-		let matched: MigrationMeta | undefined;
+		let matched: PgMigrationMeta | undefined;
 
 		if (candidates && candidates.length === 1) {
 			matched = candidates[0];
@@ -119,7 +119,7 @@ export function* upgradeIfNeeded(
 	migrationsSchema: string,
 	migrationsTable: string,
 	runner: PGMigrationRunner,
-	localMigrations: MigrationMeta[],
+	localMigrations: PgMigrationMeta[],
 	/** How statements reference the table: qualified with `migrationsSchema` by default */
 	table: SQL = sql`${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)}`,
 ): QueryProgram<UpgradeResult> {
@@ -179,7 +179,7 @@ export interface DbMigration {
 
 /** What {@link prepareMigrate} read: the input of {@link applyMigration} */
 export interface PreparedMigrations {
-	localMigrations: MigrationMeta[];
+	localMigrations: PgMigrationMeta[];
 	dbMigrations: DbMigration[];
 	migrationsSchema: string;
 	migrationsTable: string;
@@ -191,7 +191,7 @@ const idColumn = (runner: PGMigrationRunner) => runner.nextId ? sql`"id", ` : sq
 const idValue = (runner: PGMigrationRunner, table: SQL) => runner.nextId ? sql`${runner.nextId(table)}, ` : sql.empty();
 
 /** Records a migration as fully applied */
-const recordApplied = (runner: PGMigrationRunner, table: SQL, migration: MigrationMeta) =>
+const recordApplied = (runner: PGMigrationRunner, table: SQL, migration: PgMigrationMeta) =>
 	sql`insert into ${table} (${idColumn(runner)}"hash", "created_at", "name") values(${
 		idValue(runner, table)
 	}${migration.hash}, ${migration.folderMillis}, ${migration.name ?? null})`;
@@ -203,7 +203,7 @@ const recordApplied = (runner: PGMigrationRunner, table: SQL, migration: Migrati
  * upgrade looks for it in `public` (`xata-http`)
  */
 export function* prepareMigrate(
-	localMigrations: MigrationMeta[],
+	localMigrations: PgMigrationMeta[],
 	runner: PGMigrationRunner,
 	config: string | Omit<MigrationConfig, 'migrationsFolder'>,
 	schemaless?: boolean,
@@ -283,7 +283,7 @@ export function* prepareMigrate(
  * last applied statement
  */
 export function* applyMigration(
-	migration: MigrationMeta,
+	migration: PgMigrationMeta,
 	runner: PGMigrationRunner,
 	{ dbMigrations, qualifiedMigrationsTable: table }: PreparedMigrations,
 ): QueryProgram<void> {
@@ -294,7 +294,7 @@ export function* applyMigration(
 		return;
 	}
 
-	const hashes = migration.statementHashes!;
+	const hashes = migration.statementHashes;
 
 	const partial = dbMigrations.find((it) => it.name === migration.name && it.applied_statements);
 	const applied = partial?.applied_statements ?? [];
@@ -368,7 +368,7 @@ export function* applyMigration(
  * `schemaless`: see {@link prepareMigrate}
  */
 export function* migrate(
-	migrations: MigrationMeta[],
+	migrations: PgMigrationMeta[],
 	runner: PGMigrationRunner,
 	config: string | Omit<MigrationConfig, 'migrationsFolder'>,
 	schemaless?: boolean,

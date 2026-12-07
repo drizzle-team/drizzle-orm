@@ -1,5 +1,5 @@
 import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import { readMigrationFiles } from '~/migrator.ts';
+import { readPgMigrationFiles } from '~/migrator.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { runAsyncProgram } from '~/runtime/async.ts';
 import { migrate as migrateProgram } from '~/up-migrations/pg-program.ts';
@@ -19,7 +19,7 @@ export function migrate<TRelations extends AnyRelations>(
 	callback: ProxyMigrator,
 	config: MigrationConfig,
 ): Promise<void | MigratorInitFailResponse> {
-	const migrations = readMigrationFiles(config);
+	const migrations = readPgMigrationFiles(config);
 	const runner = pgProxyMigrationRunner(db.dialect, callback, (query) => db.session.objects(query));
 
 	return runAsyncProgram(() => migrateProgram(migrations, runner, config));

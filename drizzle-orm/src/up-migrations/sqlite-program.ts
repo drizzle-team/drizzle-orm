@@ -1,6 +1,6 @@
 import { MigrateError } from '~/errors.ts';
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
-import { getMigrationsToRun } from '~/migrator.utils.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import { getMigrationsToRun, type MigrationMeta } from '~/migrator.utils.ts';
 import { perform, type QueryProgram } from '~/runtime/core.ts';
 import { type SQL, sql } from '~/sql/sql.ts';
 import { GET_VERSION_FOR, type MigrationRunner, type UpgradeResult } from './utils.ts';

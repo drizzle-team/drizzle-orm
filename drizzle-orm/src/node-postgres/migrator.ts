@@ -1,5 +1,5 @@
 import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import { readMigrationFiles } from '~/migrator.ts';
+import { readPgMigrationFiles } from '~/migrator.ts';
 import { migrate as coreMigrate } from '~/pg-core/async/session.ts';
 import type { AnyRelations } from '~/relations.ts';
 import type { NodePgDatabase } from './driver.ts';
@@ -14,5 +14,5 @@ export function migrate<TRelations extends AnyRelations>(
 	db: NodePgDatabase<TRelations>,
 	config: MigrationConfig,
 ): Promise<void | MigratorInitFailResponse> {
-	return coreMigrate(readMigrationFiles(config), db, config);
+	return coreMigrate(readPgMigrationFiles(config), db, config);
 }

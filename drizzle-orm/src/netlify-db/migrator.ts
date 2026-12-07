@@ -1,6 +1,6 @@
 import { is } from '~/entity.ts';
 import type { MigrationConfig } from '~/migrator.ts';
-import { readMigrationFiles } from '~/migrator.ts';
+import { readPgMigrationFiles } from '~/migrator.ts';
 import { migrate as nodePgMigrate } from '~/node-postgres/migrator.ts';
 import { migrate as migrateAsync } from '~/pg-core/async/session.ts';
 import type { AnyRelations } from '~/relations.ts';
@@ -15,5 +15,5 @@ export async function migrate<TRelations extends AnyRelations>(
 		return nodePgMigrate(db, config);
 	}
 
-	return migrateAsync(readMigrationFiles(config), db, config);
+	return migrateAsync(readPgMigrationFiles(config), db, config);
 }

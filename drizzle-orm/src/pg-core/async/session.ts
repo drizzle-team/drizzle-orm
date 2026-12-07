@@ -1,7 +1,8 @@
 import { entityKind } from '~/entity.ts';
 import { TransactionRollbackError } from '~/errors.ts';
 import type { Logger } from '~/logger.ts';
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import type { PgMigrationMeta } from '~/migrator.utils.ts';
 import type { QueryRuntimeHKT } from '~/query-builders/runtime.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { runAsyncProgram, tracedAsyncQueryRuntime } from '~/runtime/async.ts';
@@ -158,7 +159,7 @@ export abstract class PgAsyncTransaction<
 
 /** Runs the shared Postgres migrator (`up-migrations/pg-program.ts`) with Promises */
 export function migrate(
-	migrations: MigrationMeta[],
+	migrations: PgMigrationMeta[],
 	db: PgAsyncDatabase<PgQueryResultHKT, any>,
 	config: string | MigrationConfig,
 ): Promise<void | MigratorInitFailResponse> {
