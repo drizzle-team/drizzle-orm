@@ -158,7 +158,6 @@ export const handle = async (
 	const fullyAppliedLast = fullyApplied.at(-1);
 	const next = pending[0];
 	const nextApplied = next ? progressOf(next.name) : null;
-	const partial = pending.filter((it) => progressOf(it.name) !== null);
 
 	const status = pending.length === 0 ? chalk.green('OK') : chalk.yellow('PENDING');
 	humanLog(`Migration status: ${status}`);
@@ -171,8 +170,7 @@ export const handle = async (
 	);
 	humanLog(`  Applied:                       ${fullyApplied.length}`);
 	humanLog(
-		`  Pending:                       ${pending.length}`
-			+ (partial.length > 0 ? ` (${partial.length} partially applied)` : ''),
+		`  Pending:                       ${pending.length}`,
 	);
 
 	// only a migration that a failure stopped partway gets its error shown. `migrate` stops at the first

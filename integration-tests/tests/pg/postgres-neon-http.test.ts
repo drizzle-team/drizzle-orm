@@ -1,5 +1,5 @@
 import { createPool as createNeonHttpClient } from '@drizzle-team/postgres/neon-http';
-import { defineRelations, sql } from 'drizzle-orm';
+import { DrizzleQueryError, sql } from 'drizzle-orm';
 import { boolean, getTableConfig, integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 import { drizzle as drizzleNeonHttp, type PostgresNeonHttpDatabase } from 'drizzle-orm/postgres/neon-http';
 import { migrate } from 'drizzle-orm/postgres/neon-http/migrator';
@@ -271,7 +271,7 @@ describe('migrator', () => {
 		rmSync(migrationDir, { recursive: true });
 	});
 
-	test('migrator : a failing migration leaves nothing applied', async ({ db }) => {
+	test('migrator : a failing migration leaves broken unapplied', async ({ db }) => {
 		await db.execute(sql`drop schema if exists "drizzle" cascade;`);
 		await db.execute(sql`drop table if exists neon_http_mig_ok`);
 
@@ -285,20 +285,21 @@ describe('migrator', () => {
 			'CREATE TABLE "neon_http_mig_ok" ("id" integer);',
 		);
 
-		await expect(migrate(db as any as PostgresNeonHttpDatabase<any>, { migrationsFolder: migrationDir })).rejects
-			.toThrow(
-				/already exists/i,
-			);
+		const error = await migrate(db as any as PostgresNeonHttpDatabase<any>, { migrationsFolder: migrationDir }).catch((
+			e,
+		) => e);
+		expect(error).toBeInstanceOf(DrizzleQueryError);
+		expect((error as DrizzleQueryError).cause?.message).toMatch(/already exists/i);
 
 		const present = await db.execute<{ present: boolean }>(
 			sql`select to_regclass('public.neon_http_mig_ok') is not null as present`,
 		);
-		expect(present.rows[0]!.present).toBe(false);
+		expect(present.rows[0]!.present).toBe(true);
 
 		const applied = await db.execute<{ n: number }>(
 			sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
 		);
-		expect(applied.rows[0]!.n).toBe(0);
+		expect(applied.rows[0]!.n).toBe(1);
 
 		await db.execute(sql`drop schema "drizzle" cascade`);
 		rmSync(migrationDir, { recursive: true });

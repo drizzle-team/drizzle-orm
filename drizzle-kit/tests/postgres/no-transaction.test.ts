@@ -636,6 +636,120 @@ test('push ignores a concurrently hint for an index of a table it creates', asyn
 	await returnPGlite(client);
 });
 
+test('push takes one hint for a recreated index, and drops and creates it CONCURRENTLY for a true one', async () => {
+	const unique = {
+		users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }, (t) => [
+			index('users_email_idx').on(t.email),
+			uniqueIndex('users_name_idx').on(t.name),
+		]),
+	};
+	const client = await borrowPGlite();
+	await client.exec(`
+		CREATE TABLE "users" ("id" integer, "email" varchar, "name" varchar);
+		CREATE INDEX "users_email_idx" ON "users" ("email");
+		CREATE INDEX "users_name_idx" ON "users" ("name");
+	`);
+
+	const missing = await runWithCliContext({ output: 'json', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(unique)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler(),
+		));
+	expect(missing).toStrictEqual({
+		status: 'missing_hints',
+		unresolved: [{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_name_idx'] }],
+	});
+
+	const query = vi.spyOn(client, 'query');
+	const result = await runWithCliContext({ output: 'json', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(unique)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler([
+				{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_name_idx'], value: true },
+			]),
+		));
+
+	expect(result).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
+	const statements = query.mock.calls.map(([sql]) => String(sql)).filter((sql) => sql.includes('INDEX'));
+	expect(statements).toStrictEqual([
+		'DROP INDEX CONCURRENTLY "users_name_idx";',
+		'CREATE UNIQUE INDEX CONCURRENTLY "users_name_idx" ON "users" ("name");',
+	]);
+
+	query.mockRestore();
+	await returnPGlite(client);
+});
+
+test('push: a new table and a new index on an existing table: only the existing table index takes a hint', async () => {
+	const to = {
+		users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }, (t) => [
+			index('users_email_idx').on(t.email),
+		]),
+		posts: pgTable('posts', { id: integer(), title: varchar() }, (t) => [index('posts_title_idx').on(t.title)]),
+	};
+	const client = await borrowPGlite();
+	await client.exec('CREATE TABLE "users" ("id" integer, "email" varchar, "name" varchar);');
+
+	const missing = await runWithCliContext({ output: 'json', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(to)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler(),
+		));
+	expect(missing).toStrictEqual({
+		status: 'missing_hints',
+		unresolved: [{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_email_idx'] }],
+	});
+
+	const query = vi.spyOn(client, 'query');
+	const result = await runWithCliContext({ output: 'json', interactive: false }, () =>
+		pushPostgres(
+			SchemaSource.fromSchema(fromExports(to)),
+			false,
+			{ driver: 'pglite', client } as never,
+			[] as never,
+			false,
+			false,
+			{ table: '__drizzle_migrations', schema: 'drizzle' },
+			new HintsHandler([
+				{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_email_idx'], value: true },
+			]),
+		));
+
+	expect(result).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
+	const statements = query.mock.calls.map(([sql]) => String(sql)).filter((sql) =>
+		sql.startsWith('CREATE TABLE') || sql.startsWith('CREATE INDEX')
+	).sort((a, b) => Number(b.startsWith('CREATE TABLE')) - Number(a.startsWith('CREATE TABLE')));
+	expect(statements).toStrictEqual([
+		`CREATE TABLE "posts" (
+\t"id" integer,
+\t"title" varchar
+);\n`,
+		'CREATE INDEX CONCURRENTLY "users_email_idx" ON "users" ("email");',
+		'CREATE INDEX "posts_title_idx" ON "posts" ("title");',
+	]);
+
+	query.mockRestore();
+	await returnPGlite(client);
+});
+
 // Which hints generate and push ask for, where it differs from one hint for each index that changes
 
 test('generate: the indexes of a dropped column and of a dropped table take no hint', async () => {

@@ -362,6 +362,8 @@ Examples:
 
 When the diff is empty, `push --output json --explain` and `generate --output json --explain` return `status: "no_changes"` instead of this payload.
 
+`--explain` resolves the same decisions as a real run before it shows the plan. Without the hints it returns `status: "missing_hints"`, as the run would. For postgresql that includes the `concurrently` items, and the `create_index`, `drop_index` and `recreate_index` statements of the plan have `concurrently: true` for a `true` hint.
+
 `generate --fix-conflicts --explain` (postgresql only) deletes nothing. The statements are the ones that the new migration would hold after the fix. If the folder has conflicts, the `ok` payload and the `no_changes` envelope also have `fix`, with the same shape as `fix` in the [`check` conflicts](#check-conflicts) error: `migrations` lists the folders that the fix would delete, and `customMigrations` lists the custom migrations among them. If the folder has no conflict, the result has no `fix`.
 
 `generate` rejects `--explain` together with `--custom`, because a custom migration has no SQL to explain. The error has `code: "unsupported_command_dialect_error"` and the meta `{ command: "generate", option: "explain", conflictsWith: "custom" }`, and `generate` writes nothing.
@@ -425,6 +427,41 @@ Older drizzle-kit versions wrote `meta/_journal.json` and `meta/<n>_snapshot.jso
 ### Folder order
 
 Each folder name must sort after the names of all its parents, because migrate runs the SQL in folder-name order. `generate` names a new folder after the current time. For postgresql, if the clock is behind the newest parent, `generate` uses the time of that parent plus one second. The other dialects always name the folder from the local clock. In a postgres folder, a folder that sorts before one of its parents stops every command with `check_error` kind `order`. See [`check` integrity errors](#check-integrity-errors).
+
+### Migrations without a transaction (postgresql)
+
+The drizzle-orm migrator runs each `migration.sql` in a transaction, so a migration that fails leaves nothing applied. A `migration.sql` whose first line is `-- drizzle:no-transaction` runs without one: its statements run one by one, in the order of the file, split at `--> statement-breakpoint`. `generate` writes that line when an index statement runs `CONCURRENTLY` (see [HINTS.md](./HINTS.md#concurrently)), and a custom migration can start with it.
+
+The migrations table records how far such a migration got. When a statement fails, the statements before it stay applied, and the table keeps the statement that failed and its error. The next `migrate` continues from that statement, so it can be fixed in the file first. The statements that were already applied must stay as they are: `migrate` stops when one of them changed.
+
+`migrate` has no JSON output. When a statement fails, it prints the migration folder, the statement on one line, its place in the file and the database error:
+
+```text
+[✓] 20260101120001_init
+[✗] 20260101120002_email failed:
+  -- SQL:   CREATE UNIQUE INDEX CONCURRENTLY "users_email_idx" ON "users" ("email");
+  -- at:    drizzle/20260101120002_email/migration.sql:4
+  -- ERROR: could not create unique index "users_email_idx"
+```
+
+### `migrate --status` (postgresql)
+
+`drizzle-kit migrate --status` compares the migrations folder with the migrations table and prints what is applied and what is pending. It only reads: it runs no migration, and it doesn't create or upgrade the migrations table. It has no JSON output, and other dialects reject the flag with `unsupported_command_dialect_error`.
+
+```text
+Migration status: PENDING
+  Current fully applied version: 20260101120001_init
+  Next version to apply:         20260101120002_email (1 of 3 statements left)
+  Applied:                       1
+  Pending:                       1 (1 partially applied)
+
+Last migration attempt had errors:
+  -- SQL:   CREATE UNIQUE INDEX CONCURRENTLY "users_email_idx" ON "users" ("email");
+  -- at:    drizzle/20260101120002_email/migration.sql:4
+  -- ERROR: could not create unique index "users_email_idx"
+```
+
+The status is `OK` when nothing is pending. The error section shows only for a migration without a transaction that a failure stopped partway: a migration in a transaction leaves nothing in the table when it fails. A statement or an error longer than the terminal is cut, with its full length after it.
 
 ### Snapshot formats per dialect
 

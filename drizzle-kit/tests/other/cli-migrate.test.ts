@@ -476,7 +476,7 @@ describe('migrate on PGlite', () => {
 			'  Current fully applied version: none',
 			'  Next version to apply:         20260101000000_first (1 of 3 statements left)',
 			'  Applied:                       0',
-			'  Pending:                       1 (1 partially applied)',
+			'  Pending:                       1',
 			'\nLast migration attempt had errors:',
 			'  -- SQL:   CREATE TABLE "users" ("id" int);',
 			`  -- at:    ${path}:6`,
@@ -518,7 +518,7 @@ describe('migrate on PGlite', () => {
 			'  Current fully applied version: none',
 			'  Next version to apply:         20260101000000_first (2 of 2 statements left)',
 			'  Applied:                       0',
-			'  Pending:                       1 (1 partially applied)',
+			'  Pending:                       1',
 			'\nLast migration attempt had errors:',
 			'  -- SQL:   CREATE TABLE "missing"."users" ("id" int);',
 			`  -- at:    ${path}:2`,
@@ -602,6 +602,151 @@ describe('migrate on PGlite', () => {
 			`  -- at:    ${path}:4`,
 			'  -- ERROR: relation "users" already exists',
 			'  -- note:  this statement was edited after it failed. The next migrate runs the edited version',
+		]);
+	});
+
+	test('migrate --status: a failed statement that was deleted from the file since', async () => {
+		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
+		folders.push(migrationsFolder);
+		mkdirSync(join(migrationsFolder, '20260101000000_first'));
+		const path = join(migrationsFolder, '20260101000000_first', 'migration.sql');
+		writeFileSync(
+			path,
+			[
+				NO_TRANSACTION_DIRECTIVE,
+				'CREATE TABLE "users" ("id" int);',
+				PATCHED_BREAKPOINT,
+				'CREATE TABLE "posts" ("id" int);',
+				PATCHED_BREAKPOINT,
+				'CREATE TABLE "users" ("id" int);',
+				'',
+			].join('\n'),
+		);
+		await expect(pgliteMigrate(drizzle({ client }), { migrationsFolder })).rejects.toThrow();
+		// Statement 3 taken out of the file, to skip it: the next migrate has nothing left to run
+		writeFileSync(
+			path,
+			[
+				NO_TRANSACTION_DIRECTIVE,
+				'CREATE TABLE "users" ("id" int);',
+				PATCHED_BREAKPOINT,
+				'CREATE TABLE "posts" ("id" int);',
+				'',
+			].join('\n'),
+		);
+
+		const config = createConfig(
+			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
+			prefix,
+		);
+		const res = await brotest(migrate, `--config=${config.name} --status`);
+		unlinkSync(config.path);
+		if (res.type !== 'handler') assert.fail(res.type, 'handler');
+
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		await migrate.handler!({ ...res.options, credentials: { driver: 'pglite', client } } as never);
+
+		// The table has the error until the next migrate. The statement has no place in the file any more
+		const lines = log.mock.calls.map(([line]) => stripAnsi(line));
+		expect(lines).toStrictEqual([
+			'Migration status: PENDING',
+			'  Current fully applied version: none',
+			'  Next version to apply:         20260101000000_first (0 of 2 statements left)',
+			'  Applied:                       0',
+			'  Pending:                       1',
+			'\nLast migration attempt had errors:',
+			'  -- SQL:   CREATE TABLE "users" ("id" int);',
+			`  -- at:    ${path}`,
+			'  -- ERROR: relation "users" already exists',
+		]);
+	});
+
+	test('migrate --status: a migration that stopped partway without an error', async () => {
+		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
+		folders.push(migrationsFolder);
+		mkdirSync(join(migrationsFolder, '20260101000000_first'));
+		writeFileSync(
+			join(migrationsFolder, '20260101000000_first', 'migration.sql'),
+			[
+				NO_TRANSACTION_DIRECTIVE,
+				'CREATE TABLE "users" ("id" int);',
+				PATCHED_BREAKPOINT,
+				'CREATE TABLE "posts" ("id" int);',
+				PATCHED_BREAKPOINT,
+				'CREATE TABLE "users" ("id" int);',
+				PATCHED_BREAKPOINT,
+				'CREATE TABLE "comments" ("id" int);',
+				PATCHED_BREAKPOINT,
+				'CREATE TABLE "likes" ("id" int);',
+				'',
+			].join('\n'),
+		);
+		await expect(pgliteMigrate(drizzle({ client }), { migrationsFolder })).rejects.toThrow();
+		// As the table is after the process was killed between two statements (a deploy timeout, Ctrl+C): the applied
+		// statements are recorded, and no statement got to fail
+		await client.exec('UPDATE "drizzle"."__drizzle_migrations" SET "error" = NULL, "error_statement" = NULL;');
+
+		const config = createConfig(
+			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
+			prefix,
+		);
+		const res = await brotest(migrate, `--config=${config.name} --status`);
+		unlinkSync(config.path);
+		if (res.type !== 'handler') assert.fail(res.type, 'handler');
+
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		await migrate.handler!({ ...res.options, credentials: { driver: 'pglite', client } } as never);
+
+		const lines = log.mock.calls.map(([line]) => stripAnsi(line));
+		expect(lines).toStrictEqual([
+			'Migration status: PENDING',
+			'  Current fully applied version: none',
+			'  Next version to apply:         20260101000000_first (3 of 5 statements left)',
+			'  Applied:                       0',
+			'  Pending:                       1',
+		]);
+	});
+
+	test('migrate --status: a folder from a merged branch that sorts before an applied one', async () => {
+		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
+		folders.push(migrationsFolder);
+		mkdirSync(join(migrationsFolder, '20260101000000_first'));
+		writeFileSync(
+			join(migrationsFolder, '20260101000000_first', 'migration.sql'),
+			'CREATE TABLE "users" ("id" int);\n',
+		);
+		mkdirSync(join(migrationsFolder, '20260103000000_third'));
+		writeFileSync(
+			join(migrationsFolder, '20260103000000_third', 'migration.sql'),
+			'CREATE TABLE "comments" ("id" int);\n',
+		);
+		await pgliteMigrate(drizzle({ client }), { migrationsFolder });
+		// A teammate's migration, written before the third one and merged after it was applied
+		mkdirSync(join(migrationsFolder, '20260102000000_second'));
+		writeFileSync(
+			join(migrationsFolder, '20260102000000_second', 'migration.sql'),
+			'CREATE TABLE "posts" ("id" int);\n',
+		);
+
+		const config = createConfig(
+			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
+			prefix,
+		);
+		const res = await brotest(migrate, `--config=${config.name} --status`);
+		unlinkSync(config.path);
+		if (res.type !== 'handler') assert.fail(res.type, 'handler');
+
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		await migrate.handler!({ ...res.options, credentials: { driver: 'pglite', client } } as never);
+
+		// The current version is the newest applied folder, not the one before the pending one
+		const lines = log.mock.calls.map(([line]) => stripAnsi(line));
+		expect(lines).toStrictEqual([
+			'Migration status: PENDING',
+			'  Current fully applied version: 20260103000000_third',
+			'  Next version to apply:         20260102000000_second',
+			'  Applied:                       2',
+			'  Pending:                       1',
 		]);
 	});
 
@@ -710,6 +855,11 @@ describe('migrate on PGlite', () => {
 
 		const lines = log.mock.calls.map(([line]) => stripAnsi(line));
 		expect(lines).toStrictEqual([
+			'Migration status: PENDING',
+			'  Current fully applied version: none',
+			'  Next version to apply:         20260101000000_first (1 of 3 statements left)',
+			'  Applied:                       0',
+			'  Pending:                       1',
 			'\nLast migration attempt had errors:',
 			'  -- SQL:   CREATE TABLE "users" ("id" int);',
 			`  -- at:    ${path}:7`,
