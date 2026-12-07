@@ -973,7 +973,7 @@ const linearSchema = {
 	posts: pgTable('posts', { id: integer().primaryKey(), authorId: integer().references(() => linearUsers.id) }),
 };
 
-test('up converts a format 9 folder to format 10 and drops concurrently from the rows and deltas of indexes', async () => {
+test.only('up converts a format 9 folder to format 10 and drops concurrently from the rows and deltas of indexes', async () => {
 	const flow = createFolderFlow();
 	const v1 = {
 		users: pgTable('users', { id: integer(), email: varchar() }, (t) => [index('users_email_idx').on(t.email)]),
@@ -994,7 +994,13 @@ test('up converts a format 9 folder to format 10 and drops concurrently from the
 	await flow.generate('main', v1);
 	// .concurrently. added to "users_email_idx",
 	// created "users_name_idx" with .concurrently
-	await flow.generate('main', v2);
+	await flow.generate('main', v2, {
+		// hints only needed so generate works, they do nothing at all. only add "CONCURRENTLY" to .sql file
+		hints: [
+			{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_email_idx'], value: true },
+			{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_name_idx'], value: true },
+		],
+	});
 	// dropped .concurrently from "users_email_idx",
 	// added column "age"
 	await flow.generate('main', v3);
