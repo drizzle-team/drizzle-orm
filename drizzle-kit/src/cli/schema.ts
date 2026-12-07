@@ -459,7 +459,7 @@ export const migrate = command({
 			}
 
 			const { handle } = await import('./commands/migrate-postgres');
-			await handle(migrateSteps, migrateConfig);
+			await handle(migrateSteps, { query }, migrateConfig);
 		} else if (dialect === 'mysql') {
 			const { connectToMySQL } = await import('./connections');
 			const { migrate } = await connectToMySQL(credentials);

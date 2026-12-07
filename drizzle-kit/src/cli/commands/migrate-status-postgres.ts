@@ -1,6 +1,9 @@
 import chalk from 'chalk';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
-import { getMigrationsToRun } from 'drizzle-orm/migrator.utils';
+import { getMigrationsToRun, type MigrationMeta } from 'drizzle-orm/migrator.utils';
+import { readFileSync } from 'fs';
+import { stringWidth } from 'hanji/utils';
+import { join } from 'path';
 import type { DB } from '../../utils';
 import { humanLog } from '../views';
 
@@ -17,11 +20,78 @@ export interface MigrationRow {
 	applied_statements: string[] | null;
 }
 
+/** The terminal's width, which hanji clears lines by; 200 characters where the output isn't one (CI logs, pipes) */
+export const lineWidth = () => process.stdout.columns || 200;
+
+/** Every run of whitespace, newlines included, as one space: a statement or an error on one line, as Atlas prints them */
+const oneLine = (text: string) => text.trim().replace(/\s+/g, ' ');
+
+/** `text` cut to `width` visible characters, with its full length after it when it was cut */
+const fit = (text: string, width: number) => {
+	if (stringWidth(text) <= width) return text;
+	const note = `… (${text.length} chars)`;
+	return text.slice(0, Math.max(width - note.length - 1, 0)) + ' ' + chalk.dim(note);
+};
+
+/**
+ * The lines for statement `index` of `migration` that failed, as Atlas prints its last attempt's errors: the statement
+ * on one line, cut to the terminal's width, where it is in the file, and the error. `--status` prints them from the
+ * migrations table, `migrate` from the error when it fails
+ */
+export const failureLines = (
+	path: string,
+	migration: MigrationMeta,
+	index: number | undefined,
+	failed: { statement: string | null; error: string | null },
+	width: number,
+): string[] => {
+	// No index: which statement failed isn't known (`migrate`, its text is in the migration more than once), so `at:`
+	// shows the file without a line
+	const statement = index === undefined ? undefined : migration.sql[index];
+	// The file can have changed since: the statement fixed, for the next `migrate` to retry
+	const changed = statement !== undefined && statement !== failed.statement;
+
+	// The line of the file where the failed statement starts, for `at:`
+	let line: number | undefined;
+	try {
+		if (statement !== undefined) {
+			const file = readFileSync(path, 'utf8');
+			let from = 0;
+			for (const previous of migration.sql.slice(0, index)) from = file.indexOf(previous, from) + previous.length;
+			const start = file.indexOf(statement.trimStart(), from);
+			if (start !== -1) line = file.slice(0, start).split('\n').length;
+		}
+	} catch {
+		// The file can't be read any more (deleted or renamed): `at:` shows the path without a line
+	}
+
+	// The statement first, then where it is: `at` reads as the place of that statement in the file
+	const dash = chalk.yellow('--');
+	return [
+		...(failed.statement
+			? [`  ${dash} SQL:   ${fit(oneLine(failed.statement), width - 12)}`]
+			: []),
+
+		`  ${dash} at:    ${chalk.cyan(line === undefined ? path : `${path}:${line}`)}`,
+
+		`  ${dash} ${chalk.red('ERROR:')} ${fit(oneLine(failed.error ?? ''), width - 12)}`,
+
+		// The SQL above is the one that failed, and the file has another statement in its place now
+		...(changed
+			? [
+				`  ${dash} ${chalk.yellow('note:')}  ${
+					fit('this statement was edited after it failed. The next migrate runs the edited version', width - 12)
+				}`,
+			]
+			: []),
+	];
+};
+
 const literal = (it: string) => `'${it.replaceAll("'", "''")}'`;
 const identifier = (it: string) => `"${it.replaceAll('"', '""')}"`;
 
 // Values are inlined, because the placeholders differ between the drivers: aws-data-api takes `:1`, the rest `$1`
-const readMigrationRows = async (
+export const readMigrationRows = async (
 	db: DB,
 	schema: string,
 	table: string,
@@ -84,42 +154,39 @@ export const handle = async (
 	const progressOf = (name: string) => dbRowOf.get(name)?.applied_statements?.length ?? null;
 
 	// The newest migration with a row can be partially applied, so it's not the current version
-	const fullyApplied = local.filter((it) => !isPending.has(it.name)).at(-1);
+	const fullyApplied = local.filter((it) => !isPending.has(it.name));
+	const fullyAppliedLast = fullyApplied.at(-1);
 	const next = pending[0];
 	const nextApplied = next ? progressOf(next.name) : null;
 	const partial = pending.filter((it) => progressOf(it.name) !== null);
 
 	const status = pending.length === 0 ? chalk.green('OK') : chalk.yellow('PENDING');
 	humanLog(`Migration status: ${status}`);
-	humanLog(`  Current fully applied version: ${fullyApplied ? chalk.cyan(fullyApplied.name) : 'none'}`);
+	humanLog(`  Current fully applied version: ${fullyAppliedLast ? chalk.cyan(fullyAppliedLast.name) : 'none'}`);
 	humanLog(
 		`  Next version to apply:         ${next ? chalk.cyan(next.name) : 'none'}`
 			+ (next && nextApplied !== null
 				? ` (${next.sql.length - nextApplied} of ${next.sql.length} statements left)`
 				: ''),
 	);
-	humanLog(`  Applied:                       ${local.length - pending.length}`);
+	humanLog(`  Applied:                       ${fullyApplied.length}`);
 	humanLog(
 		`  Pending:                       ${pending.length}`
 			+ (partial.length > 0 ? ` (${partial.length} partially applied)` : ''),
 	);
 
-	if (pending.length === 0) return;
+	// only a migration that a failure stopped partway gets its error shown. `migrate` stops at the first
+	// failure, so normally there is one
+	const failed = pending.filter((it) => progressOf(it.name) !== null && dbRowOf.get(it.name)?.error);
+	if (failed.length === 0) return;
 
-	humanLog('\nPending, in the order migrate runs them:');
-	for (const migration of pending) {
-		const applied = progressOf(migration.name);
-		// A migration of a merged branch: it runs after a newer one
-		const outOfOrder = fullyApplied !== undefined && local.indexOf(migration) < local.indexOf(fullyApplied);
-		humanLog(
-			`  ${chalk.cyan(migration.name)}: `
-				+ (applied === null ? 'not started' : `${applied} of ${migration.sql.length} statements applied`)
-				+ (outOfOrder ? chalk.yellow(`, out of order: sorts before ${fullyApplied.name}`) : ''),
-		);
-
-		const row = dbRowOf.get(migration.name);
-		if (applied === null || !row?.error) continue;
-		humanLog(`    Failed at: ${row.error_statement?.trim()}`);
-		humanLog(`    ${chalk.red('ERROR:')} ${row.error}`);
+	const width = lineWidth();
+	humanLog('\nLast migration attempt had errors:');
+	for (const migration of failed) {
+		// The program stops at the failed statement, so it's the one after the applied ones
+		const path = join(config.migrationsFolder, migration.name, 'migration.sql');
+		const row = dbRowOf.get(migration.name)!;
+		const stored = { statement: row.error_statement, error: row.error };
+		for (const line of failureLines(path, migration, progressOf(migration.name)!, stored, width)) humanLog(line);
 	}
 };

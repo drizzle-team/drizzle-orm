@@ -1,6 +1,6 @@
 import { MigrateError } from '~/errors.ts';
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
-import { getMigrationsToRun } from '~/migrator.utils.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import { getMigrationsToRun, type MigrationMeta } from '~/migrator.utils.ts';
 import { perform, type QueryProgram } from '~/runtime/core.ts';
 import { type SQL, sql } from '~/sql/sql.ts';
 import { databaseErrorMessage, GET_VERSION_FOR, type PGMigrationRunner, type UpgradeResult } from './utils.ts';
@@ -177,7 +177,7 @@ export interface DbMigration {
 	applied_statements: string[] | null;
 }
 
-/** What {@link prepareMigrate} read: the input of {@link applyMigrations} */
+/** What {@link prepareMigrate} read: the input of {@link applyMigration} */
 export interface PreparedMigrations {
 	localMigrations: MigrationMeta[];
 	dbMigrations: DbMigration[];

@@ -1827,6 +1827,7 @@ export class MigratePgProgress extends TaskView {
 	private pending: number | undefined;
 	private readonly applied: string[] = [];
 	private current: string | undefined;
+	private failureInfo: string[] | undefined;
 
 	constructor() {
 		super();
@@ -1854,16 +1855,32 @@ export class MigratePgProgress extends TaskView {
 		this.current = undefined;
 	}
 
+	/**
+	 * A statement of the running folder failed: the lines to show for it instead of the error's whole text. The handler
+	 * builds them, as it knows the folder and can load drizzle-orm, which this module must not when the CLI starts
+	 */
+	onFail(lines: string[]) {
+		this.failureInfo = lines;
+	}
+
 	render(status: 'pending' | 'done' | 'rejected', error?: Error): string {
 		const lines = this.applied.map((name) => `[${chalk.green('✓')}] ${name}`);
 
 		if (status === 'rejected') {
 			lines.push(`[${chalk.red('✗')}] ${this.current ? `${this.current} failed:` : 'Error during migration:'}`);
-			lines.push(chalk.red(error ? error.message : 'unknown error occured'));
-			// Part of the returned text, not console.log: hanji clears what it rendered last by counting lines
-			// back from the cursor, so anything printed in between would be erased instead
-			if (error?.cause) lines.push(inspect(error.cause, { colors: true }));
-			return lines.join('\n') + '\n';
+
+			if (this.failureInfo?.length) lines.push(...this.failureInfo);
+			else {
+				// Any other error
+				lines.push(chalk.red(error ? error.message : 'unknown error occured'));
+			}
+
+			// The cause is a block of its own, after a blank line. Part of the returned text, not console.log: hanji clears
+			// what it rendered last by counting lines back from the cursor, so anything printed in between would be erased
+			const blocks = [lines.join('\n')];
+			if (error?.cause) blocks.push(inspect(error.cause, { colors: true }));
+
+			return blocks.join('\n\n') + '\n';
 		}
 
 		if (status === 'pending') {

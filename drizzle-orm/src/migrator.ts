@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs, { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { formatToMillis, NO_TRANSACTION_DIRECTIVE } from './migrator.utils.ts';
+import { formatToMillis, type MigrationMeta, NO_TRANSACTION_DIRECTIVE } from './migrator.utils.ts';
 
 export interface KitConfig {
 	out: string;
@@ -14,21 +14,6 @@ export interface MigrationConfig {
 	migrationsSchema?: string;
 	/** @internal */
 	init?: boolean;
-}
-
-export interface MigrationMeta {
-	sql: string[];
-	folderMillis: number;
-	hash: string;
-	bps: boolean;
-	name: string;
-	/** The file starts with {@link NO_TRANSACTION_DIRECTIVE}: its statements run one by one, without a transaction */
-	noTransaction?: boolean;
-	/**
-	 * Hashes of the statements, as `st<num>:<sha256>`: what a migration that runs statement by statement (without a
-	 * transaction, or on DSQL) keeps of the statements it applied
-	 */
-	statementHashes?: string[];
 }
 
 export interface MigrationFromJournalConfig {
