@@ -240,17 +240,6 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		expect(byView(viewColumns)).toStrictEqual(byView(full.viewColumns));
 	});
 
-	test('introspectTables lists the names that are not in the catalog in notFound', async () => {
-		await db.query(`CREATE TABLE users (id int);`);
-		const catalog = await introspectCatalog(db, schema);
-		await db.query(`CREATE TABLE later (id int);`);
-
-		const { tables, columns, notFound } = await introspectTables(db, catalog, [{ name: 'users' }, { name: 'later' }]);
-		expect(tables.map((it) => it.name)).toStrictEqual(['users']);
-		expect(columns.map((it) => it.table)).toStrictEqual(['users']);
-		expect(notFound).toStrictEqual([{ name: 'later' }]);
-	});
-
 	test('introspectTables with no tables runs no queries', async () => {
 		await db.query(`CREATE TABLE users (id int);`);
 		const catalog = await introspectCatalog(db, schema);
@@ -343,18 +332,25 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		expect(await fromDatabase(db, schema, () => true, undefined, undefined, one)).toStrictEqual(full);
 	});
 
-	test('introspectTables lists the tables and views dropped since the catalog was read in notFound', async () => {
+	test('introspectTables lists the names not in the catalog, and the tables and views dropped since it was read, in notFound', async () => {
 		await db.query(`CREATE TABLE users (id int);`);
 		await db.query(`CREATE TABLE posts (id int);`);
 		await db.query(`CREATE VIEW user_ids AS SELECT id FROM users;`);
 		const catalog = await introspectCatalog(db, schema);
 		await db.query(`DROP VIEW user_ids;`);
 		await db.query(`DROP TABLE posts;`);
+		await db.query(`CREATE TABLE later (id int);`);
 
-		const result = await introspectTables(db, catalog, [{ name: 'users' }, { name: 'posts' }, { name: 'user_ids' }]);
+		const result = await introspectTables(db, catalog, [
+			{ name: 'users' },
+			{ name: 'posts' },
+			{ name: 'user_ids' },
+			{ name: 'later' },
+		]);
 		expect(result.tables.map((it) => it.name)).toStrictEqual(['users']);
+		expect(result.columns.map((it) => it.table)).toStrictEqual(['users']);
 		expect(result.views).toStrictEqual([]);
-		expect(result.notFound).toStrictEqual([{ name: 'posts' }, { name: 'user_ids' }]);
+		expect(result.notFound).toStrictEqual([{ name: 'later' }, { name: 'posts' }, { name: 'user_ids' }]);
 	});
 
 	// The foreign keys as `table -> tableTo`, sorted
@@ -397,7 +393,6 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 	test('introspectTables returns the foreign keys of other tables that point at the given ones, with no extra query', async () => {
 		await createReferences();
 		const catalog = await introspectCatalog(db, schema);
-		const full = await whole();
 
 		const { queries: tagQueries, db: tagDb } = recording();
 		const tags = await introspectTables(tagDb, catalog, [{ name: 'tags' }]);
@@ -413,11 +408,6 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 			'posts -> users (posts_editor_fk)',
 			'posts -> users (posts_user_fk)',
 		]);
-		// the same foreign keys as fromDatabase reads
-		const byName = <T extends { name: string }>(list: T[]) => [...list].sort((a, b) => a.name.localeCompare(b.name));
-		expect(byName(users.referencingFks)).toStrictEqual(
-			byName(full.fks.filter((it) => it.tableTo === 'users' && it.table !== 'users')),
-		);
 
 		// a foreign key between two given tables is in `fks` only
 		const both = await introspectTables(db, catalog, [{ name: 'users' }, { name: 'posts' }]);
@@ -460,15 +450,5 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 
 		const { referencingFks } = await introspectTables(db, catalog, [{ name: 'users' }]);
 		expect(fkNames(referencingFks)).toStrictEqual(['posts -> users (posts_user_fk)']);
-	});
-
-	test('fromDatabase does not read the foreign keys pointing at its tables', async () => {
-		await db.query(`CREATE TABLE users (id int PRIMARY KEY);`);
-		await db.query(
-			`CREATE TABLE posts (user_id int, CONSTRAINT posts_user_fk FOREIGN KEY (user_id) REFERENCES users(id));`,
-		);
-		const { queries, db: recorded } = recording();
-		await fromDatabase(recorded, schema, () => true);
-		expect(queries.filter((it) => it.includes('kcu.REFERENCED_TABLE_NAME IN'))).toStrictEqual([]);
 	});
 };

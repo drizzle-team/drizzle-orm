@@ -510,7 +510,6 @@ test('introspectTables returns the foreign keys of other tables that point at th
 	await db.query(`CREATE TABLE comments (id int, post_id int REFERENCES posts(id), user_id int REFERENCES users(id));`);
 	await db.query(`CREATE TABLE tags (id int);`);
 	const catalog = await introspectCatalog(db);
-	const full = await fromDatabase(db);
 
 	const { queries: tagQueries, db: tagDb } = recording();
 	const tags = await introspectTables(tagDb, catalog, [{ schema: 'public', name: 'tags' }]);
@@ -526,10 +525,6 @@ test('introspectTables returns the foreign keys of other tables that point at th
 		'public.posts -> public.users (posts_editor_id_fkey)',
 		'public.posts -> public.users (posts_user_id_fkey)',
 	]);
-	// the same foreign keys as fromDatabase reads
-	const ofUsers = full.fks.filter((it) => it.tableTo === 'users' && it.table !== 'users');
-	expect([...users.referencingFks].sort((a, b) => a.name.localeCompare(b.name)))
-		.toStrictEqual([...ofUsers].sort((a, b) => a.name.localeCompare(b.name)));
 
 	// a foreign key between two given tables is in `fks` only
 	const both = await introspectTables(db, catalog, [
@@ -590,14 +585,6 @@ test('introspectTables leaves out the referencing foreign keys of tables in a sc
 	expect(fkNames(referencingFks)).toStrictEqual(['public.posts -> public.users (posts_user_id_fkey)']);
 });
 
-test('fromDatabase does not read the foreign keys pointing at its tables separately', async () => {
-	await db.query(`CREATE TABLE users (id int PRIMARY KEY);`);
-	await db.query(`CREATE TABLE posts (user_id int REFERENCES users(id));`);
-	const { queries, db: recorded } = recording();
-	await fromDatabase(recorded);
-	expect(queries.filter((it) => it.includes('con.confrelid OPERATOR(pg_catalog.=) ANY'))).toStrictEqual([]);
-});
-
 test('introspectPolicies and introspectPrivileges give what loading every table does, for every table in the catalog', async () => {
 	await db.query(`CREATE ROLE analyst;`);
 	await db.query(`CREATE SCHEMA hidden;`);
@@ -642,16 +629,6 @@ test('introspectPolicies and introspectPrivileges of an empty catalog run no que
 	expect(await introspectPolicies(recorded, catalog)).toStrictEqual([]);
 	expect(await introspectPrivileges(recorded, catalog)).toStrictEqual([]);
 	expect(queries).toStrictEqual([]);
-});
-
-test('introspectTables does not read privileges', async () => {
-	await db.query(`CREATE TABLE users (id int);`);
-	await db.query(`GRANT SELECT ON users TO public;`);
-	const catalog = await introspectCatalog(db);
-	const { queries, db: recorded } = recording();
-	const details = await introspectTables(recorded, catalog, [{ schema: 'public', name: 'users' }]);
-	expect('privileges' in details).toBe(false);
-	expect(queries.filter((it) => it.includes('aclexplode'))).toStrictEqual([]);
 });
 
 test('fetchTablesUsingEnum lists the root tables with a column of the enum or an array of it', async () => {

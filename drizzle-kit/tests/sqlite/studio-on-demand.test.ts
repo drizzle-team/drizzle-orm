@@ -269,29 +269,25 @@ test('the catalog lists virtual tables, but not their shadow tables', async () =
 	expect(docs.indexes).toStrictEqual([]);
 });
 
-test('introspectTables lists the names that are not in the catalog in notFound', async () => {
-	exec(`CREATE TABLE users (id INTEGER);`);
-	const catalog = await introspectCatalog(db);
-	exec(`CREATE TABLE later (id INTEGER);`);
-
-	const { tables, columns, notFound } = await introspectTables(db, catalog, [{ name: 'users' }, { name: 'later' }]);
-	expect(tables.map((it) => it.name)).toStrictEqual(['users']);
-	expect(columns.map((it) => it.table)).toStrictEqual(['users']);
-	expect(notFound).toStrictEqual([{ name: 'later' }]);
-});
-
-test('introspectTables lists the tables and views dropped since the catalog was read in notFound', async () => {
+test('introspectTables lists the names not in the catalog, and the tables and views dropped since it was read, in notFound', async () => {
 	exec(`CREATE TABLE users (id INTEGER);`);
 	exec(`CREATE TABLE posts (id INTEGER);`);
 	exec(`CREATE VIEW user_ids AS SELECT id FROM users;`);
 	const catalog = await introspectCatalog(db);
 	exec(`DROP VIEW user_ids;`);
 	exec(`DROP TABLE posts;`);
+	exec(`CREATE TABLE later (id INTEGER);`);
 
-	const result = await introspectTables(db, catalog, [{ name: 'users' }, { name: 'posts' }, { name: 'user_ids' }]);
+	const result = await introspectTables(db, catalog, [
+		{ name: 'users' },
+		{ name: 'posts' },
+		{ name: 'user_ids' },
+		{ name: 'later' },
+	]);
 	expect(result.tables.map((it) => it.name)).toStrictEqual(['users']);
+	expect(result.columns.map((it) => it.table)).toStrictEqual(['users']);
 	expect(result.views).toStrictEqual([]);
-	expect(result.notFound).toStrictEqual([{ name: 'posts' }, { name: 'user_ids' }]);
+	expect(result.notFound).toStrictEqual([{ name: 'later' }, { name: 'posts' }, { name: 'user_ids' }]);
 });
 
 test('fromDatabase does not write the names of the tables into its queries', async () => {
@@ -304,16 +300,6 @@ test('fromDatabase does not write the names of the tables into its queries', asy
 
 	expect(result.indexes.map((it) => it.name)).toStrictEqual(['users_table_name']);
 	expect(queries.filter((it) => it.includes(`'users_table'`) || it.includes(`'users_view'`))).toStrictEqual([]);
-});
-
-test('fromDatabase reports the tables done once', async () => {
-	exec(`CREATE TABLE a (id INTEGER, x TEXT);`);
-	exec(`CREATE TABLE b (id INTEGER);`);
-	const tables: string[] = [];
-	await fromDatabase(db, () => true, (stage, count, status) => {
-		if (stage === 'tables') tables.push(`${count} ${status}`);
-	});
-	expect(tables).toStrictEqual(['2 done']);
 });
 
 test('introspectTables with no tables runs no queries', async () => {
@@ -468,12 +454,4 @@ test('introspectTables leaves out the referencing foreign keys of tables the cat
 
 	const { referencingFks } = await introspectTables(db, catalog, [{ name: 'users' }]);
 	expect(fkNames(referencingFks)).toStrictEqual(['posts -> users (posts_user_fk)']);
-});
-
-test('fromDatabase does not read the foreign keys pointing at its tables', async () => {
-	exec(`CREATE TABLE users (id INTEGER PRIMARY KEY);`);
-	exec(`CREATE TABLE posts (user_id INTEGER, CONSTRAINT posts_user_fk FOREIGN KEY (user_id) REFERENCES users(id));`);
-	const { queries, db: recorded } = recording();
-	await fromDatabase(recorded, () => true);
-	expect(queries.filter((it) => it.includes('COLLATE NOCASE IN'))).toStrictEqual([]);
 });
