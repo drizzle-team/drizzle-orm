@@ -973,7 +973,7 @@ const linearSchema = {
 	posts: pgTable('posts', { id: integer().primaryKey(), authorId: integer().references(() => linearUsers.id) }),
 };
 
-test.only('up converts a format 9 folder to format 10 and drops concurrently from the rows and deltas of indexes', async () => {
+test('up converts a format 9 folder to format 10 and drops concurrently from the rows and deltas of indexes', async () => {
 	const flow = createFolderFlow();
 	const v1 = {
 		users: pgTable('users', { id: integer(), email: varchar() }, (t) => [index('users_email_idx').on(t.email)]),

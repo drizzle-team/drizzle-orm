@@ -139,7 +139,12 @@ test('an index and a table that take one name conflict', async () => {
 	const { flow } = await forkFlow({
 		base: { users },
 		branches: [
-			[step({ users: pgTable('users', { id: integer(), email: varchar() }, (t) => [index('tags').on(t.email)]) })],
+			[step({ users: pgTable('users', { id: integer(), email: varchar() }, (t) => [index('tags').on(t.email)]) }, {
+				type: 'concurrently',
+				kind: 'create_index',
+				entity: ['public', 'users', 'tags'],
+				value: false,
+			})],
 			[step({ users, tags: pgTable('tags', { id: integer() }) })],
 		],
 	});

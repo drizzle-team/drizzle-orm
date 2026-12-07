@@ -808,10 +808,12 @@ const generateWithHints = async (
 			creates = [
 				...creates,
 				...result.unresolved.map((it) => {
-					if (it.type !== 'rename_or_create') {
-						throw new Error(`generate asks for an unexpected hint: ${JSON.stringify(it)}`);
+					if (it.type === 'rename_or_create') return { type: 'create', kind: it.kind, entity: it.entity } as Hint;
+					if (it.type === 'concurrently') {
+						return { type: 'concurrently', kind: it.kind, entity: it.entity, value: Math.random() < 0.5 } as Hint;
 					}
-					return { type: 'create', kind: it.kind, entity: it.entity } as Hint;
+
+					throw new Error(`generate asks for an unexpected hint: ${JSON.stringify(it)}`);
 				}),
 			];
 		} catch (e) {
