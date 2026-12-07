@@ -6,6 +6,7 @@ import {
 	defaultNameForUnique,
 	defaults,
 	trimDefaultValueSuffix,
+	trimTimestampPrecisionSpace,
 } from '../../dialects/postgres/grammar';
 import type {
 	AnyDeltaPostgresSnapshot,
@@ -106,6 +107,17 @@ export const upToV8 = (
 
 	for (const table of Object.values(json.tables)) {
 		const schema = table.schema || 'public';
+		// drizzle-orm 0.x writes columns in checks and index `where` as `"table"."col"`, or `"schema"."table"."col"`
+		// outside `public`. The current drizzle-orm writes `"col"`. Other text after `"table".`, such as a function
+		// of a schema with the same name or a string literal, is not a column reference and must stay.
+		const columnNames = Object.values(table.columns).map((it) => it.name);
+		const removeTablePrefix = (value: string) =>
+			columnNames.reduce(
+				(acc, column) =>
+					acc.replaceAll(`"${schema}"."${table.name}"."${column}"`, `"${column}"`)
+						.replaceAll(`"${table.name}"."${column}"`, `"${column}"`),
+				value,
+			);
 
 		const isRlsEnabled = table.isRLSEnabled
 			|| Object.keys(table.policies ?? {}).length > 0
@@ -134,7 +146,7 @@ export const upToV8 = (
 
 			let fixedType = baseType.startsWith('numeric(')
 				? baseType.replace(', ', ',')
-				: baseType;
+				: trimTimestampPrecisionSpace(baseType);
 
 			ddl.columns.push({
 				schema,
@@ -208,7 +220,7 @@ export const upToV8 = (
 				schema,
 				table: table.name,
 				name: check.name,
-				value: check.value,
+				value: removeTablePrefix(check.value),
 			});
 		}
 
@@ -252,11 +264,11 @@ export const upToV8 = (
 				columns,
 				isUnique: idx.isUnique,
 				method: idx.method,
-				where: idx.where ?? null,
+				where: idx.where ? removeTablePrefix(idx.where) : null,
 				with: idx.with && Object.keys(idx.with).length > 0
 					? Object.entries(idx.with)
 						.map((it) => `${it[0]}=${it[1]}`)
-						.join(',')
+						.join(', ')
 					: '',
 				nameExplicit,
 			});
