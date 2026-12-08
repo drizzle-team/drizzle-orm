@@ -622,6 +622,9 @@ export type PostgresSchemaState = {
 	id: string;
 	prevIds: string[];
 	ddl: PostgresEntity[];
+	// The parents of the next migration, with the newest folder name first. `reconstruct` sets them when it gets no
+	// snapshot id. With several leaves, `ddl` is their combined state, and `id` is the id of the first leaf.
+	leafIds?: string[];
 };
 
 export const snapshotValidator = {
