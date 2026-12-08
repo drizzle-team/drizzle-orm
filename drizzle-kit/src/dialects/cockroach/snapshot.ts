@@ -1,38 +1,23 @@
-import { randomUUID } from 'crypto';
-import { originUUID } from '../../utils';
+import { type BaseSnapshot, deltaFormatValidator, type DiffSnapshot } from '../../migrations/delta-format';
 import { array, validator } from '../simpleValidator';
-import type { CockroachDDL } from './ddl';
-import { createDDL } from './ddl';
-
-export const toJsonSnapshot = (ddl: CockroachDDL, prevIds: string[], renames: string[]): CockroachSnapshot => {
-	return { dialect: 'cockroach', id: randomUUID(), prevIds, version: '1', ddl: ddl.entities.list(), renames };
-};
+import { type CockroachEntity, createDDL } from './ddl';
 
 const ddl = createDDL();
-export const snapshotValidator = validator({
+
+// The snapshots of format 1 store the full state and the rename strings of their migration. `up` reads them
+// and writes format 2.
+export const snapshotValidatorV1 = validator({
 	version: ['1'],
 	dialect: ['cockroach'],
 	id: 'string',
 	prevIds: array<string>((_) => true),
-	ddl: array((it) => {
-		const res = ddl.entities.validate(it);
-		if (!res) {
-			console.error(JSON.stringify(it));
-		}
-		return res;
-	}),
+	ddl: array((it) => ddl.entities.validate(it)),
 	renames: array<string>((_) => true),
 });
 
-export type CockroachSnapshot = typeof snapshotValidator.shape;
+export const validateSnapshot = deltaFormatValidator('2', 'cockroach', ddl);
 
-export const drySnapshot = snapshotValidator.strict(
-	{
-		version: '1',
-		dialect: 'cockroach',
-		id: originUUID,
-		prevIds: [],
-		ddl: [],
-		renames: [],
-	} satisfies CockroachSnapshot,
-);
+export type CockroachBaseSnapshot = BaseSnapshot<CockroachEntity, '2', 'cockroach'>;
+export type CockroachDiffSnapshot = DiffSnapshot<'2', 'cockroach'>;
+// A merge snapshot is a diff snapshot with several parents, so it needs no shape of its own.
+export type CockroachSnapshot = CockroachBaseSnapshot | CockroachDiffSnapshot;

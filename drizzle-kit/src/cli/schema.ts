@@ -15,7 +15,6 @@ import { assertUnreachable } from '../utils';
 import { assertV3OutFolder, prepareFilenames } from '../utils/utils-node';
 import { assertConflictOptions, checkDeltaMigrations, checkHandler } from './commands/check';
 import type { Setup } from './commands/studio';
-import { upCockroachHandler } from './commands/up-cockroach';
 import { upToDeltaFormat } from './commands/up-delta';
 import { upMssqlHandler } from './commands/up-mssql';
 import { upMysqlHandler } from './commands/up-mysql';
@@ -138,9 +137,6 @@ export const runGenerate = async (
 		return await handle(config);
 	} else if (dialect === 'mssql') {
 		const { handle } = await import('./commands/generate-mssql');
-		return await handle(config);
-	} else if (dialect === 'cockroach') {
-		const { handle } = await import('./commands/generate-cockroach');
 		return await handle(config);
 	} else if (dialect === 'duckdb') {
 		throw new UnsupportedCommandCliError(
@@ -690,8 +686,6 @@ export const runUp = async (
 		upgraded = upSqliteHandler(out);
 	} else if (dialect === 'singlestore') {
 		upgraded = upSinglestoreHandler(out);
-	} else if (dialect === 'cockroach') {
-		upgraded = upCockroachHandler(out);
 	} else if (dialect === 'mssql') {
 		upgraded = upMssqlHandler(out);
 	} else if (dialect === 'duckdb') {
@@ -1267,9 +1261,6 @@ export const runExport = async (
 		({ statements, warnings } = await handleExport(config));
 	} else if (dialect === 'mssql') {
 		const { handleExport } = await import('./commands/generate-mssql');
-		({ statements, warnings } = await handleExport(config));
-	} else if (dialect === 'cockroach') {
-		const { handleExport } = await import('./commands/generate-cockroach');
 		({ statements, warnings } = await handleExport(config));
 	} else if (dialect === 'duckdb') {
 		throw new UnsupportedCommandDialectCliError('export', 'duckdb');

@@ -8,11 +8,11 @@ import {
 	SchemaFilesNotFoundCliError,
 	UnsupportedSnapshotVersionCliError,
 } from '../cli/errors';
-import { snapshotValidator as cockroachValidator } from '../dialects/cockroach/snapshot';
 import { snapshotValidator as mssqlValidatorSnapshot } from '../dialects/mssql/snapshot';
 import { snapshotValidator as mysqlSnapshotValidator } from '../dialects/mysql/snapshot';
 import { snapshotValidator as singlestoreSnapshotValidator } from '../dialects/singlestore/snapshot';
 import { snapshotValidator as sqliteStapshotValidator } from '../dialects/sqlite/snapshot';
+import type { DeltaFormatDialect } from '../migrations/registry';
 import { assertUnreachable } from '.';
 import type { Journal } from '.';
 import type { Dialect } from './schemaValidator';
@@ -162,18 +162,6 @@ const assertVersion = (
 	return null;
 };
 
-const cockroachSnapshotValidator = (snapshot: object): ValidationResult => {
-	const versionError = assertVersion(snapshot, 1);
-	if (versionError) return { status: versionError };
-
-	const res = cockroachValidator.parse(snapshot);
-	if (!res.success) {
-		return { status: 'malformed', errors: res.errors ?? [] };
-	}
-
-	return { status: 'valid' };
-};
-
 const mysqlValidator = (snapshot: object): ValidationResult => {
 	const versionError = assertVersion(snapshot, 6);
 	if (versionError) return { status: versionError };
@@ -242,7 +230,7 @@ export const assertSnapshotStatus = (snapshot: string, status: ValidationResult[
 	}
 };
 
-type FullStateDialect = Exclude<Dialect, 'postgresql'>;
+export type FullStateDialect = Exclude<Dialect, DeltaFormatDialect>;
 
 export const validatorForDialect = (
 	dialect: FullStateDialect,
@@ -258,8 +246,6 @@ export const validatorForDialect = (
 			return singlestoreValidator;
 		case 'mssql':
 			return mssqlSnapshotValidator;
-		case 'cockroach':
-			return cockroachSnapshotValidator;
 		case 'duckdb':
 			throw Error('duckdb validator is not implemented yet'); // TODO
 		default:

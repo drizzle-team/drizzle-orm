@@ -1,15 +1,15 @@
-// The footprint rules that the dialects of the postgres family share. `familyRule` gives the target, the nodes
-// and the idempotence of each statement type. A `FamilyProfile` sets what differs between dialects, such as the
-// scope of index names.
+// The footprint rules that postgres and cockroach share. `familyRule` gives the target, the nodes and the
+// idempotence of each statement type. A `FamilyProfile` sets what differs between dialects, such as the scope of
+// index names.
 
 import { exist, name, self, type StatementRule } from '../../commutativity/footprint';
+import type { JsonStatement as CockroachStatement } from '../cockroach/statements';
 import { privilegeTypes } from '../postgres/ddl';
 import { isSerialType } from '../postgres/grammar';
 import type { JsonStatement as PostgresStatement } from '../postgres/statements';
 
-// The footprint rules that the dialects of the postgres family share. The rules read a field that only one
-// dialect has through an `in` check.
-type FamilyStatement = PostgresStatement;
+// A statement of postgres or cockroach. The rules read a field that only one dialect has through an `in` check.
+type FamilyStatement = PostgresStatement | CockroachStatement;
 
 type FamilyProfile = {
 	// The namespace of an index name. With 'schema', the index name shares the namespace of the tables of its
@@ -228,6 +228,16 @@ export const familyRule = (profile: FamilyProfile) => {
 					idempotent: !dropsSequence && !becomesSerial && !d.generated && !d.identity && !isArrayConversion,
 				};
 			}
+			// Cockroach writes SET NOT NULL and DROP NOT NULL as statements of their own. They change the same
+			// `notNull` node as an `alter_column`, so they conflict with the same changes of another branch.
+			case 'alter_add_column_not_null':
+			case 'alter_drop_column_not_null':
+				return {
+					target: ['column', s.schema, s.table, s.column],
+					writes: altered('colprop', s.schema, s.table, s.column, 'notNull'),
+					reads: [...underTable(s.schema, s.table), nref('col', s.schema, s.table, s.column)],
+					idempotent: true,
+				};
 			case 'recreate_column': // DROP + re-ADD the column: destroys & re-establishes it (cascading its
 			// indexes/constraints), so it writes existence like a create/drop, not just `self` like an alter
 			{
@@ -281,7 +291,7 @@ export const familyRule = (profile: FamilyProfile) => {
 				};
 			}
 			case 'recreate_index': {
-				const index = s.index;
+				const index = 'index' in s ? s.index : s.diff.$right;
 				const path = indexPath(index.schema, index.table, index.name);
 				return {
 					target: ['index', index.schema, index.table, index.name],
@@ -306,6 +316,8 @@ export const familyRule = (profile: FamilyProfile) => {
 					writes: [
 						...endpoint('idx', ...indexPath(s.schema, s.table, s.from)),
 						...endpoint('idx', ...indexPath(s.schema, s.table, s.to)),
+						...('isUnique' in s ? uniqueIndexNames(s.isUnique, indexPath(s.schema, s.table, s.from)) : []),
+						...('isUnique' in s ? uniqueIndexNames(s.isUnique, indexPath(s.schema, s.table, s.to)) : []),
 					],
 					reads: [...indexHome(s.schema, s.table), ...s.columns.map((c) => eref('col', s.schema, s.table, c))],
 				};
@@ -344,6 +356,25 @@ export const familyRule = (profile: FamilyProfile) => {
 					// and stays idempotent.
 					idempotent: !('deleted' in s && s.deleted),
 				};
+			// Cockroach writes a primary key change that ALTER cannot do as a drop of the old key and an add of the
+			// new one.
+			case 'recreate_pk': {
+				const { left, right } = s;
+				return {
+					target: tableOf(right),
+					writes: [
+						...altered('pk', right.schema, right.table),
+						...pkNames(right.schema, right.table, left.name),
+						...pkNames(right.schema, right.table, right.name),
+					],
+					reads: [
+						...underTable(right.schema, right.table),
+						...right.columns.map((c) => nref('col', right.schema, right.table, c)),
+					],
+					sharedWrites: [uniqueness(right.schema, right.table, left.columns)],
+					idempotent: true,
+				};
+			}
 			// ---- foreign keys ----
 			case 'create_fk':
 			case 'recreate_fk':
@@ -447,7 +478,8 @@ export const familyRule = (profile: FamilyProfile) => {
 					writes: [...endpoint(k, s.schema, s.table, s.from), ...endpoint(k, s.schema, s.table, s.to)],
 					reads,
 				});
-				switch (s.entityType) {
+				const kind = s.entityType;
+				switch (kind) {
 					case 'pks': // `pkNames` writes the old and the new name, because the `pk` node holds no name
 						return {
 							target,
@@ -465,7 +497,7 @@ export const familyRule = (profile: FamilyProfile) => {
 					case 'fks':
 						return named('fk');
 					default: {
-						const unhandled: never = s.entityType;
+						const unhandled: never = kind;
 						throw new Error(`rename_constraint has the unknown constraint kind '${unhandled}'`);
 					}
 				}
@@ -558,9 +590,7 @@ export const familyRule = (profile: FamilyProfile) => {
 					// Postgres refuses a type change of a column that a view reads.
 					reads: [
 						nref('sch', s.view.schema),
-						...('dependencies' in s ? s.dependencies.columns : []).map((it) =>
-							self('colprop', it.schema, it.table, it.name, 'type')
-						),
+						...s.dependencies.columns.map((it) => self('colprop', it.schema, it.table, it.name, 'type')),
 					],
 				};
 			case 'drop_view':

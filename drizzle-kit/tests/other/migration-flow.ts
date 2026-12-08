@@ -17,6 +17,7 @@ import { tmpdir } from 'os';
 import { basename, dirname, join, relative } from 'path';
 import { checkDeltaMigrations } from 'src/cli/commands/check';
 import { generateMigration } from 'src/cli/commands/generate-delta';
+import { handle as pullCockroach } from 'src/cli/commands/pull-cockroach';
 import { handle as pullPostgres } from 'src/cli/commands/pull-postgres';
 import { upToDeltaFormat } from 'src/cli/commands/up-delta';
 import { type CliContext, runWithCliContext } from 'src/cli/context';
@@ -216,6 +217,7 @@ export const createMigrationBranches = <TSnapshot extends { id: string; prevIds:
 // The drizzle-orm module, the table builder and the integer column builder of each dialect.
 const schemaModules: Record<DeltaFormatDialect, [string, string, string]> = {
 	postgresql: ['pg-core', 'pgTable', 'integer'],
+	cockroach: ['cockroach-core', 'cockroachTable', 'int4'],
 };
 
 // Writes a schema file of the state and returns its path, because `check` reads a schema only from files. The
@@ -242,7 +244,10 @@ const writeSchemaFile = (dialect: DeltaFormatDialect, state: TestSchema) => {
 	return path;
 };
 
-const pullHandlers = { postgresql: pullPostgres };
+const pullHandlers: Record<DeltaFormatDialect, typeof pullPostgres | typeof pullCockroach> = {
+	postgresql: pullPostgres,
+	cockroach: pullCockroach,
+};
 
 // Runs the CLI commands of a delta-format dialect on the migration folders of several git branches. Each schema
 // step is a `TestSchema`, so that one test runs for every dialect.

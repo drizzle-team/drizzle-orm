@@ -105,7 +105,7 @@ Examples:
 
 For postgresql, when a `concurrently` hint (or the user, in a TTY) made an index statement run `CONCURRENTLY`, the `migration.sql` starts with `-- drizzle:no-transaction` and runs without a transaction. The envelope is the same. See [HINTS.md](./HINTS.md#concurrently).
 
-When `generate --fix-conflicts` (postgresql only) deletes migrations, the `ok` or `no_changes` envelope also has `deleted_migrations`: the migration folders that the fix deleted. `no_changes` then means that the remaining migrations already matched the schema, so the fix wrote no new migration. If some of them were custom migrations, `deleted_custom_migrations` lists those folders too. If the folder has no conflict, the fix deletes nothing, and the envelope has no `deleted_migrations`. With `--explain`, the fix deletes nothing. If the folder has conflicts, the envelope has `fix` in place of `deleted_migrations`. See [`--explain` in JSON mode](#--explain-in-json-mode) and [`check` conflicts](#check-conflicts).
+When `generate --fix-conflicts` (postgresql and cockroach) deletes migrations, the `ok` or `no_changes` envelope also has `deleted_migrations`: the migration folders that the fix deleted. `no_changes` then means that the remaining migrations already matched the schema, so the fix wrote no new migration. If some of them were custom migrations, `deleted_custom_migrations` lists those folders too. If the folder has no conflict, the fix deletes nothing, and the envelope has no `deleted_migrations`. With `--explain`, the fix deletes nothing. If the folder has conflicts, the envelope has `fix` in place of `deleted_migrations`. See [`--explain` in JSON mode](#--explain-in-json-mode) and [`check` conflicts](#check-conflicts).
 
 `generate --output json --explain` and `push --output json --explain` success (non-empty diff):
 
@@ -368,7 +368,7 @@ When the diff is empty, `push --output json --explain` and `generate --output js
 
 `--explain` resolves the same decisions as a real run before it shows the plan. Without the hints it returns `status: "missing_hints"`, as the run would. For postgresql that includes the `concurrently` items, and the `create_index`, `drop_index` and `recreate_index` statements of the plan have `concurrently: true` for a `true` hint.
 
-`generate --fix-conflicts --explain` (postgresql only) deletes nothing. The statements are the ones that the new migration would hold after the fix. If the folder has conflicts, the `ok` payload and the `no_changes` envelope also have `fix`, with the same shape as `fix` in the [`check` conflicts](#check-conflicts) error: `migrations` lists the folders that the fix would delete, and `customMigrations` lists the custom migrations among them. If the folder has no conflict, the result has no `fix`.
+`generate --fix-conflicts --explain` (postgresql and cockroach) deletes nothing. The statements are the ones that the new migration would hold after the fix. If the folder has conflicts, the `ok` payload and the `no_changes` envelope also have `fix`, with the same shape as `fix` in the [`check` conflicts](#check-conflicts) error: `migrations` lists the folders that the fix would delete, and `customMigrations` lists the custom migrations among them. If the folder has no conflict, the result has no `fix`.
 
 `generate` rejects `--explain` together with `--custom`, because a custom migration has no SQL to explain. The error has `code: "unsupported_command_dialect_error"` and the meta `{ command: "generate", option: "explain", conflictsWith: "custom" }`, and `generate` writes nothing.
 
@@ -430,7 +430,7 @@ Older drizzle-kit versions wrote `meta/_journal.json` and `meta/<n>_snapshot.jso
 
 ### Folder order
 
-Each folder name must sort after the names of all its parents, because migrate runs the SQL in folder-name order. `generate` names a new folder after the current time. For postgresql, if the clock is behind the newest parent, `generate` uses the time of that parent plus one second. The other dialects always name the folder from the local clock. In a postgres folder, a folder that sorts before one of its parents stops every command with `check_error` kind `order`. See [`check` integrity errors](#check-integrity-errors).
+Each folder name must sort after the names of all its parents, because migrate runs the SQL in folder-name order. `generate` names a new folder after the current time. For postgresql and cockroach, if the clock is behind the newest parent, `generate` uses the time of that parent plus one second. The other dialects always name the folder from the local clock. In a postgres or cockroach folder, a folder that sorts before one of its parents stops every command with `check_error` kind `order`. See [`check` integrity errors](#check-integrity-errors).
 
 ### Migrations without a transaction (postgresql)
 
@@ -441,7 +441,7 @@ The migrations table records how far such a migration got. When a statement fail
 
 ### Snapshot formats per dialect
 
-Only postgres stores base and diff snapshots, in snapshot format 11. The other dialects store the full schema state in every snapshot.
+Postgres uses snapshot format 11 and cockroach uses snapshot format 2. The other dialects store the full schema state in every snapshot.
 
 | dialect | `version` | content |
 | --- | --- | --- |
@@ -450,9 +450,9 @@ Only postgres stores base and diff snapshots, in snapshot format 11. The other d
 | `sqlite`, `turso` | `"7"` | full state |
 | `mssql` | `"2"` | full state |
 | `singlestore` | `"2"` | full state |
-| `cockroach` | `"1"` | full state |
+| `cockroach` | `"2"` | base and diff snapshots, described below |
 
-A full-state snapshot has the shape `{ version, dialect, id, prevIds, ddl, renames }`. `ddl` holds every entity of the schema after the migration. `renames` lists the renames of that migration as `"<old name>-><new name>"` strings.
+A full-state snapshot has the shape `{ version, dialect, id, prevIds, ddl, renames }`. `ddl` holds every entity of the schema after the migration. `renames` lists the renames of that migration as `"<old name>-><new name>"` strings. A cockroach folder from an older drizzle-kit has this shape with version `"1"`, and `up` converts it to format 2.
 
 ### Postgres snapshot format 11
 
@@ -661,9 +661,39 @@ Example: a base, a column add, a column rename with a `NOT NULL` change, and a m
 
 Format 8, the last postgres format with the full state in every snapshot, has the shape `{ version: "8", dialect: "postgres", id, prevIds, ddl, renames }`. Format 9 is the first format with base and diff snapshots. Formats 9 and 10 have the shape of format 11, and only some fields of their entities differ. See [`up`](#up).
 
+### Cockroach snapshot format 2
+
+Cockroach uses the same base, diff and merge snapshots as postgres, with `version: "2"`, `dialect: "cockroach"` and cockroach entities:
+
+```typescript
+type BaseSnapshot = {
+  type: 'base';
+  version: '2';
+  dialect: 'cockroach';
+  id: string;
+  prevIds: ['00000000-0000-0000-0000-000000000000'];
+  footprints: Footprint[];
+  ddl: Entity[];
+};
+
+type DiffSnapshot = {
+  type: 'diff';
+  version: '2';
+  dialect: 'cockroach';
+  id: string;
+  prevIds: string[]; // at least one parent
+  footprints: Footprint[];
+  deltas: Delta[];
+};
+```
+
+A merge snapshot is a diff snapshot with every leaf of its fork in `prevIds`, the leaf with the newest folder name first. The `deltas` of a merge start from the combined state, so they hold only the change of the merge. `footprints`, `deltas` and the base `ddl` have the same shape as in postgres, and `up` computes them when it converts a format 1 folder. A cockroach entity has the same `entityType` field and the same key form as a postgres entity, with the cockroach entity types: `schemas`, `tables`, `enums`, `columns`, `indexes`, `fks`, `pks`, `checks`, `sequences`, `roles`, `policies` and `views`.
+
+Cockroach index names are per table. Every statement that drops or renames an index writes the schema, the table and the index, as `"schema"."table"@"index"`, so the SQL stays valid after a merge that adds the same index name to another table. The schema validator accepts one index name on two tables of a schema, and it still rejects two indexes with one name on the same table.
+
 ## `check`
 
-`drizzle-kit check --output json` validates the migrations folder — snapshot integrity plus conflicts between branches — and emits one of three envelopes. For postgresql, it also compares the schema with the migrations and reports a difference as a warning in the `ok` envelope. It never prompts and takes no hints. The `check()` SDK export returns the same envelopes verbatim.
+`drizzle-kit check --output json` validates the migrations folder — snapshot integrity plus conflicts between branches — and emits one of three envelopes. For postgresql and cockroach, it also compares the schema with the migrations and reports a difference as a warning in the `ok` envelope. It never prompts and takes no hints. The `check()` SDK export returns the same envelopes verbatim.
 
 ### `check` success
 
@@ -678,7 +708,7 @@ When every snapshot is valid and the branches commute, `check` emits the `ok` en
 
 `dialect` is always present, consistent with every other `status: "ok"` response.
 
-For postgresql, `check` also compares the schema with the migrations folder when it has a schema path: the `schema` field of the config file, or the `--schema` option. The schema equals the migrations when `generate` would write no SQL. If they differ, the `ok` envelope has `warnings`, and the exit code is still `0`:
+For postgresql and cockroach, `check` also compares the schema with the migrations folder when it has a schema path: the `schema` field of the config file, or the `--schema` option. The schema equals the migrations when `generate` would write no SQL. If they differ, the `ok` envelope has `warnings`, and the exit code is still `0`:
 
 ```json
 {
@@ -725,13 +755,13 @@ When a snapshot fails integrity validation, `check` emits an `error` envelope wi
 - `unsupported`: the snapshot was written by a Drizzle Kit version that this binary cannot read.
 - `malformed`: the snapshot cannot be read, or its postgres history is broken. The cases are listed below.
 - `non_latest`: the snapshot is in an older format. Run `drizzle-kit up`.
-- `order`: postgres only. A migration folder sorts before the folder of one of its parents. `parentSnapshot` is the path of the parent's `snapshot.json`.
+- `order`: postgres and cockroach. A migration folder sorts before the folder of one of its parents. `parentSnapshot` is the path of the parent's `snapshot.json`.
 
 `snapshot` is the path of the snapshot file that has the problem.
 
 `generate`, `migrate` and `pull` read the migrations folder through the same loader, so they return the same `check_error` envelopes. `generate` and `migrate` also run the full `check` first. `up` checks only a folder that it converts. See [`up` errors](#up-errors).
 
-For postgres, `check` and `migrate` read only the shape of the snapshots, their parent links and their stored footprints. They reconstruct no state, so a snapshot whose deltas do not apply does not stop them. `generate` reconstructs the state of every leaf before it writes, and `check` with a schema path reconstructs a state to compare it with the schema. A failed reconstruct stops `generate` with `kind: "malformed"`, and in `check` it gives a warning of kind `not_compared`.
+For postgres and cockroach, `check` and `migrate` read only the shape of the snapshots, their parent links and their stored footprints. They reconstruct no state, so a snapshot whose deltas do not apply does not stop them. `generate` reconstructs the state of every leaf before it writes, and `check` with a schema path reconstructs a state to compare it with the schema. A failed reconstruct stops `generate` with `kind: "malformed"`, and in `check` it gives a warning of kind `not_compared`.
 
 In a postgres folder, the loader checks the history before anything else. The JSON envelope carries no message. The last column shows the message that `--output text` prints, with the fix. Each case below stops the command with `kind: "malformed"`:
 
@@ -775,7 +805,7 @@ For the snapshot history, deleting the newest migration folder is safe, and so i
 
 ### `check` conflicts
 
-When the branches do not commute, `check` emits an `error` envelope with `code: "check_error"`, `kind: "conflicts"`, a `conflicts` count, a `details` array and, for postgresql, a `fix` object, and exits with code `1`. For the other dialects, `--ignore-conflicts` turns this error into an `ok` envelope:
+When the branches do not commute, `check` emits an `error` envelope with `code: "check_error"`, `kind: "conflicts"`, a `conflicts` count, a `details` array and, for postgresql and cockroach, a `fix` object, and exits with code `1`. For the other dialects, `--ignore-conflicts` turns this error into an `ok` envelope:
 
 ```json
 {
@@ -821,15 +851,15 @@ Key semantics:
   - `parentId`: the id of the fork point, the newest snapshot in the history of both leaves. It is the origin id `00000000-0000-0000-0000-000000000000` when the two leaves have no common snapshot.
   - `parentPath`: the folder of the fork point, present only when the conflict has one.
   - `branches`: always a two-element array, one entry for each branch. Each entry is `{ leafId, leafPath, statementDescription, target, action }`. `leafId` and `leafPath` are the id and the folder of the last migration in that branch (`null` when the branch is empty). `statementDescription` describes the conflicting statement. `target` is `{ kind, name, schema?, table? }` for the entity that the statement changes, and `action` is the statement type.
-- `fix`: postgresql only. `migrations` lists the folders that `generate --fix-conflicts` deletes, in folder-name order: the migrations that hold the conflicting statements that check reports, on both branches, and all their children. Check reports one conflict for each pair of branches, so the fix checks the rest again and repeats until no conflict is left. A migration that conflicts only with a deleted migration stays. `customMigrations` lists the custom migrations among them (diff snapshots with `deltas: []`), whose SQL the fix loses.
+- `fix`: postgresql and cockroach. `migrations` lists the folders that `generate --fix-conflicts` deletes, in folder-name order: the migrations that hold the conflicting statements that check reports, on both branches, and all their children. Check reports one conflict for each pair of branches, so the fix checks the rest again and repeats until no conflict is left. A migration that conflicts only with a deleted migration stays. `customMigrations` lists the custom migrations among them (diff snapshots with `deltas: []`), whose SQL the fix loses.
 
-For postgres, `check` compares every pair of leaves. A leaf's branch is the set of snapshots in its history that are missing from the other leaf's history. `check` reads the stored `footprints` of each snapshot in a branch, and compares every footprint of one branch with every footprint of the other. A change and its later reversal on the same branch still count, and `statementDescription` ends with the folder that the statement comes from. A merge snapshot adds only the footprints of its own change. Two equal statements on two branches are one change, and no conflict, when their SQL is idempotent: for example `SET NOT NULL` on one column in both branches. Two different changes of one object conflict, and so do two equal statements whose SQL fails on a second run, such as a new column. A `DISABLE ROW LEVEL SECURITY` on one branch also conflicts with a new policy for the same table on the other branch. This SQL runs in either order, but postgres does not enforce a policy on a table without row level security. For `mysql`, `sqlite` and `turso`, `check` compares the full state at each fork parent with the full state of each leaf below it. The other dialects have no branch check.
+For postgresql and cockroach, `check` compares every pair of leaves. A leaf's branch is the set of snapshots in its history that are missing from the other leaf's history. `check` reads the stored `footprints` of each snapshot in a branch, and compares every footprint of one branch with every footprint of the other. A change and its later reversal on the same branch still count, and `statementDescription` ends with the folder that the statement comes from. A merge snapshot adds only the footprints of its own change. Two equal statements on two branches are one change, and no conflict, when their SQL is idempotent: for example `SET NOT NULL` on one column in both branches. Two different changes of one object conflict, and so do two equal statements whose SQL fails on a second run, such as a new column. A `DISABLE ROW LEVEL SECURITY` on one branch also conflicts with a new policy for the same table on the other branch. This SQL runs in either order, but postgres does not enforce a policy on a table without row level security. For `mysql`, `sqlite` and `turso`, `check` compares the full state at each fork parent with the full state of each leaf below it. The other dialects have no branch check.
 
-If `check` passes and the folder has several leaves, the next `generate` writes a merge migration, unless the combined state of the leaves already equals the schema. For postgresql, `check` returns a warning when the merge migration is needed. See [Postgres snapshot format 11](#postgres-snapshot-format-11) for what a postgres merge stores.
+If `check` passes and the folder has several leaves, the next `generate` writes a merge migration, unless the combined state of the leaves already equals the schema. For postgresql and cockroach, `check` returns a warning when the merge migration is needed. See [Postgres snapshot format 11](#postgres-snapshot-format-11) for what a postgres merge stores.
 
-For postgresql, `generate --fix-conflicts` resolves conflicts. It deletes the folders in `fix.migrations` and generates one new migration from the schema. If the remaining history has several leaves, that migration merges them. The fix deletes nothing while `generate` still returns `missing_hints`. It also deletes nothing in explain mode, where the result lists the folders that it would delete in `fix`. Every database that ran a deleted migration must be reset.
+For postgresql and cockroach, `generate --fix-conflicts` resolves conflicts. It deletes the folders in `fix.migrations` and generates one new migration from the schema. If the remaining history has several leaves, that migration merges them. The fix deletes nothing while `generate` still returns `missing_hints`. It also deletes nothing in explain mode, where the result lists the folders that it would delete in `fix`. Every database that ran a deleted migration must be reset.
 
-For `mysql`, `sqlite` and `turso`, `--ignore-conflicts` makes `generate` write the merge even though the branches conflict. postgresql rejects `--ignore-conflicts`, and the other dialects reject `--fix-conflicts`, with `code: "unsupported_command_dialect_error"` and the meta `{ command, dialect, option }`.
+For `mysql`, `sqlite` and `turso`, `--ignore-conflicts` makes `generate` write the merge even though the branches conflict. postgresql and cockroach reject `--ignore-conflicts`, and the other dialects reject `--fix-conflicts`, with `code: "unsupported_command_dialect_error"` and the meta `{ command, dialect, option }`.
 
 ### `check` exit codes
 
@@ -902,7 +932,7 @@ For postgres, step 2 converts formats 4 to 8 to format 9, and then every snapsho
 - A snapshot of format 9 or 10 keeps its type, its parents, its deltas and its footprints. Format 10 removes `concurrently` from the rows and the create deltas of indexes, and it drops an alter delta whose only field is `concurrently`. Format 11 writes column types and index `with` options as the current drizzle-orm writes them, in the rows and in the create and alter deltas: no space before the precision of a timestamp type, no space after the first comma of a type, as in `geography(Point,4326)`, and `, ` between the `with` options.
 - Snapshot ids stay the same, and `migration.sql` files do not change.
 
-For postgres, `up` does both steps in memory first. It converts every snapshot. For each snapshot of format 8 or older, it reconstructs the state from the new snapshots and compares it with the state in the old file. Only then it moves and writes files. If one step fails, `up` moves no file and writes no file, so the folder stays as it was. `up` writes no backup, because git keeps the old files. A folder that holds only format 11 snapshots stays as it is. `up` does not validate such a folder, and `check` does.
+For postgres and cockroach, `up` does both steps in memory first. It converts every snapshot. For each snapshot of a full-state format (format 8 or older for postgres, format 1 for cockroach), it reconstructs the state from the new snapshots and compares it with the state in the old file. Only then it moves and writes files. If one step fails, `up` moves no file and writes no file, so the folder stays as it was. `up` writes no backup, because git keeps the old files. A folder that holds only snapshots of the newest format (11 for postgres, 2 for cockroach) stays as it is. `up` does not validate such a folder, and `check` does.
 
 ### `up` success
 

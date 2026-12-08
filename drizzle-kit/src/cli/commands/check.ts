@@ -6,9 +6,14 @@ import type { MigrationNode, NonCommutativityReport, UnifiedBranchConflict } fro
 import type { DeltaFormat } from '../../migrations/delta-format';
 import { readMigrations } from '../../migrations/history';
 import type { MigrationSnapshot } from '../../migrations/reconstruct';
-import { type DeltaFormatDialect, usesDeltaFormat } from '../../migrations/registry';
+import { usesDeltaFormat } from '../../migrations/registry';
 import type { Dialect } from '../../utils/schemaValidator';
-import { assertSnapshotStatus, prepareOutFolder, validatorForDialect } from '../../utils/utils-node';
+import {
+	assertSnapshotStatus,
+	type FullStateDialect,
+	prepareOutFolder,
+	validatorForDialect,
+} from '../../utils/utils-node';
 import { CheckCliError, UnsupportedCommandCliError } from '../errors';
 import { humanLog } from '../views';
 import { type ConflictFix, describeConflictFix, type FixableSnapshot, planConflictFix } from './fix-conflicts';
@@ -164,7 +169,7 @@ export const assertConflictOptions = (
 	}
 };
 
-const readSnapshots = (out: string, dialect: Exclude<Dialect, DeltaFormatDialect>): ParsedSnapshotInput[] => {
+const readSnapshots = (out: string, dialect: FullStateDialect): ParsedSnapshotInput[] => {
 	const { snapshots } = prepareOutFolder(out);
 	const validator = validatorForDialect(dialect);
 	return snapshots.map((path) => {
@@ -179,7 +184,7 @@ const readSnapshots = (out: string, dialect: Exclude<Dialect, DeltaFormatDialect
 
 export const checkHandler = async (
 	out: string,
-	dialect: Exclude<Dialect, DeltaFormatDialect>,
+	dialect: FullStateDialect,
 	ignoreConflicts?: boolean,
 	shouldExitOnConflict = true,
 ): Promise<CheckHandlerResult> => {

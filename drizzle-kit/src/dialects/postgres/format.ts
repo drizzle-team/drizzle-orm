@@ -25,7 +25,7 @@ export const withStateKeyNames = (rows: PostgresEntity[], state: PostgresDDL): P
 
 export const convertToLatest = async (
 	files: { folder: string; snapshot: PostgresSnapshotV8 | AnyDeltaPostgresSnapshot }[],
-) => upToV11(await convertMigrations(files, { ...postgresFormat, version: '9' }));
+) => upToV11(await convertMigrations(files, { ...postgresFormat, version: '9', snapshotDialect: 'postgres' }));
 
 export const postgresFormat: DeltaFormat<PostgresDDL, JsonStatement> = {
 	dialect: 'postgresql',
