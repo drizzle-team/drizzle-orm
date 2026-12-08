@@ -5,10 +5,10 @@
 import { readFileSync } from 'fs';
 import { basename, dirname } from 'path';
 import { CheckCliError, type DrizzleCliErrorMeta } from '../cli/errors';
-import type { DDL, Row } from '../dialects/dialect';
+import type { DDL } from '../dialects/dialect';
 import { originUUID } from '../utils';
-import type { Dialect } from '../utils/schemaValidator';
-import { assertSnapshotStatus, prepareOutFolder, type ValidationResult } from '../utils/utils-node';
+import { assertSnapshotStatus, prepareOutFolder } from '../utils/utils-node';
+import type { DeltaFormat } from './delta-format';
 import { KeyCollisionError, type MigrationSnapshot, reconstruct, startingState } from './reconstruct';
 
 export type State = Pick<DDL, 'entities' | 'key' | '_'>;
@@ -28,16 +28,6 @@ export type MigrationHistory<TSnapshot> = {
 	// In reverse folder-name order. generate uses this list as the parents of the next snapshot, and the first
 	// parent of a merge must be the leaf with the newest folder name.
 	leafIds: string[];
-};
-
-// What the history rules need to know about a dialect. `snapshotDialect` and `version` are the `dialect` and
-// `version` fields of a snapshot, and `fromEntities` builds a state from the rows of a base snapshot.
-export type MigrationDialect<TState extends State> = {
-	dialect: Dialect;
-	snapshotDialect: string;
-	version: string;
-	validate: (snapshot: object) => ValidationResult;
-	fromEntities: (entities: Row[]) => TState;
 };
 
 // Tells whether migration `folder` runs after `parent`. migrate sorts the folders with localeCompare, and
@@ -66,20 +56,20 @@ type Header = { id: string; prevIds: string[]; dialect: unknown; type: unknown }
 
 // Tells whether a parsed file has the fields that the history rules read: an id, the dialect of the folder and
 // the list of parents.
-const hasHeader = (raw: any, { snapshotDialect }: MigrationDialect<State>): raw is Header =>
+const hasHeader = (raw: any, { snapshotDialect }: DeltaFormat): raw is Header =>
 	typeof raw?.id === 'string' && raw.dialect === snapshotDialect && Array.isArray(raw.prevIds);
 
 // Throws when the history of the folder is broken: a missing parent, no base snapshot or two of them, or a
 // migration that sorts before its parent. The status check reports a file of another dialect or of an older
 // format.
-export const assertHistory = (entries: MigrationEntry[], description: MigrationDialect<State>) => {
+export const assertHistory = (entries: MigrationEntry[], format: DeltaFormat) => {
 	const nodes = entries.flatMap(({ raw, ...file }) =>
-		hasHeader(raw, description) ? [{ ...file, id: raw.id, prevIds: raw.prevIds, type: raw.type }] : []
+		hasHeader(raw, format) ? [{ ...file, id: raw.id, prevIds: raw.prevIds, type: raw.type }] : []
 	);
 	if (nodes.length === 0) return;
 
 	// A file that fails `hasHeader` would look like a missing parent below, so `unreadable` is reported first.
-	const unreadable = entries.find((it) => !hasHeader(it.raw, description));
+	const unreadable = entries.find((it) => !hasHeader(it.raw, format));
 	if (unreadable) assertSnapshotStatus(unreadable.path, 'malformed');
 
 	const byId = new Map(nodes.map((it) => [it.id, it]));
@@ -116,9 +106,9 @@ export const assertHistory = (entries: MigrationEntry[], description: MigrationD
 
 // Turns the entries into snapshot files. It throws the status error for the first entry that is not a valid
 // snapshot of the dialect.
-export const validFiles = <TSnapshot>(
+export const validFiles = <TSnapshot = MigrationSnapshot>(
 	entries: MigrationEntry[],
-	{ validate }: MigrationDialect<State>,
+	{ validate }: DeltaFormat,
 ): MigrationFile<TSnapshot>[] => {
 	return entries.map(({ folder, path, raw }) => {
 		assertSnapshotStatus(path, typeof raw === 'object' && raw !== null ? validate(raw).status : 'malformed');
@@ -146,16 +136,19 @@ export const readEntries = (out: string): MigrationEntry[] =>
 		return { folder: basename(dirname(path)), path, raw };
 	});
 
-// Reads and checks the migrations folder `out`, and throws for the first problem. A file that is not JSON
+// Checks the entries and builds a `MigrationHistory`. It throws for the first problem: a file that is not JSON
 // comes first, then the history rules, then the status of each file.
-export const readMigrations = <TSnapshot extends MigrationSnapshot>(
-	out: string,
-	description: MigrationDialect<State>,
+export const migrationHistoryOf = <TSnapshot extends MigrationSnapshot>(
+	entries: MigrationEntry[],
+	format: DeltaFormat,
 ): MigrationHistory<TSnapshot> => {
-	const entries = readEntries(out);
-	assertHistory(entries, description);
-	return buildMigrationHistory(validFiles<TSnapshot>(entries, description));
+	assertHistory(entries, format);
+	return buildMigrationHistory(validFiles<TSnapshot>(entries, format));
 };
+
+// Reads and checks the migrations folder `out`, and throws for the first problem.
+export const readMigrations = <TSnapshot extends MigrationSnapshot>(out: string, format: DeltaFormat) =>
+	migrationHistoryOf<TSnapshot>(readEntries(out), format);
 
 // The folder without the migrations that a conflict fix deletes. `deleted` holds the paths of migration folders.
 export const withoutMigrations = <TSnapshot extends { id: string; prevIds: string[] }>(
@@ -184,7 +177,7 @@ const fileOf = <TSnapshot>(migrations: MigrationHistory<TSnapshot>, id: string) 
 export const stateOf = <TSnapshot extends MigrationSnapshot, TState extends State>(
 	migrations: MigrationHistory<TSnapshot>,
 	id: string,
-	{ fromEntities }: MigrationDialect<TState>,
+	{ fromEntities }: DeltaFormat<TState>,
 ): TState => {
 	try {
 		return reconstruct(migrations.snapshots, id, fromEntities);
@@ -201,14 +194,14 @@ export const stateOf = <TSnapshot extends MigrationSnapshot, TState extends Stat
 // several leaves.
 export const combinedState = <TSnapshot extends MigrationSnapshot, TState extends State>(
 	migrations: MigrationHistory<TSnapshot>,
-	description: MigrationDialect<TState>,
+	format: DeltaFormat<TState>,
 ): TState => {
 	// `stateOf` checks each leaf on its own. `startingState` applies the deltas of the other leaves to the state
 	// of the first leaf, so it can succeed although one of the other leaves does not reconstruct.
-	const leaves = migrations.leafIds.map((id) => stateOf(migrations, id, description));
+	const leaves = migrations.leafIds.map((id) => stateOf(migrations, id, format));
 	if (leaves.length === 1) return leaves[0];
 	try {
-		return startingState(migrations.snapshots, migrations.leafIds, description.fromEntities);
+		return startingState(migrations.snapshots, migrations.leafIds, format.fromEntities);
 	} catch (e) {
 		// Every leaf reconstructs on its own, so a `KeyCollisionError` here comes from a delta of another branch
 		// that collides with the state of the first leaf.

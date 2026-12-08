@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import { getCommutativityDialect } from '../../commutativity';
 import type { ParsedSnapshotInput, SnapshotHeader } from '../../commutativity/engine';
 import type { MigrationNode, NonCommutativityReport, UnifiedBranchConflict } from '../../commutativity/types';
+import { readMigrations } from '../../migrations/history';
 import { deltaFormats, usesDeltaFormat } from '../../migrations/registry';
 import type { Dialect } from '../../utils/schemaValidator';
 import { assertSnapshotStatus, prepareOutFolder, validatorForDialect } from '../../utils/utils-node';
@@ -162,7 +163,7 @@ export const assertConflictOptions = (
 };
 
 const readSnapshots = (out: string, dialect: Dialect): ParsedSnapshotInput[] => {
-	if (usesDeltaFormat(dialect)) return deltaFormats[dialect].readMigrations(out).files as ParsedSnapshotInput[];
+	if (usesDeltaFormat(dialect)) return readMigrations(out, deltaFormats[dialect]).files as ParsedSnapshotInput[];
 
 	const { snapshots } = prepareOutFolder(out);
 	const validator = validatorForDialect(dialect);

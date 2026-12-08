@@ -18,10 +18,9 @@ import {
 import { tmpdir } from 'os';
 import { basename, dirname, join, relative } from 'path';
 import { checkHandler, checkSnapshots } from 'src/cli/commands/check';
-import { schemaWarnings as checkSchema } from 'src/cli/commands/check-postgres';
-import { handle } from 'src/cli/commands/generate-postgres';
+import { generateMigration } from 'src/cli/commands/generate-delta';
 import { handle as pullHandle } from 'src/cli/commands/pull-postgres';
-import { upPgHandler } from 'src/cli/commands/up-postgres';
+import { upToDeltaFormat } from 'src/cli/commands/up-delta';
 import { preparePostgresDB } from 'src/cli/connections';
 import { type CliContext, runWithCliContext } from 'src/cli/context';
 import { CheckCliError } from 'src/cli/errors';
@@ -31,9 +30,10 @@ import { normalizeDDL } from 'src/dialects/ddl-canonical';
 import type { Delta } from 'src/dialects/dialect';
 import { fromEntities, interimToDDL } from 'src/dialects/postgres/ddl';
 import { fromDrizzleSchema, fromExports, SchemaSource } from 'src/dialects/postgres/drizzle';
-import { combinedState as migrationsCombinedState, readMigrations } from 'src/dialects/postgres/folder';
+import { postgresFormat } from 'src/dialects/postgres/format';
 import type { PostgresSnapshot } from 'src/dialects/postgres/snapshot';
-import { withoutMigrations } from 'src/migrations/history';
+import { schemaWarnings as checkSchema } from 'src/migrations/check-schema';
+import { combinedState as migrationsCombinedState, readMigrations, withoutMigrations } from 'src/migrations/history';
 import { reconstruct, startingState } from 'src/migrations/reconstruct';
 import { expect, onTestFinished, vi } from 'vitest';
 import { writeSnapshot } from '../other/check-fixtures';
@@ -239,7 +239,7 @@ export const createMigrationBranches = <TSnapshot extends { id: string; prevIds:
 
 // Runs the postgres CLI commands on the migration folders of several git branches.
 export const createMigrationFlow = () => {
-	const flow = createMigrationBranches<PostgresSnapshot>('postgresql', upPgHandler);
+	const flow = createMigrationBranches<PostgresSnapshot>('postgresql', (out) => upToDeltaFormat(out, postgresFormat));
 	const { dirOf, folders, snapshot, atTime } = flow;
 
 	const history = (branch: string) =>
@@ -255,9 +255,9 @@ export const createMigrationFlow = () => {
 	// --fix-conflicts, because it omits the migrations that --fix-conflicts deletes.
 	const stateBeforeGenerate = (branch: string) =>
 		quietly(async () => {
-			const stored = readMigrations(dirOf(branch));
+			const stored = readMigrations(dirOf(branch), postgresFormat);
 			const { fix } = await checkSnapshots(stored.files, 'postgresql');
-			return migrationsCombinedState(withoutMigrations(stored, fix?.migrations ?? []));
+			return migrationsCombinedState(withoutMigrations(stored, fix?.migrations ?? []), postgresFormat);
 		});
 
 	const deltas = (branch: string, folder: string): Delta[] => {
@@ -269,7 +269,7 @@ export const createMigrationFlow = () => {
 	// Returns the result of generate as it is. A test calls it when it expects that generate writes no migration.
 	const tryGenerate = (branch: string, schema: PostgresSchema, options: GenerateOptions = {}) =>
 		atTime(options.at?.getTime(), () =>
-			handle({
+			generateMigration({
 				dialect: 'postgresql',
 				filenames: [],
 				schemaSource: SchemaSource.fromSchema(fromExports(schema)),
@@ -281,7 +281,7 @@ export const createMigrationFlow = () => {
 				fixConflicts: options.fixConflicts,
 				explain: options.explain ?? false,
 				hints: new HintsHandler(options.hints),
-			}), options.output);
+			}, postgresFormat), options.output);
 
 	// Runs generate and throws when it writes no migration. `folder` is the folder of the new migration, and
 	// `deleted` lists the folders that `fixConflicts` deleted.
@@ -302,7 +302,14 @@ export const createMigrationFlow = () => {
 	// Returns the warnings that check gives when it compares `schema` with the migrations of the branch. The folder
 	// must pass check first.
 	const schemaWarnings = (branch: string, schema: PostgresSchema) =>
-		quietly(() => checkSchema(readMigrations(dirOf(branch)), SchemaSource.fromSchema(fromExports(schema))));
+		quietly(() =>
+			checkSchema(
+				readMigrations(dirOf(branch), postgresFormat),
+				postgresFormat,
+				[],
+				SchemaSource.fromSchema(fromExports(schema)),
+			)
+		);
 
 	// Adds deltas to the end of a diff snapshot, as a hand edit of the file does.
 	const appendDeltas = (branch: string, folder: string, ...added: Delta[]) => {

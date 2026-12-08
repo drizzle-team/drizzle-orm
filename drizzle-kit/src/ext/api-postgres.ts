@@ -6,7 +6,6 @@ import type { EntitiesFilterConfig } from '../cli/validations/common';
 import type { PostgresCredentials } from '../cli/validations/postgres';
 import type { PostgresEntity } from '../dialects/postgres/ddl';
 import { createDDL, fromEntities, interimToDDL } from '../dialects/postgres/ddl';
-import type { MigrationHistory } from '../dialects/postgres/folder';
 import type {
 	AnyDeltaPostgresSnapshot,
 	PostgresBaseSnapshot,
@@ -16,6 +15,7 @@ import type {
 	PostgresSnapshotV8,
 } from '../dialects/postgres/snapshot';
 import { isDeltaSnapshot, isSnapshotV8, latestVersion, upToV10, upToV8 } from '../dialects/postgres/versions';
+import type { MigrationHistory } from '../migrations/history';
 import { originUUID } from '../utils';
 import type { DB } from '../utils';
 
@@ -304,8 +304,8 @@ const upState = (it: Record<string, any>): { snapshot: PostgresSchemaState; hint
 // starts from: the state of the only leaf, or the combined state of several leaves. It throws when the branches of
 // the leaves conflict. `files` maps each migration folder name to the parsed JSON of its snapshot.json.
 export const reconstruct = async (files: Record<string, unknown>, id?: string): Promise<PostgresSchemaState> => {
-	const { assertHistory, combinedState, stateOf, validFiles } = await import('../dialects/postgres/folder');
-	const { buildMigrationHistory } = await import('../migrations/history');
+	const { postgresFormat } = await import('../dialects/postgres/format');
+	const { combinedState, migrationHistoryOf, stateOf } = await import('../migrations/history');
 
 	// `entries` are sorted by folder name, because a merge applies the rest of its history in that order.
 	const entries = Object.keys(files).sort().map((folder) => ({ folder, path: folder, raw: files[folder] }));
@@ -317,11 +317,10 @@ export const reconstruct = async (files: Record<string, unknown>, id?: string): 
 				+ 'Convert the folder with up, or store the snapshot that generateMigration returns.',
 		);
 	}
-	assertHistory(entries);
-	const migrations = buildMigrationHistory(validFiles(entries));
+	const migrations = migrationHistoryOf<PostgresSnapshot>(entries, postgresFormat);
 
 	if (id !== undefined) {
-		const state = stateOf(migrations, id);
+		const state = stateOf(migrations, id, postgresFormat);
 		return schemaState(id, migrations.snapshots.get(id)!.prevIds, state.entities.list());
 	}
 
@@ -330,12 +329,12 @@ export const reconstruct = async (files: Record<string, unknown>, id?: string): 
 		throw new Error('The migrations folder has no snapshots. Pass the snapshot files of at least one migration.');
 	}
 	if (leafIds.length > 1) await assertNoConflicts(migrations);
-	const state = combinedState(migrations);
+	const state = combinedState(migrations, postgresFormat);
 	const { prevIds } = migrations.snapshots.get(leafIds[0])!;
 	return { ...schemaState(leafIds[0], prevIds, state.entities.list()), leafIds };
 };
 
-const assertNoConflicts = async ({ files }: MigrationHistory) => {
+const assertNoConflicts = async ({ files }: MigrationHistory<PostgresSnapshot>) => {
 	const { postgresCommutativity } = await import('../dialects/postgres/commutativity');
 	const { conflictError } = await import('../cli/commands/check');
 	const { CheckCliError } = await import('../cli/errors');
@@ -368,7 +367,7 @@ const isFullState = (raw: unknown): raw is Record<string, any> =>
 export const up = async (
 	files: Record<string, unknown>,
 ): Promise<{ snapshots: Record<string, PostgresSnapshot>; hints: string[] }> => {
-	const { upToV9 } = await import('../dialects/postgres/versions-v9');
+	const { convertToLatest } = await import('../dialects/postgres/format');
 
 	const folders = Object.keys(files).sort();
 	const folderOfId = new Map<string, string>();
@@ -401,7 +400,7 @@ export const up = async (
 		return { folder, snapshot };
 	});
 
-	const latest = upToV10(await upToV9(converted));
+	const latest = await convertToLatest(converted);
 	const snapshots = Object.fromEntries(folders.map((folder, i): [string, PostgresSnapshot] => {
 		const snapshot = latest[i];
 		// A new base gets no footprints, as in generateMigration. A base that `files` already holds stays as it is.
