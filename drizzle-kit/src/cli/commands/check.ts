@@ -1,7 +1,7 @@
 import chalk from 'chalk';
 import { readFileSync } from 'fs';
 import { getCommutativityDialect } from '../../commutativity';
-import type { ParsedSnapshotInput, SnapshotHeader } from '../../commutativity/engine';
+import { detectBranchConflicts, type ParsedSnapshotInput, type SnapshotHeader } from '../../commutativity/engine';
 import type { MigrationNode, NonCommutativityReport, UnifiedBranchConflict } from '../../commutativity/types';
 import { readMigrations } from '../../migrations/history';
 import { deltaFormats, usesDeltaFormat } from '../../migrations/registry';
@@ -219,16 +219,15 @@ export type SnapshotCheck = { report: NonCommutativityReport; fix?: ConflictFix 
 // Checks the branches of a migrations folder for conflicts, and plans a fix for a dialect with the delta format.
 // `inputs` are the valid snapshots of the folder, in folder-name order.
 export const checkSnapshots = async (inputs: ParsedSnapshotInput[], dialect: Dialect): Promise<SnapshotCheck> => {
+	if (usesDeltaFormat(dialect)) {
+		// The cast of `inputs` is safe, because the folder loader accepted each input.
+		const snapshots = inputs as ParsedSnapshotInput<FixableSnapshot>[];
+		const report = detectBranchConflicts(snapshots);
+		return report.conflicts.length === 0 ? { report } : { report, fix: planConflictFix(snapshots, report) };
+	}
 	const commutativity = getCommutativityDialect(dialect);
 	if (!commutativity) return { report: { conflicts: [], leafNodes: [] } };
-
-	const report = await commutativity.detectNonCommutative(inputs);
-	if (!usesDeltaFormat(dialect) || report.conflicts.length === 0) return { report };
-	// The cast of `inputs` is safe, because the folder loader accepted each input.
-	return {
-		report,
-		fix: await planConflictFix(inputs as ParsedSnapshotInput<FixableSnapshot>[], report, commutativity),
-	};
+	return { report: await commutativity.detectNonCommutative(inputs) };
 };
 
 export const conflictError = (report: NonCommutativityReport, fix?: ConflictFix) => {

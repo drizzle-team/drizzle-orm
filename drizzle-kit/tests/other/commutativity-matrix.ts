@@ -3,7 +3,7 @@
 
 import { readFileSync, writeFileSync } from 'fs';
 import { basename } from 'path';
-import type { Footprint } from 'src/commutativity/engine';
+import { findConflict, type Footprint } from 'src/commutativity/engine';
 import { expect } from 'vitest';
 
 const KINDNAME: Record<string, string> = {
@@ -49,7 +49,6 @@ const verb = (type: string): string =>
 export const generateMatrix = <TStatement>(
 	catalog: Record<string, { statement: TStatement; isCreate?: boolean; family?: string }>,
 	footprintsOfStatements: (statements: TStatement[]) => Footprint[],
-	rules: { findConflict: (a: Footprint[], b: Footprint[]) => unknown },
 ) => {
 	const TYPES = Object.keys(catalog);
 	// The node lists of the footprint of a statement, for the impossible marks and the reason sentences.
@@ -62,7 +61,7 @@ export const generateMatrix = <TStatement>(
 		};
 	};
 	const conflict = (a: TStatement, b: TStatement) =>
-		!!rules.findConflict(footprintsOfStatements([a]), footprintsOfStatements([b]));
+		!!findConflict(footprintsOfStatements([a]), footprintsOfStatements([b]));
 
 	const stmts = TYPES.map((type) => catalog[type].statement);
 	const sets = stmts.map(nodeSets);

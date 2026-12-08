@@ -1,4 +1,4 @@
-import { postgresCommutativity } from 'src/dialects/postgres/commutativity';
+import { findConflict } from 'src/commutativity/engine';
 import type { Column, Privilege } from 'src/dialects/postgres/ddl';
 import type { JsonStatement } from 'src/dialects/postgres/statements';
 import { describe, expect, test } from 'vitest';
@@ -15,7 +15,7 @@ import {
 	unique,
 } from './commutativity-statements';
 
-// Verifies the verdict of the footprint rules of `postgresCommutativity` for a fixed list of branch pairs, each with
+// Verifies the verdict of the postgres footprint rules for a fixed list of branch pairs, each with
 // one or a few statements. The pairs cover renames, moves and drops of referenced objects, enum and column
 // changes, privileges, policies, foreign keys, and new objects whose names share one postgres namespace. The last
 // group checks when the same statement on both branches counts as one change. `S` builds the statements of the
@@ -201,7 +201,7 @@ const S = {
 
 // Tells whether the footprints of two branches conflict.
 function conflicts(a: JsonStatement[], b: JsonStatement[]): boolean {
-	return !!postgresCommutativity.findConflict(footprintsOfStatements(a), footprintsOfStatements(b));
+	return !!findConflict(footprintsOfStatements(a), footprintsOfStatements(b));
 }
 
 type Case = { name: string; a: JsonStatement[]; b: JsonStatement[]; expect: 'conflict' | 'commute' };

@@ -1,16 +1,17 @@
 import chalk from 'chalk';
 import { rmSync } from 'fs';
 import { dirname } from 'path';
-import type { ParsedSnapshotInput } from '../../commutativity/engine';
+import { detectBranchConflicts, type Footprint, type ParsedSnapshotInput } from '../../commutativity/engine';
 import type { NonCommutativityReport } from '../../commutativity/types';
 import type { Delta } from '../../dialects/dialect';
 
 // The fields of a delta-format snapshot that a conflict fix reads.
-export type FixableSnapshot = { id: string; prevIds: string[]; type: 'base' | 'diff'; deltas?: Delta[] };
-
-// What a conflict fix needs from a dialect: the check that it repeats on the remaining migrations.
-type ConflictChecker = {
-	detectNonCommutative: (snapshots: ParsedSnapshotInput<FixableSnapshot>[]) => Promise<NonCommutativityReport>;
+export type FixableSnapshot = {
+	id: string;
+	prevIds: string[];
+	type: 'base' | 'diff';
+	footprints: Footprint[];
+	deltas?: Delta[];
 };
 
 // The migration folders that the conflict fix deletes, in folder-name order. `customMigrations` lists the
@@ -20,11 +21,10 @@ export type ConflictFix = { migrations: string[]; customMigrations: string[] };
 // Plans the migrations to delete, so that the rest of `inputs` has no conflict. `report` is the check of all
 // `inputs`. The check reports one conflict for each pair of leaves, so the loop deletes the migrations of the
 // reported statements with all their children, and then checks the rest again.
-export const planConflictFix = async (
+export const planConflictFix = (
 	inputs: ParsedSnapshotInput<FixableSnapshot>[],
 	report: NonCommutativityReport,
-	commutativity: ConflictChecker,
-): Promise<ConflictFix> => {
+): ConflictFix => {
 	const children = new Map<string, string[]>();
 	for (const { snapshot } of inputs) {
 		for (const parentId of snapshot.prevIds) children.set(parentId, [...(children.get(parentId) ?? []), snapshot.id]);
@@ -40,9 +40,7 @@ export const planConflictFix = async (
 			removed.add(id);
 			stack.push(...(children.get(id) ?? []));
 		}
-		({ conflicts } = await commutativity.detectNonCommutative(
-			inputs.filter((it) => !removed.has(it.snapshot.id)),
-		));
+		({ conflicts } = detectBranchConflicts(inputs.filter((it) => !removed.has(it.snapshot.id))));
 	}
 
 	const deleted = inputs.filter((it) => removed.has(it.snapshot.id));

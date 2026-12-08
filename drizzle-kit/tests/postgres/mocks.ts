@@ -74,8 +74,9 @@ import { DB } from 'src/utils';
 import 'zx/globals';
 import { relationsToTypeScript } from 'src/cli/commands/pull-common';
 import { EntitiesFilter, EntitiesFilterConfig } from 'src/cli/validations/common';
+import { findConflict } from 'src/commutativity/engine';
 import { extractPostgresExisting } from 'src/dialects/drizzle';
-import { footprintsOf, postgresCommutativity } from 'src/dialects/postgres/commutativity';
+import { footprintsOf } from 'src/dialects/postgres/commutativity';
 import { upToV8 } from 'src/dialects/postgres/versions';
 import { prepareEntityFilter } from 'src/dialects/pull-utils';
 import { diff as legacyDiff } from 'src/legacy/postgres-v7/pgDiff';
@@ -895,5 +896,5 @@ export async function conflictsFromSchema(
 	const { footprints: footprints1 } = await diff(parent.schema, child1.schema, []);
 	const { footprints: footprints2 } = await diff(parent.schema, child2.schema, []);
 
-	return postgresCommutativity.findConflict(footprints1, footprints2);
+	return findConflict(footprints1, footprints2);
 }

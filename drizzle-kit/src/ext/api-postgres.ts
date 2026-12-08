@@ -335,13 +335,13 @@ export const reconstruct = async (files: Record<string, unknown>, id?: string): 
 };
 
 const assertNoConflicts = async ({ files }: MigrationHistory<PostgresSnapshot>) => {
-	const { postgresCommutativity } = await import('../dialects/postgres/commutativity');
+	const { detectBranchConflicts } = await import('../commutativity/engine');
 	const { conflictError } = await import('../cli/commands/check');
 	const { CheckCliError } = await import('../cli/errors');
 
 	// The report names the directory of each `path`, so `path` must be a file in the migration folder.
 	const inputs = files.map(({ folder, snapshot }) => ({ path: `${folder}/snapshot.json`, snapshot }));
-	const report = await postgresCommutativity.detectNonCommutative(inputs);
+	const report = detectBranchConflicts(inputs);
 	if (report.conflicts.length === 0) return;
 
 	const { humanMessage, meta } = conflictError(report);

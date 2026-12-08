@@ -17,7 +17,6 @@ import {
 } from 'drizzle-orm/pg-core';
 import { writeFileSync } from 'fs';
 import { join } from 'path';
-import { postgresCommutativity } from 'src/dialects/postgres/commutativity';
 import type { JsonStatement } from 'src/dialects/postgres/statements';
 import { expect, test } from 'vitest';
 import { expectCommittedMatrix, generateMatrix } from '../other/commutativity-matrix';
@@ -38,7 +37,7 @@ const matrixPath = join(import.meta.dirname, 'commutativity-matrix.json');
 const catalog = rows();
 const TYPES = Object.keys(catalog);
 
-const generate = () => generateMatrix(catalog, footprintsOfStatements, postgresCommutativity);
+const generate = () => generateMatrix(catalog, footprintsOfStatements);
 
 test('committed matrix matches the rules', () => {
 	expectCommittedMatrix(matrixPath, 'tests/postgres/commutativity.matrix-gen.test.ts', generate());

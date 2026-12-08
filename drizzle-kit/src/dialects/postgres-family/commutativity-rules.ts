@@ -1,10 +1,9 @@
 // Builds the footprints of postgres-family statements. For each statement type, `targetOf`, `nodesOf` and
-// `isIdempotent` give the target, the nodes and the idempotence, and `footprintOf` builds the footprint from
+// `isIdempotent` give the target, the nodes and the idempotence, and `footprintBuilder` builds the footprints from
 // them. A `FamilyProfile` sets what differs between dialects, such as the scope of index names.
 
 import { createHash } from 'crypto';
 import type { Footprint } from '../../commutativity/engine';
-import type { ConflictTarget } from '../../commutativity/types';
 import { privilegeTypes } from '../postgres/ddl';
 import type { JsonStatement as PostgresStatement } from '../postgres/statements';
 
@@ -34,76 +33,20 @@ type IndexLike = {
 };
 type PolicyLike = { roles: string[] };
 
-const schemaLevelActions = new Set([
-	'create_table',
-	'drop_table',
-	'rename_table',
-	'move_table',
-	'create_view',
-	'drop_view',
-	'alter_view',
-	'rename_view',
-	'move_view',
-	'create_enum',
-	'drop_enum',
-	'alter_enum',
-	'recreate_enum',
-	'rename_enum',
-	'move_enum',
-	'create_sequence',
-	'drop_sequence',
-	'alter_sequence',
-	'rename_sequence',
-	'move_sequence',
-	'create_schema',
-	'drop_schema',
-	'rename_schema',
-	'create_role',
-	'drop_role',
-	'alter_role',
-	'rename_role',
-]);
-
-// Gives the description of a footprint for the report of `check`.
-export const describeFootprint = (footprint: Footprint) => {
-	const action = footprint.statementType;
-	const target = conflictTargetOf(footprint.statementTarget);
-
-	let description = `${action} on ${target.name} table`;
-	if (target.kind === 'role') {
-		description = `${action}: ${target.name} role`;
-	} else if (target.kind === 'index' || target.kind === 'column') {
-		description = `${action}: ${target.name} on ${target.table} table`;
-	} else if (target.kind === 'schema') {
-		description = `${action}: ${target.name} schema`;
-	} else if (schemaLevelActions.has(action)) {
-		description = `${action}: ${target.name} in ${target.schema || 'schema'} schema`;
-	}
-	return { description, target, action };
-};
-
-// Builds the footprint that a snapshot stores for one statement of its migration.
-export const footprintOf = (statement: FamilyStatement, sql: string[], profile: FamilyProfile): Footprint => {
-	return {
-		statementType: statement.type,
-		statementTarget: targetOf(statement),
-		...nodesOf(statement, profile),
-		// 16 hex characters keep a snapshot short. Two different changes with one hash would pass `check` only
-		// when both are idempotent statements of one kind on the same nodes.
-		...(isIdempotent(statement, profile) && {
-			sqlHash: createHash('sha256').update(sql.join('\n')).digest('hex').slice(0, 16),
-		}),
-	};
-};
-
-// Turns a stored target into the target of the report. The last name is the name of the target, and the names
-// before it are its schema and its table.
-export const conflictTargetOf = ([kind, ...names]: Footprint['statementTarget']): ConflictTarget => {
-	const name = names[names.length - 1];
-	if (names.length === 3) return { kind, schema: names[0], table: names[1], name };
-	if (names.length === 2) return { kind, schema: names[0], name };
-	return { kind, name };
-};
+// Builds the footprint builder of a dialect. It gives the footprints that a snapshot stores, one for each statement
+// of its migration, from the statement and its SQL.
+export const footprintBuilder =
+	(profile: FamilyProfile) => (grouped: { jsonStatement: FamilyStatement; sqlStatements: string[] }[]): Footprint[] =>
+		grouped.map(({ jsonStatement: statement, sqlStatements: sql }) => ({
+			statementType: statement.type,
+			statementTarget: targetOf(statement),
+			...nodesOf(statement, profile),
+			// 16 hex characters keep a snapshot short. Two different changes with one hash would pass `check` only
+			// when both are idempotent statements of one kind on the same nodes.
+			...(isIdempotent(statement, profile) && {
+				sqlHash: createHash('sha256').update(sql.join('\n')).digest('hex').slice(0, 16),
+			}),
+		}));
 
 // Returns the target that the report and the JSON output of `check` show for a statement, from the outer name to
 // the inner name. A constraint, a policy and a privilege show their table.
