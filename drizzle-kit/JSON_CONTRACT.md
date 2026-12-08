@@ -434,34 +434,6 @@ The drizzle-orm migrator runs each `migration.sql` in a transaction, so a migrat
 
 The migrations table records how far such a migration got. When a statement fails, the statements before it stay applied, and the table keeps the statement that failed and its error. The next `migrate` continues from that statement, so it can be fixed in the file first. The statements that were already applied must stay as they are: `migrate` stops when one of them changed.
 
-`migrate` has no JSON output. When a statement fails, it prints the migration folder, the statement on one line, its place in the file and the database error:
-
-```text
-[✓] 20260101120001_init
-[✗] 20260101120002_email failed:
-  -- SQL:   CREATE UNIQUE INDEX CONCURRENTLY "users_email_idx" ON "users" ("email");
-  -- at:    drizzle/20260101120002_email/migration.sql:4
-  -- ERROR: could not create unique index "users_email_idx"
-```
-
-### `migrate --status` (postgresql)
-
-`drizzle-kit migrate --status` compares the migrations folder with the migrations table and prints what is applied and what is pending. It only reads: it runs no migration, and it doesn't create or upgrade the migrations table. It has no JSON output, and other dialects reject the flag with `unsupported_command_dialect_error`.
-
-```text
-Migration status: PENDING
-  Current fully applied version: 20260101120001_init
-  Next version to apply:         20260101120002_email (1 of 3 statements left)
-  Applied:                       1
-  Pending:                       1 (1 partially applied)
-
-Last migration attempt had errors:
-  -- SQL:   CREATE UNIQUE INDEX CONCURRENTLY "users_email_idx" ON "users" ("email");
-  -- at:    drizzle/20260101120002_email/migration.sql:4
-  -- ERROR: could not create unique index "users_email_idx"
-```
-
-The status is `OK` when nothing is pending. The error section shows only for a migration without a transaction that a failure stopped partway: a migration in a transaction leaves nothing in the table when it fails. A statement or an error longer than the terminal is cut, with its full length after it.
 
 ### Snapshot formats per dialect
 
