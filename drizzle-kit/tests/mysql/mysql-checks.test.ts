@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, int, mysqlTable, serial, varchar } from 'drizzle-orm/mysql-core';
+import { type AnyMySqlColumn, check, int, mysqlTable, serial, varchar } from 'drizzle-orm/mysql-core';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { diff, prepareTestDatabase, push, TestDatabase } from './mocks';
 
@@ -559,4 +559,114 @@ test('rename table and change the table name in a double-quoted string of a chec
 	await db.query("INSERT INTO `invoices2` (`name`) VALUES ('x `invoices`.');", []);
 	await expect(db.query("INSERT INTO `invoices2` (`name`) VALUES ('x `invoices2`.');", [])).rejects
 		.toThrowError(/name_check/);
+});
+
+// https://github.com/drizzle-team/drizzle-orm/issues/6533
+test.each([
+	{ name: 'renamed check', checkName: 'balances_total_check' },
+	{ name: 'check that keeps its name', checkName: 'balances_amount_check' },
+])('rename column used by a check: $name', async ({ checkName }) => {
+	const schema1 = {
+		balances: mysqlTable('balances', {
+			id: int('id').primaryKey(),
+			amount: int('amount').notNull(),
+		}, (table) => [check('balances_amount_check', sql`${table.amount} >= 0`)]),
+	};
+	const schema2 = {
+		balances: mysqlTable('balances', {
+			id: int('id').primaryKey(),
+			total: int('total').notNull(),
+		}, (table) => [check(checkName, sql`${table.total} >= 0`)]),
+	};
+
+	const renames = ['balances.amount->balances.total'];
+	const { sqlStatements: st } = await diff(schema1, schema2, renames);
+
+	await push({ db, to: schema1 });
+	const { sqlStatements: pst } = await push({ db, to: schema2, renames });
+
+	const st0: string[] = [
+		'ALTER TABLE `balances` DROP CONSTRAINT `balances_amount_check`;',
+		'ALTER TABLE `balances` RENAME COLUMN `amount` TO `total`;',
+		`ALTER TABLE \`balances\` ADD CONSTRAINT \`${checkName}\` CHECK (\`balances\`.\`total\` >= 0);`,
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+
+	await expect(db.query('INSERT INTO `balances` (`id`, `total`) VALUES (1, -1);')).rejects.toThrowError(checkName);
+});
+
+test('rename table and two columns used by one check', async () => {
+	const schema1 = {
+		ranges: mysqlTable('ranges', {
+			id: int('id').primaryKey(),
+			low: int('low'),
+			high: int('high'),
+		}, (table) => [check('ranges_check', sql`${table.low} < ${table.high}`)]),
+	};
+	const schema2 = {
+		ranges: mysqlTable('intervals', {
+			id: int('id').primaryKey(),
+			start: int('start'),
+			end: int('end'),
+		}, (table) => [check('ranges_check', sql`${table.start} < ${table.end}`)]),
+	};
+
+	const renames = ['ranges->intervals', 'intervals.low->intervals.start', 'intervals.high->intervals.end'];
+	const { sqlStatements: st } = await diff(schema1, schema2, renames);
+
+	await push({ db, to: schema1 });
+	const { sqlStatements: pst } = await push({ db, to: schema2, renames });
+
+	const st0: string[] = [
+		'RENAME TABLE `ranges` TO `intervals`;',
+		'ALTER TABLE `intervals` DROP CONSTRAINT `ranges_check`;',
+		'ALTER TABLE `intervals` RENAME COLUMN `low` TO `start`;',
+		'ALTER TABLE `intervals` RENAME COLUMN `high` TO `end`;',
+		'ALTER TABLE `intervals` ADD CONSTRAINT `ranges_check` CHECK (`intervals`.`start` < `intervals`.`end`);',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+});
+
+test.each([
+	{
+		name: 'quoted',
+		value1: (column: AnyMySqlColumn) => sql`${column} > 0`,
+		value2: (column: AnyMySqlColumn) => sql`${column} > 0`,
+		create: 'ALTER TABLE `t` ADD CONSTRAINT `c1` CHECK (`t`.`breite` > 0);',
+	},
+	{
+		name: 'bare',
+		value1: () => sql`größe > 0`,
+		value2: () => sql`breite > 0`,
+		create: 'ALTER TABLE `t` ADD CONSTRAINT `c1` CHECK (breite > 0);',
+	},
+])('rename non-ASCII column used by a check: $name identifier', async ({ value1, value2, create }) => {
+	const schema1 = {
+		t: mysqlTable('t', { id: int('id').primaryKey(), size: int('größe') }, (table) => [
+			check('c1', value1(table.size)),
+		]),
+	};
+	const schema2 = {
+		t: mysqlTable('t', { id: int('id').primaryKey(), size: int('breite') }, (table) => [
+			check('c1', value2(table.size)),
+		]),
+	};
+
+	const renames = ['t.größe->t.breite'];
+	const { sqlStatements: st } = await diff(schema1, schema2, renames);
+
+	await push({ db, to: schema1 });
+	const { sqlStatements: pst } = await push({ db, to: schema2, renames });
+
+	const st0: string[] = [
+		'ALTER TABLE `t` DROP CONSTRAINT `c1`;',
+		'ALTER TABLE `t` RENAME COLUMN `größe` TO `breite`;',
+		create,
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+
+	await expect(db.query('INSERT INTO `t` (`id`, `breite`) VALUES (1, -1);')).rejects.toThrowError('c1');
 });
