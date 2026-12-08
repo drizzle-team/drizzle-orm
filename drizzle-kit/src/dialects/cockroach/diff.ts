@@ -741,7 +741,7 @@ export const ddlDiff = async (
 				delete it.type;
 			}
 
-			if (it.notNull && it.notNull.to && (it.$right.generated || it.$right.identity)) {
+			if (it.notNull && it.notNull.to && it.$right.identity) {
 				delete it.notNull;
 			}
 
