@@ -39,7 +39,11 @@ const conflictMarkers = '<<<<<<< HEAD\n{ "id": "a" }\n=======\n{ "id": "b" }\n>>
 
 const sortsBeforeMessage =
 	'Migration 20260101115959_main sorts before its parent 20260101120001_main, so migrate can run it first. '
-	+ 'Rename the folders so that 20260101115959_main sorts after 20260101120001_main.';
+	+ 'Rename the folders so that 20260101115959_main sorts after 20260101120001_main. migrate finds the migrations '
+	+ 'that a database already ran by folder name. So in each database that already ran a renamed migration, set '
+	+ '`name` of its row in the migrations table to the new folder name, or migrate runs that migration again. The '
+	+ 'migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and `migrations.schema` in the '
+	+ 'config name another table.';
 
 const sortsBeforeEnvelope = {
 	status: 'error',
@@ -259,7 +263,7 @@ describe.each(deltaFormatDialects)('migration flow for %s', (dialect) => {
 		expect(flow.files('main')).toStrictEqual(before);
 	});
 
-	test('a folder that sorts before its parent stops every command and names both folders', async () => {
+	test('a folder that sorts before its parent stops every command and names both folders and the migrations table', async () => {
 		const flow = createFlow(dialect);
 		await generateLinear(flow, 2);
 		flow.renameFolder('main', '20260101120002_main', '20260101115959_main');

@@ -739,7 +739,7 @@ A wrong folder order stops the command with `kind: "order"`:
 
 | case | extra keys | message and fix |
 | --- | --- | --- |
-| A folder name sorts before the name of one of its parents | `parentSnapshot`: the path of the parent's `snapshot.json` | `Migration <folder> sorts before its parent <parent folder>, so migrate can run it first. Rename the folders so that <folder> sorts after <parent folder>.` |
+| A folder name sorts before the name of one of its parents | `parentSnapshot`: the path of the parent's `snapshot.json` | ``Migration <folder> sorts before its parent <parent folder>, so migrate can run it first. Rename the folders so that <folder> sorts after <parent folder>. migrate finds the migrations that a database already ran by folder name. So in each database that already ran a renamed migration, set `name` of its row in the migrations table to the new folder name, or migrate runs that migration again. The migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and `migrations.schema` in the config name another table.`` |
 
 After these checks, `check` validates every snapshot against the format of its dialect. A snapshot that does not match gives `kind: "malformed"` with only the `snapshot` key. The cases without an extra key differ in the file at `snapshot`, so a caller reads that file to tell them apart.
 

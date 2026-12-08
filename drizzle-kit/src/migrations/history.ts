@@ -40,7 +40,11 @@ export const folderOrderError = (node: NamedFile, parent: NamedFile) =>
 	new CheckCliError(
 		'order',
 		`Migration ${node.folder} sorts before its parent ${parent.folder}, so migrate can run it first. `
-			+ `Rename the folders so that ${node.folder} sorts after ${parent.folder}.`,
+			+ `Rename the folders so that ${node.folder} sorts after ${parent.folder}. migrate finds the migrations `
+			+ 'that a database already ran by folder name. So in each database that already ran a renamed migration, set '
+			+ '`name` of its row in the migrations table to the new folder name, or migrate runs that migration again. The '
+			+ 'migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and `migrations.schema` in the '
+			+ 'config name another table.',
 		{ snapshot: node.path, parentSnapshot: parent.path },
 	);
 
