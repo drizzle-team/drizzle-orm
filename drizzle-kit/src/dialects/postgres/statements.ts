@@ -1,4 +1,5 @@
 import type { Simplify } from '../../utils';
+import type { ViewDependencies } from '../grammar';
 import type {
 	CheckConstraint,
 	Column,
@@ -369,6 +370,7 @@ export interface JsonRenameSchema {
 export interface JsonCreateView {
 	type: 'create_view';
 	view: View;
+	dependencies: ViewDependencies;
 }
 
 export interface JsonDropView {

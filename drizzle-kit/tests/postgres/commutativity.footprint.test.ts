@@ -1,4 +1,5 @@
 import { findConflict } from 'src/commutativity/engine';
+import type { ViewDependencies } from 'src/dialects/grammar';
 import type { Column, Privilege } from 'src/dialects/postgres/ddl';
 import type { JsonStatement } from 'src/dialects/postgres/statements';
 import { describe, expect, test } from 'vitest';
@@ -165,7 +166,13 @@ const S = {
 		unique: unique(schema, table, name, cols),
 	}),
 	createEnum: (schema: string, name: string) => ({ type: 'create_enum', enum: { schema, name, values: ['a'] } }) as any,
-	createView: (schema: string, name: string) => ({ type: 'create_view', view: { schema, name } }) as any,
+	// `dependencies` are the tables, views and columns that the definition of the view names.
+	createView: (schema: string, name: string, dependencies: Partial<ViewDependencies> = {}) =>
+		({
+			type: 'create_view',
+			view: { schema, name },
+			dependencies: { tables: [], views: [], columns: [], ...dependencies },
+		}) as any,
 	createSequence: (schema: string, name: string) => ({ type: 'create_sequence', sequence: { schema, name } }) as any,
 	renameRole: (from: string, to: string) => ({ type: 'rename_role', from: { name: from }, to: { name: to } }) as any,
 	dropRole: (name: string) => ({ type: 'drop_role', role: { name } }) as any,
@@ -221,6 +228,36 @@ const cases: Case[] = [
 		a: [S.moveTable('users', 'public', 'app')],
 		b: [S.createIndex('public', 'users', 'ix', ['name'])],
 		expect: 'conflict',
+	},
+	{
+		name: 'rename_table ∥ create_view over the old name conflict',
+		a: [S.renameTable('public', 'users', 'people')],
+		b: [S.createView('public', 'v', { tables: [{ schema: 'public', name: 'users' }] })],
+		expect: 'conflict',
+	},
+	{
+		name: 'drop_table ∥ create_view over it conflict',
+		a: [S.dropTable('app', 'users')],
+		b: [S.createView('public', 'v', { tables: [{ schema: 'app', name: 'users' }] })],
+		expect: 'conflict',
+	},
+	{
+		name: 'rename_column ∥ create_view over the old column name conflict',
+		a: [S.renameColumn('public', 'users', 'email', 'mail')],
+		b: [S.createView('public', 'v', { columns: [{ schema: 'public', table: 'users', name: 'email' }] })],
+		expect: 'conflict',
+	},
+	{
+		name: 'rename_view ∥ create_view over the old view name conflict',
+		a: [{ type: 'rename_view', from: { schema: 'public', name: 'u' }, to: { schema: 'public', name: 'w' } }],
+		b: [S.createView('public', 'v', { views: [{ schema: 'public', name: 'u' }] })],
+		expect: 'conflict',
+	},
+	{
+		name: 'rename_table ∥ create_view over another table commute',
+		a: [S.renameTable('public', 'orders', 'purchases')],
+		b: [S.createView('public', 'v', { tables: [{ schema: 'public', name: 'users' }] })],
+		expect: 'commute',
 	},
 	{
 		name: 'rename_table ∥ add_column (references old name) conflict',

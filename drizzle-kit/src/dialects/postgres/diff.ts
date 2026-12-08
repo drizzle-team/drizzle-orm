@@ -5,11 +5,11 @@ import { deepStrictEqual } from '../../utils/node-assert/deep-strict-equal';
 import { diffStringArrays } from '../../utils/sequence-matcher';
 import { parse } from '../../utils/when-json-met-bigint';
 import { type Delta, delta, diff } from '../dialect';
-import { columnsOfCheck } from '../grammar';
+import { columnsOfCheck, dependenciesOfView } from '../grammar';
 import { entityDiffer, preserveEntityNames, sortCreateViews } from '../utils';
 import type { SchemaMetadata } from '../utils';
 import { fromJson } from './convertor';
-import type { Column, DiffEntities, ForeignKey, Index, PostgresDDL } from './ddl';
+import type { Column, DiffEntities, ForeignKey, Index, PostgresDDL, View } from './ddl';
 import { createDDL, tablesFromDDL } from './ddl';
 import { defaults, defaultsCommutative, isSerialType } from './grammar';
 import { type NameStep, orderByFreedNames, relationName, renamesAndMoves } from './rename-order';
@@ -670,7 +670,9 @@ export const ddlDiff = async (
 
 	const createTables = tablesFromDDL(createdTables, ddl2).map((table) => prepareStatement('create_table', { table }));
 
-	const createViews = createdViews.map((it) => prepareStatement('create_view', { view: it }));
+	const createView = (view: View) =>
+		prepareStatement('create_view', { view, dependencies: dependenciesOfView(view.definition, ddl2) });
+	const createViews = createdViews.map(createView);
 
 	const jsonDropViews = deletedViews.map((it) => prepareStatement('drop_view', { view: it, cause: null }));
 
@@ -757,7 +759,7 @@ export const ddlDiff = async (
 		}
 
 		jsonDropRecreatedViews.push(prepareStatement('drop_view', { view: entry.diff.$left, cause: from }));
-		createViews.push(prepareStatement('create_view', { view: it }));
+		createViews.push(createView(it));
 	});
 
 	const columnsToRecreate = columnAlters.filter((it) => it.generated && it.generated.to !== null).filter((it) => {

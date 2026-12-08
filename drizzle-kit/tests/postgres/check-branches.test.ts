@@ -1,13 +1,28 @@
-import { index, integer, pgEnum, pgPolicy, pgRole, pgTable, primaryKey, text, varchar } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import {
+	index,
+	integer,
+	jsonb,
+	pgEnum,
+	pgPolicy,
+	pgRole,
+	pgSchema,
+	pgTable,
+	pgView,
+	primaryKey,
+	text,
+	timestamp,
+	varchar,
+} from 'drizzle-orm/pg-core';
 import { stripVTControlCharacters } from 'util';
 import { expect, test } from 'vitest';
 import { type CheckResult, createMigrationFlow, forkFlow, rename, step } from './migration-flow';
 
 // Verifies that `check` reports a conflict when the merged branches of a migration folder change the same
-// object: a column, a primary key, an enum, a role, a policy, a foreign key, or a name that a table and an index
-// share. Most cases also run the folder with `migrate` on PGlite, to show that the SQL fails or leaves a database
-// that differs from the schema. Two cases check the report text: the snapshots that it names, and the groups of
-// conflicting pairs when three branches meet.
+// object: a column, a primary key, an enum, a role, a policy, a foreign key, a table that a new view reads, or a
+// name that a table and an index share. Most cases also run the folder with `migrate` on PGlite, to show that the
+// SQL fails or leaves a database that differs from the schema. Two cases check the report text: the snapshots that
+// it names, and the groups of conflicting pairs when three branches meet.
 
 // Gives the lines of a conflict report with folder names in place of the temporary folder paths, so that a
 // test can compare exact lines.
@@ -154,6 +169,151 @@ test('an index and a table that take one name conflict', async () => {
 	expect(result).toMatchObject({ status: 'conflicts', folders: ['20260101120002_a', '20260101120003_b'] });
 	await expect(flow.migrate('main', {})).rejects.toThrow('Failed query: CREATE TABLE "tags"');
 });
+
+test('a new view conflicts with a rename of the table that its definition reads', async () => {
+	const users = pgTable('users', { email: text() });
+	const accounts = pgTable('accounts', { email: text() });
+	const view = pgView('by_email', { email: text() }).as(sql`select "email" from "public"."users"`);
+	const { flow } = await forkFlow({
+		base: { users },
+		branches: [
+			[step({ accounts }, rename('table', 'public.users', 'public.accounts'))],
+			[step({ users, view })],
+		],
+	});
+
+	const result = await flow.check('main');
+
+	expect(result).toMatchObject({ status: 'conflicts', folders: ['20260101120002_a', '20260101120003_b'] });
+	await expect(flow.migrate('main', { accounts })).rejects.toThrow('Failed query: CREATE VIEW "by_email"');
+});
+
+test('a new view conflicts with a rename of a column that its definition reads', async () => {
+	const users = pgTable('users', { id: integer(), email: text() });
+	const renamed = pgTable('users', { id: integer(), mail: text() });
+	const view = pgView('emails').as((qb) => qb.select({ email: users.email }).from(users));
+	const { flow } = await forkFlow({
+		base: { users },
+		branches: [
+			[step({ users: renamed }, rename('column', 'public.users.email', 'public.users.mail'))],
+			[step({ users, view })],
+		],
+	});
+
+	const result = await flow.check('main');
+
+	expect(result).toMatchObject({ status: 'conflicts', folders: ['20260101120002_a', '20260101120003_b'] });
+	await expect(flow.migrate('main', { users: renamed })).rejects.toThrow('Failed query: CREATE VIEW "emails"');
+});
+
+test('a new view over a table of one schema commutes with a rename of a table of that name in another schema', async () => {
+	const app = pgSchema('app');
+	const appUsers = app.table('users', { id: integer() });
+	const users = pgTable('users', { id: integer() });
+	const accounts = pgTable('accounts', { id: integer() });
+	const view = pgView('v', { id: integer() }).as(sql`select "users"."id" from "app"."users"`);
+	const { flow } = await forkFlow({
+		base: { app, appUsers, users },
+		branches: [
+			[step({ app, appUsers, accounts }, rename('table', 'public.users', 'public.accounts'))],
+			[step({ app, appUsers, users, view })],
+		],
+	});
+
+	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
+	expect(await flow.migrate('main', { app, appUsers, accounts, view })).toStrictEqual([]);
+});
+
+test('a new view commutes with a rename of a column that it does not read', async () => {
+	const users = pgTable('users', { id: integer(), name: text() });
+	const orders = pgTable('orders', { id: integer(), name: text() });
+	const renamed = pgTable('orders', { id: integer(), title: text() });
+	const view = pgView('names').as((qb) =>
+		qb.select({ name: users.name }).from(users).innerJoin(orders, sql`${orders.id} = ${users.id}`)
+	);
+	const { flow } = await forkFlow({
+		base: { users, orders },
+		branches: [
+			[step({ users, orders: renamed }, rename('column', 'public.orders.name', 'public.orders.title'))],
+			[step({ users, orders, view })],
+		],
+	});
+
+	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
+	expect(await flow.migrate('main', { users, orders: renamed, view })).toStrictEqual([]);
+});
+
+const events = pgTable('events', { id: integer(), date: text(), createdAt: timestamp('created_at') });
+const renamedEvents = pgTable('events', { id: integer(), day: text(), createdAt: timestamp('created_at') });
+const renameDate = rename('column', 'public.events.date', 'public.events.day');
+const namedLikeColumn = [
+	{ name: 'a function', definition: sql`select id, date(created_at) as day from events` },
+	{ name: 'a cast', definition: sql`select id, created_at::date as day from events` },
+	{ name: 'a typed literal', definition: sql`select id from events where created_at > date '2026-01-01'` },
+];
+
+test.each(namedLikeColumn.flatMap((it) => [{ ...it, isRenameFirst: true }, { ...it, isRenameFirst: false }]))(
+	'a new view with $name named like a column commutes with a rename of that column (rename first: $isRenameFirst)',
+	async ({ definition, isRenameFirst }) => {
+		const view = pgView('days', { id: integer() }).as(definition);
+		const renamed = [step({ events: renamedEvents }, renameDate)];
+		const withView = [step({ events, view })];
+		const { flow } = await forkFlow({
+			base: { events },
+			branches: isRenameFirst ? [renamed, withView] : [withView, renamed],
+		});
+
+		expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
+		expect(await flow.migrate('main', { events: renamedEvents, view })).toStrictEqual([]);
+	},
+);
+
+test('a new view that reads an unquoted column conflicts with a rename of that column', async () => {
+	const view = pgView('dates', { date: text() }).as(sql`select date from events`);
+	const { flow } = await forkFlow({
+		base: { events },
+		branches: [[step({ events: renamedEvents }, renameDate)], [step({ events, view })]],
+	});
+
+	const result = await flow.check('main');
+
+	expect(result).toMatchObject({ status: 'conflicts', folders: ['20260101120002_a', '20260101120003_b'] });
+	await expect(flow.migrate('main', { events: renamedEvents })).rejects.toThrow('Failed query: CREATE VIEW "dates"');
+});
+
+const rowUsers = pgTable('users', { id: integer(), code: text() });
+const staging = pgTable('staging', { payload: jsonb() });
+const rowTypeReads = [
+	{
+		name: 'a cast to the row type of the table',
+		definition: sql`select r.code from staging s, jsonb_populate_record(null::users, s.payload) as r`,
+	},
+	{ name: 'a field of a row cast to the table', definition: sql`select (row(1, 'a')::users).code as code` },
+];
+const changesOfUsers = [
+	{
+		change: 'a rename of a column of that table',
+		after: { users: pgTable('users', { id: integer(), label: text() }), staging },
+		hints: [rename('column', 'public.users.code', 'public.users.label')],
+	},
+	{ change: 'a drop of that table', after: { staging }, hints: [] },
+];
+
+test.each(rowTypeReads.flatMap((read) => changesOfUsers.map((change) => ({ ...read, ...change }))))(
+	'a new view with $name conflicts with $change',
+	async ({ definition, after, hints }) => {
+		const view = pgView('codes', { code: text() }).as(definition);
+		const { flow } = await forkFlow({
+			base: { users: rowUsers, staging },
+			branches: [[step(after, ...hints)], [step({ users: rowUsers, staging, view })]],
+		});
+
+		const result = await flow.check('main');
+
+		expect(result).toMatchObject({ status: 'conflicts', folders: ['20260101120002_a', '20260101120003_b'] });
+		await expect(flow.migrate('main', after)).rejects.toThrow('Failed query: CREATE VIEW "codes"');
+	},
+);
 
 test('overlapping branches fail and the report names both conflicting snapshots', async () => {
 	const { flow } = await forkFlow({

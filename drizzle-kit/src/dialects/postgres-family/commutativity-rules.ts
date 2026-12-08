@@ -546,7 +546,24 @@ export const familyRule = (profile: FamilyProfile) => {
 			}
 
 			// ---- views (schema-scoped) ----
-			case 'create_view':
+			case 'create_view': {
+				// The SQL names the tables, views and columns that the definition reads.
+				const { tables, views, columns } = 'dependencies' in s
+					? s.dependencies
+					: { tables: [], views: [], columns: [] };
+				return {
+					target: ['view', s.view.schema, s.view.name],
+					writes: created('view', s.view.schema, s.view.name),
+					reads: [
+						...new Set([
+							nref('sch', s.view.schema),
+							...tables.flatMap((it) => underTable(it.schema, it.name)),
+							...views.flatMap((it) => [nref('view', it.schema, it.name), nref('sch', it.schema)]),
+							...columns.map((it) => nref('col', it.schema, it.table, it.name)),
+						]),
+					],
+				};
+			}
 			case 'drop_view':
 			case 'alter_view':
 				return {
