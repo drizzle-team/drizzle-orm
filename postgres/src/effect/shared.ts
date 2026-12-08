@@ -1,6 +1,7 @@
 // Helpers that the Effect clients share: transaction settings as SQL, the SQLSTATE table that turns a PgError into
 // one of Effect's SqlError reasons, `toSqlError` and the statement compiler. No client's connection code is loaded
 // here, so the Aurora and HTTP clients don't load the wire protocol.
+import type * as Effect from 'effect/Effect';
 import {
 	AuthenticationError,
 	AuthorizationError,
@@ -18,6 +19,28 @@ import {
 import type { Custom } from 'effect/sql/Statement';
 import * as Statement from 'effect/sql/Statement';
 import { isConnectionLost as isConnectionLostError, PgError } from '../errors.ts';
+
+declare const QueryEffectTypeId: unique symbol;
+
+/** The Effect of a client's `query`: `batch` and `pipeline` take it next to Statements. The mark is type-only. */
+export interface QueryEffect<A> extends Effect.Effect<A, SqlError> {
+	readonly [QueryEffectTypeId]: typeof QueryEffectTypeId;
+}
+
+/** An item of `batch` or `pipeline`: a Statement, which gives its rows, or a `query`, which gives its result. */
+export type BatchItem = Statement.Statement<any> | QueryEffect<any>;
+
+export type StatementBatchResult<S extends ReadonlyArray<BatchItem>> = Effect.Effect<
+	{ readonly [K in keyof S]: Effect.Success<S[K]> },
+	SqlError
+>;
+
+export type StatementBatch = <const S extends ReadonlyArray<BatchItem>>(
+	statements: S,
+) => Effect.Effect<
+	{ readonly [K in keyof S]: Effect.Success<S[K]> },
+	SqlError
+>;
 
 export interface TransactionOptions {
 	readonly isolation?: 'serializable' | 'repeatable read' | 'read committed' | 'read uncommitted' | undefined;
