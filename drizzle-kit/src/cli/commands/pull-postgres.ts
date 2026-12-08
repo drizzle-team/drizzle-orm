@@ -4,21 +4,6 @@ import type { TaskView } from 'hanji';
 import { render, renderWithTask } from 'hanji';
 import { join } from 'path';
 import { footprintsOf } from '../../dialects/postgres/commutativity';
-import type {
-	CheckConstraint,
-	Column,
-	Enum,
-	ForeignKey,
-	Index,
-	Policy,
-	PostgresEntities,
-	PrimaryKey,
-	Role,
-	Schema,
-	Sequence,
-	UniqueConstraint,
-	View,
-} from '../../dialects/postgres/ddl';
 import { createDDL, interimToDDL, postgresToRelationsPull } from '../../dialects/postgres/ddl';
 import { ddlDiff } from '../../dialects/postgres/diff';
 import { assertHistory } from '../../dialects/postgres/folder';
@@ -34,7 +19,7 @@ import type { DB } from '../../utils';
 import type { preparePostgresDB } from '../connections';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
-import { resolver } from '../prompts';
+import { resolverOf } from '../prompts';
 import type { EntitiesFilterConfig } from '../validations/common';
 import type { Casing } from '../validations/common';
 import { withStyle } from '../validations/outputs';
@@ -124,19 +109,7 @@ export const handle = async (
 		const { sqlStatements, groupedStatements } = await ddlDiff(
 			createDDL(), // dry ddl
 			ddl2,
-			resolver<Schema>('schema'),
-			resolver<Enum>('enum'),
-			resolver<Sequence>('sequence'),
-			resolver<Policy>('policy'),
-			resolver<Role>('role'),
-			resolver<PostgresEntities['tables']>('table'),
-			resolver<Column>('column'),
-			resolver<View>('view'),
-			resolver<UniqueConstraint>('unique'),
-			resolver<Index>('index'),
-			resolver<CheckConstraint>('check'),
-			resolver<PrimaryKey>('primary_key'),
-			resolver<ForeignKey>('foreign key'),
+			resolverOf(),
 			'push',
 		);
 

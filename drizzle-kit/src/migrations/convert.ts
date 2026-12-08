@@ -36,8 +36,24 @@ export const renameResolverFromStrings = (renames: string[]) =>
 // The resolver type that a dialect's diff takes for each entity type of an old snapshot.
 export type RenameResolver = <T extends NamedEntity>(it: Parameters<Resolver<T>>[0]) => ReturnType<Resolver<T>>;
 
+// The entity types whose rows a diff can rename.
+export type RenamedEntityType =
+	| 'schemas'
+	| 'enums'
+	| 'sequences'
+	| 'policies'
+	| 'roles'
+	| 'tables'
+	| 'columns'
+	| 'views'
+	| 'uniques'
+	| 'indexes'
+	| 'checks'
+	| 'pks'
+	| 'fks';
+
 // Gives the resolver of an entity type, for example `columns`.
-export type RenameResolverOf = (type: string) => RenameResolver;
+export type RenameResolverOf = (type: RenamedEntityType) => RenameResolver;
 
 // Turns the rename deltas of an old migration into rename decisions for a diff, one set per entity type, so
 // that a column rename never matches an index or a table. It applies `deltas` to `state` in place.
