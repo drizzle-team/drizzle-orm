@@ -2,7 +2,7 @@
 
 `@drizzle-team/postgres/effect` implements Effect's `SqlClient` on top of the Drizzle Postgres pool. Effect
 core then gives you statement spans, transactions, savepoints and typed `SqlError`s. It needs
-`effect` 4.1.3 or later as a peer dependency.
+`effect` 4.2.0 or later as a peer dependency.
 
 The same `DrizzlePostgresClient` runs over Neon's WebSocket proxy and an in-process PGlite, the Aurora Data API
 has a `SqlClient` of its own, and the HTTP endpoints have a client for their one-request transactions. See
@@ -407,7 +407,7 @@ console.log(rows)
 
 Large calls go out in chunks: `bulkInsert` and `bulkUpdate` size them to the rows, and `copyMany` splits only when
 you set `chunk`. With `atomic` (the default), the chunks run in one transaction: the open one, or one of their own,
-which goes out in one piece, so the other statements of a `pipeline` stay out of it. With `atomic: false`, each
+which goes out in one piece. With `atomic: false`, each
 chunk commits on its own; inside a transaction that can't work, so it fails at once.
 
 `onProgress` is an Effect that runs after each chunk, one at a time and in order, and the call returns after the
