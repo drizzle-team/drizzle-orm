@@ -647,7 +647,7 @@ export abstract class ConflictListCommutativity<
 		for (const b of branchBHashes) {
 			const match = branchAConflictByHash.get(b.hash);
 			if (match) {
-				return { leftStatement: b.statement, rightStatement: match };
+				return { leftStatement: match, rightStatement: b.statement };
 			}
 		}
 	}

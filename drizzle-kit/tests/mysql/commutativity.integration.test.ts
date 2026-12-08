@@ -325,8 +325,8 @@ describe('conflict rule coverage (statement pairs)', () => {
 			});
 
 			expect(conflicts).not.toBeUndefined();
-			expect(conflicts?.leftStatement.type).toBe('alter_column');
-			expect(conflicts?.rightStatement.type).toBe('drop_table');
+			expect(conflicts?.leftStatement.type).toBe('drop_table');
+			expect(conflicts?.rightStatement.type).toBe('alter_column');
 		},
 	);
 });
