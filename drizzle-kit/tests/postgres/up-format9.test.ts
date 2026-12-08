@@ -912,6 +912,25 @@ test('up writes nothing when a format 9 snapshot is malformed', async () => {
 	expect(flow.files('main')).toStrictEqual(before);
 });
 
+test.each(['null', '1'])('up writes nothing when a snapshot.json holds %s', async (text) => {
+	const flow = createMigrationFlow();
+	flow.seed('main', join(fixtures, 'format-9-linear'));
+	const folder = '20261113103631_name';
+	flow.overwriteSnapshot('main', folder, text);
+	const before = flow.files('main');
+
+	const error = await flow.up('main').catch((e: unknown) => e);
+
+	expect(error).toBeInstanceOf(CommandOutputCliError);
+	expect((error as Error).message).toContain(
+		`Cannot convert migration ${folder} to snapshot format ${latestVersion}: its snapshot.json is malformed.`,
+	);
+	expect(errorToEnvelope(error)).toStrictEqual(
+		upError('malformed', { snapshot: expect.stringContaining(join(folder, 'snapshot.json')) }),
+	);
+	expect(flow.files('main')).toStrictEqual(before);
+});
+
 test('up reports a format 9 snapshot that cannot be converted to format 10, and changes no file', async () => {
 	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, 'format-9-linear'));

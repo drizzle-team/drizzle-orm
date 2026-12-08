@@ -126,15 +126,19 @@ export const buildMigrationHistory = <TSnapshot extends { id: string; prevIds: s
 	return { files, snapshots, leafIds: [...snapshots.keys()].filter((id) => !parentIds.has(id)).reverse() };
 };
 
-// Reads every snapshot.json of the migrations folder `out` in folder-name order, and checks nothing.
-export const readEntries = (out: string): MigrationEntry[] =>
-	prepareOutFolder(out).snapshots.map((path) => {
+// Reads each snapshot.json of `files` and checks nothing.
+export const readFiles = <T extends Omit<MigrationEntry, 'raw'>>(files: T[]): (T & MigrationEntry)[] =>
+	files.map((it) => {
 		let raw: unknown;
 		try {
-			raw = JSON.parse(readFileSync(path, 'utf8'));
+			raw = JSON.parse(readFileSync(it.path, 'utf8'));
 		} catch {}
-		return { folder: basename(dirname(path)), path, raw };
+		return { ...it, raw };
 	});
+
+// Reads every snapshot.json of the migrations folder `out` in folder-name order, and checks nothing.
+export const readEntries = (out: string): MigrationEntry[] =>
+	readFiles(prepareOutFolder(out).snapshots.map((path) => ({ folder: basename(dirname(path)), path })));
 
 // Checks the entries and builds a `MigrationHistory`. It throws for the first problem: a file that is not JSON
 // comes first, then the history rules, then the status of each file.

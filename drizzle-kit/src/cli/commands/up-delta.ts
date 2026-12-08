@@ -2,14 +2,14 @@
 // to the delta format of a dialect. It writes or moves files only after every snapshot is converted and checked.
 
 import chalk from 'chalk';
-import { readFileSync, writeFileSync } from 'fs';
-import { basename, dirname, join } from 'path';
-import { UnsupportedMergeError } from '../../migrations/convert';
-import { type DeltaFormat, stateDifference } from '../../migrations/delta-format';
-import { folderOrderError, sortsAfter } from '../../migrations/history';
+import { writeFileSync } from 'fs';
+import { join } from 'path';
+import { StateMismatchError, UnsupportedMergeError } from '../../migrations/convert';
+import type { DeltaFormat } from '../../migrations/delta-format';
+import { folderOrderError, readEntries, readFiles, sortsAfter } from '../../migrations/history';
 import { stateWalk } from '../../migrations/reconstruct';
 import { originUUID } from '../../utils';
-import { assertSnapshotStatus, prepareOutFolder } from '../../utils/utils-node';
+import { assertSnapshotStatus } from '../../utils/utils-node';
 import { outputFormat } from '../context';
 import { CheckCliError, CommandOutputCliError, DrizzleCliError, UnsupportedSnapshotVersionCliError } from '../errors';
 import { applyFoldersV3, planFoldersV3 } from './utils';
@@ -67,22 +67,13 @@ export const upToDeltaFormat = async (out: string, format: DeltaFormat): Promise
 	// The errors below are thrown before the move, so `path` and `name` are the file and the migration name
 	// before the move. `folder` is the migration folder after the move.
 	const sources = (moves
-		? moves.map((it) => ({ path: it.snapshotPath, folder: it.folder, name: it.tag }))
-		: prepareOutFolder(out).snapshots.map((path) => ({
-			path,
-			folder: basename(dirname(path)),
-			name: basename(dirname(path)),
-		})))
+		? readFiles(moves.map((it) => ({ folder: it.folder, path: it.snapshotPath, name: it.tag })))
+		: readEntries(out).map((it) => ({ ...it, name: it.folder })))
 		.map((it) => {
-			let raw: any;
-			try {
-				raw = JSON.parse(readFileSync(it.path, 'utf8'));
-			} catch {
-				assertSnapshotStatus(it.path, 'malformed');
-			}
-			const { status } = format.validate(raw);
+			if (it.raw === undefined) assertSnapshotStatus(it.path, 'malformed');
+			const status = typeof it.raw === 'object' && it.raw !== null ? format.validate(it.raw).status : 'malformed';
 			if (status === 'unsupported') throw new UnsupportedSnapshotVersionCliError(it.path);
-			return { ...it, raw, status };
+			return { ...it, status };
 		});
 
 	// A folder that holds only snapshots of the new format needs no conversion. `check` validates such a folder,
@@ -139,6 +130,15 @@ export const upToDeltaFormat = async (out: string, format: DeltaFormat): Promise
 			snapshotTexts = (await up.convert(files)).map((it) => JSON.stringify(it, null, 2));
 		} catch (e) {
 			if (e instanceof DrizzleCliError) throw e;
+			if (e instanceof StateMismatchError) {
+				const { name, path } = files.find((it) => it.folder === e.folder)!;
+				throw conversionError(
+					name,
+					`its reconstructed state differs from the format ${up.oldVersion} state at ${e.entity}`,
+					reportIssueHint,
+					{ kind: 'state_mismatch', snapshot: path, entity: e.entity },
+				);
+			}
 			if (e instanceof UnsupportedMergeError) {
 				const snapshot = files.find((it) => it.folder === e.folder)!.path;
 				throw historyError(
@@ -157,11 +157,28 @@ export const upToDeltaFormat = async (out: string, format: DeltaFormat): Promise
 
 		// `written` parses `snapshotTexts` back, so the checks below see the same JSON that is written to disk.
 		const written = snapshotTexts.map((it) => JSON.parse(it));
-		const byId = new Map(written.map((it) => [it.id, it]));
-		const walk = stateWalk(byId, written.map((it) => it.prevIds[0]), format.fromEntities);
+		// The walk replays the snapshots as they are written to disk. It is the only replay of a folder that holds
+		// only delta-format snapshots, because `convertMigrations` does not replay such a folder. `walk.next` throws
+		// when the deltas of a written snapshot do not apply.
+		const walk = stateWalk(
+			new Map(written.map((it) => [it.id, it])),
+			written.map((it) => it.prevIds[0]),
+			format.fromEntities,
+		);
+		const replay = (idx: number, name: string, path: string) => {
+			try {
+				walk.next(written[idx]);
+			} catch (e) {
+				const reason = (e as Error).message.replace(/\.$/, '');
+				throw conversionError(name, `its deltas do not apply (${reason})`, reportIssueHint, {
+					kind: 'invalid_snapshot',
+					snapshot: path,
+				});
+			}
+		};
 		for (const [idx, { path, folder, name, snapshot }] of files.entries()) {
 			if (snapshot.version === format.version) {
-				walk.next(written[idx]);
+				replay(idx, name, path);
 				continue;
 			}
 			const result = format.validate(written[idx]);
@@ -172,26 +189,7 @@ export const upToDeltaFormat = async (out: string, format: DeltaFormat): Promise
 					snapshot: path,
 				});
 			}
-			const state = walk.next(written[idx]);
-			// Only a snapshot of the full-state format has a state to compare with.
-			const entity = 'type' in snapshot
-				? undefined
-				: stateDifference(
-					format.fromEntities(up.normalizeRows?.(snapshot.ddl!, state) ?? snapshot.ddl!),
-					state,
-				);
-			if (entity !== undefined) {
-				throw conversionError(
-					name,
-					`its reconstructed state differs from the format ${up.oldVersion} state at ${entity}`,
-					reportIssueHint,
-					{
-						kind: 'state_mismatch',
-						snapshot: path,
-						entity,
-					},
-				);
-			}
+			replay(idx, name, path);
 			converted.push({ path: join(out, folder, 'snapshot.json'), text: snapshotTexts[idx] });
 		}
 	}

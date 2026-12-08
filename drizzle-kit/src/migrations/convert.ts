@@ -1,8 +1,9 @@
-// `convertMigrations` converts the old full-state snapshots of a migrations folder to base and diff snapshots.
-// The file also holds the rename resolvers built from old rename strings or from rename deltas, and
-// `UnsupportedMergeError`.
+// `convertMigrations` converts the old full-state snapshots of a migrations folder to base and diff snapshots,
+// and checks that each converted state equals its old snapshot. The file also holds the rename resolvers built
+// from old rename strings or from rename deltas, `UnsupportedMergeError` and `StateMismatchError`.
 
 import type { Resolver } from '../dialects/common';
+import { normalizeDDL } from '../dialects/ddl-canonical';
 import { type DDL, type Delta, delta, findRow, parseEntityKey, type Row } from '../dialects/dialect';
 import { originUUID } from '../utils';
 import { mockResolver } from '../utils/mocks';
@@ -93,6 +94,27 @@ export class UnsupportedMergeError extends Error {
 	}
 }
 
+// Thrown when the state after a converted snapshot differs from the state that its old snapshot holds.
+// `entity` names the first entity that differs.
+export class StateMismatchError extends Error {
+	constructor(readonly folder: string, readonly entity: string) {
+		super(`the state of migration ${folder} differs from its old snapshot at ${entity}`);
+	}
+}
+
+const entityName = (json: string) => {
+	const row = JSON.parse(json);
+	return `${row.entityType} ${nameOf(row)}`;
+};
+
+// Gives the name of the first entity that differs between two states, or undefined when they are equal.
+const stateDifference = (expected: Pick<DDL, 'entities'>, reconstructed: Pick<DDL, 'entities'>) => {
+	const [a, b] = [normalizeDDL(expected.entities.list()), normalizeDDL(reconstructed.entities.list())];
+	const [inA, inB] = [new Set(a), new Set(b)];
+	const differing = a.find((it) => !inB.has(it)) ?? b.find((it) => !inA.has(it));
+	return differing === undefined ? undefined : entityName(differing);
+};
+
 // Converts the snapshots of a migrations folder to the delta format. `files` must be in folder-name order.
 // Every converted snapshot is built from the states of the snapshots that come before it, so a merge starts
 // from the combined state of its parents.
@@ -180,7 +202,12 @@ export const convertMigrations = async <
 		const diff = diffSnapshot(format, snapshot.id, prevIds, await footprintsOfDeltas(start, deltas), deltas);
 		snapshots.set(snapshot.id, diff);
 		converted.set(snapshot.id, diff);
-		walk.finish(diff, start);
+		const state = walk.finish(diff, start);
+		const entity = stateDifference(
+			format.fromEntities(storedRows(snapshot.ddl, state)),
+			state,
+		);
+		if (entity !== undefined) throw new StateMismatchError(folderOf.get(snapshot.id)!, entity);
 	}
 	return files.map(({ snapshot }) => (isDeltaFormat(snapshot) ? snapshot : converted.get(snapshot.id)!));
 };
