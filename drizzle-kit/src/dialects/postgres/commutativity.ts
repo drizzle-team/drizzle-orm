@@ -1,4 +1,5 @@
-import { footprintBuilder } from '../postgres-family/commutativity-rules';
-import { builtinPolicyRoles, isSerialType } from './grammar';
+import { footprintBuilder } from '../../commutativity/footprint';
+import { familyRule } from '../postgres-family/commutativity-rules';
+import { builtinPolicyRoles } from './grammar';
 
-export const footprintsOf = footprintBuilder({ indexScope: 'schema', builtinPolicyRoles, serial: { isSerialType } });
+export const footprintsOf = footprintBuilder(familyRule({ indexScope: 'schema', builtinPolicyRoles }));

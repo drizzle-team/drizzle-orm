@@ -1,25 +1,23 @@
-// Builds the footprints of postgres-family statements. For each statement type, `targetOf`, `nodesOf` and
-// `isIdempotent` give the target, the nodes and the idempotence, and `footprintBuilder` builds the footprints from
-// them. A `FamilyProfile` sets what differs between dialects, such as the scope of index names.
+// The footprint rules that the dialects of the postgres family share. `familyRule` gives the target, the nodes
+// and the idempotence of each statement type. A `FamilyProfile` sets what differs between dialects, such as the
+// scope of index names.
 
-import { createHash } from 'crypto';
-import type { Footprint } from '../../commutativity/engine';
+import { exist, name, self, type StatementRule } from '../../commutativity/footprint';
 import { privilegeTypes } from '../postgres/ddl';
+import { isSerialType } from '../postgres/grammar';
 import type { JsonStatement as PostgresStatement } from '../postgres/statements';
 
 // The footprint rules that the dialects of the postgres family share. The rules read a field that only one
 // dialect has through an `in` check.
-export type FamilyStatement = PostgresStatement;
+type FamilyStatement = PostgresStatement;
 
-export type FamilyProfile = {
+type FamilyProfile = {
 	// The namespace of an index name. With 'schema', the index name shares the namespace of the tables of its
 	// schema, and DROP INDEX and RENAME INDEX name only the index. With 'table', the index name shares the
 	// namespace of the constraints of its table, and DROP INDEX and RENAME INDEX name the table too.
 	indexScope: 'schema' | 'table';
 	// Keywords that a policy can list in place of a role. No schema can rename or drop them.
 	builtinPolicyRoles: string[];
-	// Null for a dialect with no serial/identity-sequence column type.
-	serial: { isSerialType(type: string): boolean } | null;
 };
 
 type ColumnLike = { schema: string; table: string; name: string; typeSchema: string | null; type: string };
@@ -33,208 +31,10 @@ type IndexLike = {
 };
 type PolicyLike = { roles: string[] };
 
-// Builds the footprint builder of a dialect. It gives the footprints that a snapshot stores, one for each statement
-// of its migration, from the statement and its SQL.
-export const footprintBuilder =
-	(profile: FamilyProfile) => (grouped: { jsonStatement: FamilyStatement; sqlStatements: string[] }[]): Footprint[] =>
-		grouped.map(({ jsonStatement: statement, sqlStatements: sql }) => ({
-			statementType: statement.type,
-			statementTarget: targetOf(statement),
-			...nodesOf(statement, profile),
-			// 16 hex characters keep a snapshot short. Two different changes with one hash would pass `check` only
-			// when both are idempotent statements of one kind on the same nodes.
-			...(isIdempotent(statement, profile) && {
-				sqlHash: createHash('sha256').update(sql.join('\n')).digest('hex').slice(0, 16),
-			}),
-		}));
-
-// Returns the target that the report and the JSON output of `check` show for a statement, from the outer name to
-// the inner name. A constraint, a policy and a privilege show their table.
-export function targetOf(statement: FamilyStatement): Footprint['statementTarget'] {
-	type Target = Footprint['statementTarget'];
-	const tableOf = (child: { schema: string; table: string }): Target => ['table', child.schema, child.table];
-	const columnOf = (column: Pick<ColumnLike, 'schema' | 'table' | 'name'>): Target => [
-		'column',
-		column.schema,
-		column.table,
-		column.name,
-	];
-
-	const s = statement;
-	switch (s.type) {
-		case 'create_table':
-		case 'drop_table':
-			return ['table', s.table.schema, s.table.name];
-		case 'rename_table':
-			return ['table', s.schema, s.from];
-		case 'move_table':
-			return ['table', s.from, s.name];
-		case 'alter_rls':
-			return ['table', s.schema, s.name];
-
-		case 'add_column':
-		case 'drop_column':
-			return columnOf(s.column);
-		case 'recreate_column':
-			return columnOf(s.diff.$right);
-		case 'alter_column':
-			return columnOf(s.to);
-		case 'rename_column':
-			return columnOf(s.from);
-
-		case 'create_index':
-		case 'drop_index':
-			return ['index', s.index.schema, s.index.table, s.index.name];
-		case 'recreate_index': {
-			const index = s.index;
-			return ['index', index.schema, index.table, index.name];
-		}
-		case 'rename_index':
-			return ['index', s.schema, s.table, s.from];
-
-		case 'add_pk':
-		case 'drop_pk':
-		case 'alter_pk':
-			return tableOf(s.pk);
-		case 'create_fk':
-		case 'drop_fk':
-		case 'recreate_fk':
-			return tableOf(s.fk);
-		case 'add_unique':
-		case 'drop_unique':
-			return tableOf(s.unique);
-		case 'alter_unique':
-			return tableOf(s.diff.$right);
-		case 'add_check':
-		case 'drop_check':
-			return tableOf(s.check);
-		case 'alter_check':
-			return tableOf(s.diff.$right);
-		case 'rename_constraint':
-			return tableOf(s);
-		case 'create_policy':
-		case 'drop_policy':
-		case 'alter_policy':
-		case 'recreate_policy':
-			return tableOf(s.policy);
-		case 'rename_policy':
-			return tableOf(s.from);
-
-		case 'create_enum':
-		case 'drop_enum':
-			return ['enum', s.enum.schema, s.enum.name];
-		case 'rename_enum':
-			return ['enum', s.schema, s.from];
-		case 'alter_enum':
-		case 'recreate_enum':
-			return ['enum', s.to.schema, s.to.name];
-		case 'move_enum':
-			return ['enum', s.from.schema ?? '', s.from.name];
-
-		case 'create_sequence':
-		case 'drop_sequence':
-		case 'alter_sequence':
-			return ['sequence', s.sequence.schema, s.sequence.name];
-		case 'rename_sequence':
-			return ['sequence', s.from.schema, s.from.name];
-		case 'move_sequence':
-			return ['sequence', s.from.schema ?? '', s.from.name];
-
-		case 'create_view':
-		case 'drop_view':
-		case 'alter_view':
-			return ['view', s.view.schema, s.view.name];
-		case 'rename_view':
-			return ['view', s.from.schema, s.from.name];
-		case 'move_view':
-			return ['view', s.fromSchema, s.view.name];
-
-		case 'create_procedure':
-		case 'drop_procedure':
-			return ['procedure', s.procedure.schema, s.procedure.name];
-
-		case 'create_schema':
-		case 'drop_schema':
-			return ['schema', s.name];
-		case 'rename_schema':
-			return ['schema', s.from.name];
-
-		case 'create_role':
-		case 'drop_role':
-		case 'alter_role':
-			return ['role', s.role.name];
-		case 'rename_role':
-			return ['role', s.from.name];
-
-		case 'grant_privilege':
-		case 'revoke_privilege':
-		case 'regrant_privilege':
-			return ['table', s.privilege.schema || '', s.privilege.table || ''];
-
-		default: {
-			const unhandled: never = s;
-			throw new Error(`targetOf: unhandled statement type '${(unhandled as { type: string }).type}'`);
-		}
-	}
-}
-
-// Tells whether the SQL of a statement is idempotent.
-export function isIdempotent(statement: FamilyStatement, profile: FamilyProfile): boolean {
-	switch (statement.type) {
-		// The SQL fails on the second run for a change of `identity`, for DROP EXPRESSION (`generated`), and, in a
-		// dialect with a serial type, when the column gets or loses its serial sequence. A change between two
-		// serial types keeps the sequence. For a change between a scalar type and an array type, the user writes
-		// the conversion in the USING clause, so the second run might fail.
-		case 'alter_column': {
-			const { dimensions, generated, identity } = statement.diff;
-			const dropsSequence = profile.serial !== null && 'wasSerial' in statement && statement.wasSerial
-				&& !profile.serial.isSerialType(statement.to.type);
-			const becomesSerial = profile.serial !== null && 'toSerial' in statement && statement.toSerial;
-			const isArrayConversion = !!dimensions && (dimensions.from === 0 || dimensions.to === 0);
-			return !dropsSequence && !becomesSerial && !generated && !identity && !isArrayConversion;
-		}
-		// When the old primary key is already deleted, the SQL has no DROP CONSTRAINT, and the second ADD PRIMARY KEY
-		// fails. Cockroach's `alter_pk` carries no `deleted` flag, so it is never dropped first and stays idempotent.
-		case 'alter_pk':
-			return !('deleted' in statement && statement.deleted);
-		case 'recreate_column':
-		case 'recreate_index':
-		case 'recreate_fk':
-		case 'alter_unique':
-		case 'alter_check':
-		case 'recreate_enum':
-		case 'alter_sequence':
-		case 'alter_view':
-		case 'alter_policy':
-		case 'recreate_policy':
-		case 'alter_rls':
-		case 'alter_role':
-		case 'grant_privilege':
-		case 'revoke_privilege':
-		case 'regrant_privilege':
-			return true;
-		default:
-			return false;
-	}
-}
-
-function buildHelpers(profile: FamilyProfile) {
-	// Each object has three nodes:
-	//   s|N  self       written by every structural statement on N. Two statements on the same object
-	//                   collide here (an add and a drop, two alters, and so on).
-	//   n|N  name       written by a create, a drop, a rename or a move of N. Read by the statements whose SQL
-	//                   names N, so a rename of N breaks them (for example `CREATE INDEX … ON (c)`).
-	//   e|N  existence  written by a create or a drop, because a rename keeps the object. Two more statements
-	//                   write it: a move of a table to another schema, and a DISABLE of row level security
-	//                   (see `move_table` and `alter_rls`). Read by the dependents that follow a rename and
-	//                   are destroyed by a drop (for example, `DROP INDEX ix` fails after a drop of its column
-	//                   and works after a rename of it).
-	// A write conflicts with a read or a write of the same node. An alter writes only `s|`, so a name reference
-	// (`n|`) does not conflict with an alter, and the two commute. A rename writes `n|` and not `e|`, so a
-	// cascade reference (`e|`) does not conflict with a rename.
-	const self = (k: string, ...p: string[]) => `s|${k}|${p.join('.')}`;
-	const name = (k: string, ...p: string[]) => `n|${k}|${p.join('.')}`;
-	const exist = (k: string, ...p: string[]) => `e|${k}|${p.join('.')}`;
+// Builds the rule of a dialect: the target, the nodes and the idempotence of each statement. Node identity mirrors
+// the DDL's own `schema:table:name:entityType` key, so children and cross-references line up with the nodes that
+// a drop removes. A constraint, a policy and a privilege show their table as the target.
+export const familyRule = (profile: FamilyProfile) => {
 	// Returns the names that an object also writes in a shared namespace, so that two objects of different
 	// kinds with one name conflict. In a schema, `rel` holds tables, views and sequences, and `type` holds
 	// tables, views and enums. In a table, `con` holds constraints. When index names are unique in a schema, an
@@ -282,8 +82,8 @@ function buildHelpers(profile: FamilyProfile) {
 	]; // create/drop
 	const endpoint = (k: string, ...p: string[]) => [self(k, ...p), name(k, ...p), ...sharedNames(k, p)]; // one endpoint of a rename/move
 	const altered = (k: string, ...p: string[]) => [self(k, ...p)];
-	const nref = (k: string, ...p: string[]) => name(k, ...p); // name reference (broken by rename OR drop)
-	const eref = (k: string, ...p: string[]) => exist(k, ...p); // cascade reference (broken only by drop)
+	const nref = name; // name reference (broken by rename OR drop)
+	const eref = exist; // cascade reference (broken only by drop)
 	const underTable = (schema: string, table: string) => [nref('tbl', schema, table), nref('sch', schema)];
 	// Returns what DROP INDEX and ALTER INDEX read of the table of the index. When the dialect names only the
 	// index in that SQL, a rename of the table does not break them, so the read is cascade-only (`eref`). When
@@ -317,506 +117,555 @@ function buildHelpers(profile: FamilyProfile) {
 			: [];
 	const policyRoles = (policy: Pick<PolicyLike, 'roles'>) =>
 		policy.roles.filter((role) => !profile.builtinPolicyRoles.includes(role)).map((role) => nref('role', role));
+	const tableOf = (child: { schema: string; table: string }): StatementRule['target'] => [
+		'table',
+		child.schema,
+		child.table,
+	];
+	const columnOf = (column: Pick<ColumnLike, 'schema' | 'table' | 'name'>): StatementRule['target'] => [
+		'column',
+		column.schema,
+		column.table,
+		column.name,
+	];
 
-	return {
-		self,
-		name,
-		exist,
-		pkNames,
-		uniqueIndexNames,
-		created,
-		endpoint,
-		altered,
-		nref,
-		eref,
-		underTable,
-		indexHome,
-		indexPath,
-		colEnum,
-		idxCols,
-		uniqueness,
-		indexUniqueness,
-		policyRoles,
-	};
-}
+	return (s: FamilyStatement): StatementRule => {
+		switch (s.type) {
+			// ---- tables ----
+			case 'create_table':
+				return {
+					target: ['table', s.table.schema, s.table.name],
+					writes: [
+						...created('tbl', s.table.schema, s.table.name),
+						...(s.table.pk && profile.indexScope === 'schema' ? [name('rel', s.table.schema, s.table.pk.name)] : []),
+						// A dialect without a `uniques` entity turns a unique column into a unique index instead, so
+						// its table carries no `uniques` list.
+						...('uniques' in s.table ? s.table.uniques.map((unique) => name('rel', s.table.schema, unique.name)) : []),
+					],
+					reads: [nref('sch', s.table.schema), ...s.table.columns.flatMap(colEnum)],
+				};
+			case 'drop_table':
+				return {
+					target: ['table', s.table.schema, s.table.name],
+					writes: created('tbl', s.table.schema, s.table.name),
+					reads: [nref('sch', s.table.schema)],
+				};
+			case 'rename_table':
+				return {
+					target: ['table', s.schema, s.from],
+					writes: [...endpoint('tbl', s.schema, s.from), ...endpoint('tbl', s.schema, s.to)],
+					reads: [nref('sch', s.schema)],
+				};
+			// The indexes move with the table, so the statement writes `exist` in both schemas. With the schema scope,
+			// the index names also leave one schema namespace and join the other. With the table scope, the index
+			// names stay in the namespace of the table, so cockroach's `move_table` has no `indexNames`.
+			case 'move_table': {
+				const indexNames = 'indexNames' in s ? s.indexNames : [];
+				return {
+					target: ['table', s.from, s.name],
+					writes: [
+						...endpoint('tbl', s.from, s.name),
+						...endpoint('tbl', s.to, s.name),
+						exist('tbl', s.from, s.name),
+						exist('tbl', s.to, s.name),
+						...indexNames.flatMap((index) => [name('rel', s.from, index), name('rel', s.to, index)]),
+					],
+					reads: [nref('sch', s.from), nref('sch', s.to)],
+				};
+			}
+			case 'alter_rls':
+				// In either order, a DISABLE and a new policy of another branch leave the policy without effect. So
+				// when `isRlsEnabled` is false, the statement writes the `rls` node that `create_policy` reads.
+				return {
+					target: ['table', s.schema, s.name],
+					writes: [...altered('rls', s.schema, s.name), ...(s.isRlsEnabled ? [] : [exist('rls', s.schema, s.name)])],
+					reads: underTable(s.schema, s.name),
+					idempotent: true,
+				};
 
-// Builds the nodes that a statement writes, reads and shares. Node identity mirrors the DDL's own
-// `schema:table:name:entityType` key, so children and cross-references line up with the nodes that a drop removes.
-export function nodesOf(
-	statement: FamilyStatement,
-	profile: FamilyProfile,
-): Pick<Footprint, 'writes' | 'reads' | 'sharedWrites'> {
-	const {
-		name,
-		exist,
-		pkNames,
-		uniqueIndexNames,
-		created,
-		endpoint,
-		altered,
-		nref,
-		eref,
-		underTable,
-		indexHome,
-		indexPath,
-		colEnum,
-		idxCols,
-		uniqueness,
-		indexUniqueness,
-		policyRoles,
-	} = buildHelpers(profile);
+			// ---- columns ----
+			case 'add_column':
+				return {
+					target: columnOf(s.column),
+					writes: created('col', s.column.schema, s.column.table, s.column.name),
+					reads: [...underTable(s.column.schema, s.column.table), ...colEnum(s.column)],
+				};
+			case 'drop_column':
+				return {
+					target: columnOf(s.column),
+					writes: created('col', s.column.schema, s.column.table, s.column.name),
+					reads: underTable(s.column.schema, s.column.table),
+				};
+			case 'alter_column': {
+				// `properties` lists each property that the SQL changes or needs. Each property is a node of its
+				// own, so changes of different properties do not conflict. A change of the type rewrites the
+				// default. An identity needs NOT NULL and no default, and a generated column takes no default.
+				// The column keeps its name and its existence, so the statement reads only the name with `nref`.
+				const d = s.diff;
+				const properties = new Set<string>();
+				if (d.notNull) properties.add('notNull');
+				if (d.default) properties.add('default');
+				if (d.type || d.typeSchema || d.dimensions) properties.add('type').add('default');
+				if (d.generated) properties.add('generated').add('default');
+				if (d.identity) properties.add('identity').add('default').add('notNull');
+				const column = [s.to.schema, s.to.table, s.to.name] as const;
+				// The SQL fails on the second run for a change of `identity`, for DROP EXPRESSION (`generated`), and,
+				// in a dialect with a serial type, when the column gets or loses its serial sequence. A change between
+				// two serial types keeps the sequence. For a change between a scalar type and an array type, the user
+				// writes the conversion in the USING clause, so the second run might fail.
+				const dropsSequence = 'wasSerial' in s && s.wasSerial && !isSerialType(s.to.type);
+				const becomesSerial = 'toSerial' in s && s.toSerial;
+				const isArrayConversion = !!d.dimensions && (d.dimensions.from === 0 || d.dimensions.to === 0);
+				return {
+					target: columnOf(s.to),
+					writes: [...properties].flatMap((property) => altered('colprop', ...column, property)),
+					reads: [
+						...underTable(s.to.schema, s.to.table),
+						nref('col', ...column),
+						// Only SET DATA TYPE and SET DEFAULT name the enum in SQL, so only they need `colEnum`.
+						...(d.default || properties.has('type') ? colEnum(s.to) : []),
+					],
+					idempotent: !dropsSequence && !becomesSerial && !d.generated && !d.identity && !isArrayConversion,
+				};
+			}
+			case 'recreate_column': // DROP + re-ADD the column: destroys & re-establishes it (cascading its
+			// indexes/constraints), so it writes existence like a create/drop, not just `self` like an alter
+			{
+				const column = s.diff.$right;
+				return {
+					target: columnOf(column),
+					writes: created('col', column.schema, column.table, column.name),
+					reads: [...underTable(column.schema, column.table), ...colEnum(column)],
+					idempotent: true,
+				};
+			}
+			case 'rename_column':
+				return {
+					target: columnOf(s.from),
+					writes: [
+						...endpoint('col', s.from.schema, s.from.table, s.from.name),
+						...endpoint('col', s.to.schema, s.to.table, s.to.name),
+					],
+					reads: underTable(s.from.schema, s.from.table),
+				};
 
-	const s = statement;
-	switch (s.type) {
-		// ---- tables ----
-		case 'create_table':
-			return {
-				writes: [
-					...created('tbl', s.table.schema, s.table.name),
-					...(s.table.pk && profile.indexScope === 'schema' ? [name('rel', s.table.schema, s.table.pk.name)] : []),
-					// A dialect without a `uniques` entity turns a unique column into a unique index instead, so
-					// its table carries no `uniques` list.
-					...('uniques' in s.table ? s.table.uniques.map((unique) => name('rel', s.table.schema, unique.name)) : []),
-				],
-				reads: [nref('sch', s.table.schema), ...s.table.columns.flatMap(colEnum)],
-			};
-		case 'drop_table':
-			return { writes: created('tbl', s.table.schema, s.table.name), reads: [nref('sch', s.table.schema)] };
-		case 'rename_table':
-			return {
-				writes: [...endpoint('tbl', s.schema, s.from), ...endpoint('tbl', s.schema, s.to)],
-				reads: [nref('sch', s.schema)],
-			};
-		// The indexes move with the table, so the statement writes `exist` in both schemas. With the schema scope,
-		// the index names also leave one schema namespace and join the other. With the table scope, the index
-		// names stay in the namespace of the table, so cockroach's `move_table` has no `indexNames`.
-		case 'move_table': {
-			const indexNames = 'indexNames' in s ? s.indexNames : [];
-			return {
-				writes: [
-					...endpoint('tbl', s.from, s.name),
-					...endpoint('tbl', s.to, s.name),
-					exist('tbl', s.from, s.name),
-					exist('tbl', s.to, s.name),
-					...indexNames.flatMap((index) => [name('rel', s.from, index), name('rel', s.to, index)]),
-				],
-				reads: [nref('sch', s.from), nref('sch', s.to)],
-			};
-		}
-		case 'alter_rls':
-			// In either order, a DISABLE and a new policy of another branch leave the policy without effect. So
-			// when `isRlsEnabled` is false, the statement writes the `rls` node that `create_policy` reads.
-			return {
-				writes: [...altered('rls', s.schema, s.name), ...(s.isRlsEnabled ? [] : [exist('rls', s.schema, s.name)])],
-				reads: underTable(s.schema, s.name),
-			};
+			// ---- indexes ----
+			case 'create_index': { // DDL hardcodes the columns -> NAME refs (break on rename)
+				const path = indexPath(s.index.schema, s.index.table, s.index.name);
+				return {
+					target: ['index', s.index.schema, s.index.table, s.index.name],
+					writes: [...created('idx', ...path), ...uniqueIndexNames(s.index.isUnique, path)],
+					reads: [
+						...underTable(s.index.schema, s.index.table),
+						...idxCols(s.index.columns, (c) => nref('col', s.index.schema, s.index.table, c)),
+					],
+				};
+			}
+			// A dialect that names only the index in DROP INDEX reads the existence of the table and of the columns
+			// with `indexHome` and `eref`. A dialect that always names the table too reads its name instead, through
+			// the same `indexHome`.
+			case 'drop_index': {
+				const key = indexUniqueness(s.index);
+				const path = indexPath(s.index.schema, s.index.table, s.index.name);
+				return {
+					target: ['index', s.index.schema, s.index.table, s.index.name],
+					writes: [...created('idx', ...path), ...uniqueIndexNames(s.index.isUnique, path)],
+					reads: [
+						// `key` holds the name of the table. If another branch renames the table and adds a
+						// foreign key to it, the key of that foreign key has the new name and does not match.
+						// So a drop of a unique index reads the table name with `underTable`.
+						...(key.length > 0 ? underTable : indexHome)(s.index.schema, s.index.table),
+						...idxCols(s.index.columns, (c) => eref('col', s.index.schema, s.index.table, c)),
+					],
+					sharedWrites: key,
+				};
+			}
+			case 'recreate_index': {
+				const index = s.index;
+				const path = indexPath(index.schema, index.table, index.name);
+				return {
+					target: ['index', index.schema, index.table, index.name],
+					// A change of uniqueness drops the constraint name of the old index or adds one for the new index.
+					writes: [
+						...created('idx', ...path),
+						...uniqueIndexNames(s.diff.$left.isUnique || index.isUnique, path),
+					],
+					reads: [
+						...underTable(index.schema, index.table),
+						...idxCols(index.columns, (c) => nref('col', index.schema, index.table, c)),
+					],
+					sharedWrites: indexUniqueness(s.diff.$left),
+					idempotent: true,
+				};
+			}
+			// A rename of the index works after a rename of its table or columns and fails after a drop of them.
+			// So the statement reads their existence with `indexHome` and `eref`.
+			case 'rename_index':
+				return {
+					target: ['index', s.schema, s.table, s.from],
+					writes: [
+						...endpoint('idx', ...indexPath(s.schema, s.table, s.from)),
+						...endpoint('idx', ...indexPath(s.schema, s.table, s.to)),
+					],
+					reads: [...indexHome(s.schema, s.table), ...s.columns.map((c) => eref('col', s.schema, s.table, c))],
+				};
 
-		// ---- columns ----
-		case 'add_column':
-			return {
-				writes: created('col', s.column.schema, s.column.table, s.column.name),
-				reads: [...underTable(s.column.schema, s.column.table), ...colEnum(s.column)],
-			};
-		case 'drop_column':
-			return {
-				writes: created('col', s.column.schema, s.column.table, s.column.name),
-				reads: underTable(s.column.schema, s.column.table),
-			};
-		case 'alter_column': {
-			// `properties` lists each property that the SQL changes or needs. Each property is a node of its
-			// own, so changes of different properties do not conflict. A change of the type rewrites the
-			// default. An identity needs NOT NULL and no default, and a generated column takes no default.
-			// The column keeps its name and its existence, so the statement reads only the name with `nref`.
-			const d = s.diff;
-			const properties = new Set<string>();
-			if (d.notNull) properties.add('notNull');
-			if (d.default) properties.add('default');
-			if (d.type || d.typeSchema || d.dimensions) properties.add('type').add('default');
-			if (d.generated) properties.add('generated').add('default');
-			if (d.identity) properties.add('identity').add('default').add('notNull');
-			const column = [s.to.schema, s.to.table, s.to.name] as const;
-			return {
-				writes: [...properties].flatMap((property) => altered('colprop', ...column, property)),
-				reads: [
-					...underTable(s.to.schema, s.to.table),
-					nref('col', ...column),
-					// Only SET DATA TYPE and SET DEFAULT name the enum in SQL, so only they need `colEnum`.
-					...(d.default || properties.has('type') ? colEnum(s.to) : []),
-				],
-			};
-		}
-		case 'recreate_column': // DROP + re-ADD the column: destroys & re-establishes it (cascading its
-		// indexes/constraints), so it writes existence like a create/drop, not just `self` like an alter
-		{
-			const column = s.diff.$right;
-			return {
-				writes: created('col', column.schema, column.table, column.name),
-				reads: [...underTable(column.schema, column.table), ...colEnum(column)],
-			};
-		}
-		case 'rename_column':
-			return {
-				writes: [
-					...endpoint('col', s.from.schema, s.from.table, s.from.name),
-					...endpoint('col', s.to.schema, s.to.table, s.to.name),
-				],
-				reads: underTable(s.from.schema, s.from.table),
-			};
+			// ---- primary keys ----
+			case 'add_pk': // `ADD PRIMARY KEY (c)` hardcodes columns -> NAME refs
+				return {
+					target: tableOf(s.pk),
+					writes: [...created('pk', s.pk.schema, s.pk.table), ...pkNames(s.pk.schema, s.pk.table, s.pk.name)],
+					reads: [
+						...underTable(s.pk.schema, s.pk.table),
+						...s.pk.columns.map((c) => nref('col', s.pk.schema, s.pk.table, c)),
+					],
+				};
+			case 'drop_pk': // cascaded by column drop -> EXISTENCE refs
+				return {
+					target: tableOf(s.pk),
+					writes: [...created('pk', s.pk.schema, s.pk.table), ...pkNames(s.pk.schema, s.pk.table, s.pk.name)],
+					reads: [
+						...underTable(s.pk.schema, s.pk.table),
+						...s.pk.columns.map((c) => eref('col', s.pk.schema, s.pk.table, c)),
+					],
+					sharedWrites: [uniqueness(s.pk.schema, s.pk.table, s.pk.columns)],
+				};
+			case 'alter_pk':
+				return {
+					target: tableOf(s.pk),
+					writes: altered('pk', s.pk.schema, s.pk.table),
+					reads: [
+						...underTable(s.pk.schema, s.pk.table),
+						...s.pk.columns.map((c) => nref('col', s.pk.schema, s.pk.table, c)),
+					],
+					sharedWrites: [uniqueness(s.pk.schema, s.pk.table, s.diff.columns?.from ?? s.pk.columns)],
+					// When the old primary key is already deleted, the SQL has no DROP CONSTRAINT, and the second ADD
+					// PRIMARY KEY fails. Cockroach's `alter_pk` carries no `deleted` flag, so it is never dropped first
+					// and stays idempotent.
+					idempotent: !('deleted' in s && s.deleted),
+				};
+			// ---- foreign keys ----
+			case 'create_fk':
+			case 'recreate_fk':
+				return {
+					target: tableOf(s.fk),
+					writes: created('fk', s.fk.schema, s.fk.table, s.fk.name),
+					reads: [
+						...underTable(s.fk.schema, s.fk.table),
+						nref('tbl', s.fk.schemaTo, s.fk.tableTo),
+						nref('sch', s.fk.schemaTo),
+						...s.fk.columns.map((c) => nref('col', s.fk.schema, s.fk.table, c)),
+						...s.fk.columnsTo.map((c) => nref('col', s.fk.schemaTo, s.fk.tableTo, c)),
+						uniqueness(s.fk.schemaTo, s.fk.tableTo, s.fk.columnsTo),
+					],
+					idempotent: s.type === 'recreate_fk',
+				};
+			case 'drop_fk':
+				return {
+					target: tableOf(s.fk),
+					writes: created('fk', s.fk.schema, s.fk.table, s.fk.name),
+					reads: [
+						...underTable(s.fk.schema, s.fk.table),
+						...s.fk.columns.map((c) => eref('col', s.fk.schema, s.fk.table, c)),
+					],
+				};
 
-		// ---- indexes ----
-		case 'create_index': { // DDL hardcodes the columns -> NAME refs (break on rename)
-			const path = indexPath(s.index.schema, s.index.table, s.index.name);
-			return {
-				writes: [...created('idx', ...path), ...uniqueIndexNames(s.index.isUnique, path)],
-				reads: [
-					...underTable(s.index.schema, s.index.table),
-					...idxCols(s.index.columns, (c) => nref('col', s.index.schema, s.index.table, c)),
-				],
-			};
-		}
-		// A dialect that names only the index in DROP INDEX reads the existence of the table and of the columns
-		// with `indexHome` and `eref`. A dialect that always names the table too reads its name instead, through
-		// the same `indexHome`.
-		case 'drop_index': {
-			const key = indexUniqueness(s.index);
-			const path = indexPath(s.index.schema, s.index.table, s.index.name);
-			return {
-				writes: [...created('idx', ...path), ...uniqueIndexNames(s.index.isUnique, path)],
-				reads: [
-					// `key` holds the name of the table. If another branch renames the table and adds a
-					// foreign key to it, the key of that foreign key has the new name and does not match.
-					// So a drop of a unique index reads the table name with `underTable`.
-					...(key.length > 0 ? underTable : indexHome)(s.index.schema, s.index.table),
-					...idxCols(s.index.columns, (c) => eref('col', s.index.schema, s.index.table, c)),
-				],
-				sharedWrites: key,
-			};
-		}
-		case 'recreate_index': {
-			const index = s.index;
-			const path = indexPath(index.schema, index.table, index.name);
-			return {
-				// A change of uniqueness drops the constraint name of the old index or adds one for the new index.
-				writes: [
-					...created('idx', ...path),
-					...uniqueIndexNames(s.diff.$left.isUnique || index.isUnique, path),
-				],
-				reads: [
-					...underTable(index.schema, index.table),
-					...idxCols(index.columns, (c) => nref('col', index.schema, index.table, c)),
-				],
-				sharedWrites: indexUniqueness(s.diff.$left),
-			};
-		}
-		// A rename of the index works after a rename of its table or columns and fails after a drop of them.
-		// So the statement reads their existence with `indexHome` and `eref`.
-		case 'rename_index':
-			return {
-				writes: [
-					...endpoint('idx', ...indexPath(s.schema, s.table, s.from)),
-					...endpoint('idx', ...indexPath(s.schema, s.table, s.to)),
-				],
-				reads: [...indexHome(s.schema, s.table), ...s.columns.map((c) => eref('col', s.schema, s.table, c))],
-			};
+			// ---- unique constraints (postgres only: a dialect without a `uniques` entity turns these into a
+			// unique index, handled by the index cases above) ----
+			case 'add_unique':
+				return {
+					target: tableOf(s.unique),
+					writes: created('uq', s.unique.schema, s.unique.table, s.unique.name),
+					reads: [
+						...underTable(s.unique.schema, s.unique.table),
+						...s.unique.columns.map((c) => nref('col', s.unique.schema, s.unique.table, c)),
+					],
+				};
+			case 'drop_unique':
+				return {
+					target: tableOf(s.unique),
+					writes: created('uq', s.unique.schema, s.unique.table, s.unique.name),
+					reads: [
+						...underTable(s.unique.schema, s.unique.table),
+						...s.unique.columns.map((c) => eref('col', s.unique.schema, s.unique.table, c)),
+					],
+					sharedWrites: [uniqueness(s.unique.schema, s.unique.table, s.unique.columns)],
+				};
+			case 'alter_unique': { // recreated as DROP $left + ADD $right: name-ref the new cols, existence-ref the old
+				const { $left: from, $right: to } = s.diff;
+				return {
+					target: tableOf(to),
+					writes: altered('uq', to.schema, to.table, to.name),
+					reads: [
+						...underTable(to.schema, to.table),
+						...to.columns.map((c) => nref('col', to.schema, to.table, c)),
+						...from.columns.map((c) => eref('col', to.schema, to.table, c)),
+					],
+					sharedWrites: [uniqueness(to.schema, to.table, from.columns)],
+					idempotent: true,
+				};
+			}
 
-		// ---- primary keys ----
-		case 'add_pk': // `ADD PRIMARY KEY (c)` hardcodes columns -> NAME refs
-			return {
-				writes: [...created('pk', s.pk.schema, s.pk.table), ...pkNames(s.pk.schema, s.pk.table, s.pk.name)],
-				reads: [
-					...underTable(s.pk.schema, s.pk.table),
-					...s.pk.columns.map((c) => nref('col', s.pk.schema, s.pk.table, c)),
-				],
-			};
-		case 'drop_pk': // cascaded by column drop -> EXISTENCE refs
-			return {
-				writes: [...created('pk', s.pk.schema, s.pk.table), ...pkNames(s.pk.schema, s.pk.table, s.pk.name)],
-				reads: [
-					...underTable(s.pk.schema, s.pk.table),
-					...s.pk.columns.map((c) => eref('col', s.pk.schema, s.pk.table, c)),
-				],
-				sharedWrites: [uniqueness(s.pk.schema, s.pk.table, s.pk.columns)],
-			};
-		case 'alter_pk':
-			return {
-				writes: altered('pk', s.pk.schema, s.pk.table),
-				reads: [
-					...underTable(s.pk.schema, s.pk.table),
-					...s.pk.columns.map((c) => nref('col', s.pk.schema, s.pk.table, c)),
-				],
-				sharedWrites: [uniqueness(s.pk.schema, s.pk.table, s.diff.columns?.from ?? s.pk.columns)],
-			};
-		// ---- foreign keys ----
-		case 'create_fk':
-		case 'recreate_fk':
-			return {
-				writes: created('fk', s.fk.schema, s.fk.table, s.fk.name),
-				reads: [
-					...underTable(s.fk.schema, s.fk.table),
-					nref('tbl', s.fk.schemaTo, s.fk.tableTo),
-					nref('sch', s.fk.schemaTo),
-					...s.fk.columns.map((c) => nref('col', s.fk.schema, s.fk.table, c)),
-					...s.fk.columnsTo.map((c) => nref('col', s.fk.schemaTo, s.fk.tableTo, c)),
-					uniqueness(s.fk.schemaTo, s.fk.tableTo, s.fk.columnsTo),
-				],
-			};
-		case 'drop_fk':
-			return {
-				writes: created('fk', s.fk.schema, s.fk.table, s.fk.name),
-				reads: [
-					...underTable(s.fk.schema, s.fk.table),
-					...s.fk.columns.map((c) => eref('col', s.fk.schema, s.fk.table, c)),
-				],
-			};
+			// ---- check constraints (the columns come from the CHECK expression) ----
+			case 'add_check': // `ADD CHECK (c > 0)` hardcodes the columns -> NAME refs
+				return {
+					target: tableOf(s.check),
+					writes: created('ck', s.check.schema, s.check.table, s.check.name),
+					reads: [
+						...underTable(s.check.schema, s.check.table),
+						...s.columns.map((c) => nref('col', s.check.schema, s.check.table, c)),
+					],
+				};
+			case 'drop_check': // cascaded by a column drop -> EXISTENCE refs
+				return {
+					target: tableOf(s.check),
+					writes: created('ck', s.check.schema, s.check.table, s.check.name),
+					reads: [
+						...underTable(s.check.schema, s.check.table),
+						...s.columns.map((c) => eref('col', s.check.schema, s.check.table, c)),
+					],
+				};
+			case 'alter_check': { // recreated as DROP old + ADD new: name-ref new expr cols, existence-ref old
+				const check = s.diff.$right;
+				return {
+					target: tableOf(check),
+					writes: altered('ck', check.schema, check.table, check.name),
+					reads: [
+						...underTable(check.schema, check.table),
+						...s.newColumns.map((c) => nref('col', check.schema, check.table, c)),
+						...s.oldColumns.map((c) => eref('col', check.schema, check.table, c)),
+					],
+					idempotent: true,
+				};
+			}
 
-		// ---- unique constraints (postgres only: a dialect without a `uniques` entity turns these into a
-		// unique index, handled by the index cases above) ----
-		case 'add_unique':
-			return {
-				writes: created('uq', s.unique.schema, s.unique.table, s.unique.name),
-				reads: [
-					...underTable(s.unique.schema, s.unique.table),
-					...s.unique.columns.map((c) => nref('col', s.unique.schema, s.unique.table, c)),
-				],
-			};
-		case 'drop_unique':
-			return {
-				writes: created('uq', s.unique.schema, s.unique.table, s.unique.name),
-				reads: [
-					...underTable(s.unique.schema, s.unique.table),
-					...s.unique.columns.map((c) => eref('col', s.unique.schema, s.unique.table, c)),
-				],
-				sharedWrites: [uniqueness(s.unique.schema, s.unique.table, s.unique.columns)],
-			};
-		case 'alter_unique': { // recreated as DROP $left + ADD $right: name-ref the new cols, existence-ref the old
-			const { $left: from, $right: to } = s.diff;
-			return {
-				writes: altered('uq', to.schema, to.table, to.name),
-				reads: [
-					...underTable(to.schema, to.table),
-					...to.columns.map((c) => nref('col', to.schema, to.table, c)),
-					...from.columns.map((c) => eref('col', to.schema, to.table, c)),
-				],
-				sharedWrites: [uniqueness(to.schema, to.table, from.columns)],
-			};
-		}
-
-		// ---- check constraints (the columns come from the CHECK expression) ----
-		case 'add_check': // `ADD CHECK (c > 0)` hardcodes the columns -> NAME refs
-			return {
-				writes: created('ck', s.check.schema, s.check.table, s.check.name),
-				reads: [
-					...underTable(s.check.schema, s.check.table),
-					...s.columns.map((c) => nref('col', s.check.schema, s.check.table, c)),
-				],
-			};
-		case 'drop_check': // cascaded by a column drop -> EXISTENCE refs
-			return {
-				writes: created('ck', s.check.schema, s.check.table, s.check.name),
-				reads: [
-					...underTable(s.check.schema, s.check.table),
-					...s.columns.map((c) => eref('col', s.check.schema, s.check.table, c)),
-				],
-			};
-		case 'alter_check': { // recreated as DROP old + ADD new: name-ref new expr cols, existence-ref old
-			const check = s.diff.$right;
-			return {
-				writes: altered('ck', check.schema, check.table, check.name),
-				reads: [
-					...underTable(check.schema, check.table),
-					...s.newColumns.map((c) => nref('col', check.schema, check.table, c)),
-					...s.oldColumns.map((c) => eref('col', check.schema, check.table, c)),
-				],
-			};
-		}
-
-		case 'rename_constraint': { // RENAME CONSTRAINT follows a column rename but is cascaded by a column drop -> EXISTENCE refs
-			const reads = [...underTable(s.schema, s.table), ...s.columns.map((c) => eref('col', s.schema, s.table, c))];
-			const named = (k: string) => ({
-				writes: [...endpoint(k, s.schema, s.table, s.from), ...endpoint(k, s.schema, s.table, s.to)],
-				reads,
-			});
-			switch (s.entityType) {
-				case 'pks': // `pkNames` writes the old and the new name, because the `pk` node holds no name
-					return {
-						writes: [
-							...endpoint('pk', s.schema, s.table),
-							...pkNames(s.schema, s.table, s.from),
-							...pkNames(s.schema, s.table, s.to),
-						],
-						reads,
-					};
-				case 'uniques':
-					return named('uq');
-				case 'checks':
-					return named('ck');
-				case 'fks':
-					return named('fk');
-				default: {
-					const unhandled: never = s.entityType;
-					throw new Error(`rename_constraint has the unknown constraint kind '${unhandled}'`);
+			case 'rename_constraint': { // RENAME CONSTRAINT follows a column rename but is cascaded by a column drop -> EXISTENCE refs
+				const target = tableOf(s);
+				const reads = [...underTable(s.schema, s.table), ...s.columns.map((c) => eref('col', s.schema, s.table, c))];
+				const named = (k: string) => ({
+					target,
+					writes: [...endpoint(k, s.schema, s.table, s.from), ...endpoint(k, s.schema, s.table, s.to)],
+					reads,
+				});
+				switch (s.entityType) {
+					case 'pks': // `pkNames` writes the old and the new name, because the `pk` node holds no name
+						return {
+							target,
+							writes: [
+								...endpoint('pk', s.schema, s.table),
+								...pkNames(s.schema, s.table, s.from),
+								...pkNames(s.schema, s.table, s.to),
+							],
+							reads,
+						};
+					case 'uniques':
+						return named('uq');
+					case 'checks':
+						return named('ck');
+					case 'fks':
+						return named('fk');
+					default: {
+						const unhandled: never = s.entityType;
+						throw new Error(`rename_constraint has the unknown constraint kind '${unhandled}'`);
+					}
 				}
 			}
+
+			// ---- enums (schema-scoped) ----
+			case 'create_enum':
+			case 'drop_enum':
+				return {
+					target: ['enum', s.enum.schema, s.enum.name],
+					writes: created('enum', s.enum.schema, s.enum.name),
+					reads: [nref('sch', s.enum.schema)],
+				};
+			case 'rename_enum':
+				return {
+					target: ['enum', s.schema, s.from],
+					writes: [...endpoint('enum', s.schema, s.from), ...endpoint('enum', s.schema, s.to)],
+					reads: [nref('sch', s.schema)],
+				};
+			case 'alter_enum':
+				return {
+					target: ['enum', s.to.schema, s.to.name],
+					writes: altered('enum', s.to.schema, s.to.name),
+					reads: [nref('sch', s.to.schema)],
+				};
+			case 'recreate_enum': // DROP TYPE + CREATE TYPE, and an ALTER TABLE for every column of the type
+				return {
+					target: ['enum', s.to.schema, s.to.name],
+					writes: [
+						...created('enum', s.to.schema, s.to.name),
+						// The SQL ends with SET DATA TYPE for each column in `s.columns`, which would undo a
+						// type change of another branch. A type change rewrites the default, so the statement
+						// writes both `type` and `default`.
+						...s.columns.flatMap((c) =>
+							['type', 'default'].flatMap((property) => altered('colprop', c.schema, c.table, c.name, property))
+						),
+					],
+					reads: [
+						nref('sch', s.to.schema),
+						...s.columns.flatMap((c) => [...underTable(c.schema, c.table), nref('col', c.schema, c.table, c.name)]),
+					],
+					idempotent: true,
+				};
+			case 'move_enum': {
+				const from = { schema: s.from.schema ?? '', name: s.from.name };
+				const to = { schema: s.to.schema ?? '', name: s.to.name };
+				return {
+					target: ['enum', from.schema, from.name],
+					writes: [...endpoint('enum', from.schema, from.name), ...endpoint('enum', to.schema, to.name)],
+					reads: [nref('sch', from.schema), nref('sch', to.schema)],
+				};
+			}
+
+			// ---- sequences (schema-scoped) ----
+			case 'create_sequence':
+			case 'drop_sequence':
+			case 'alter_sequence':
+				return {
+					target: ['sequence', s.sequence.schema, s.sequence.name],
+					writes: (s.type === 'alter_sequence' ? altered : created)('seq', s.sequence.schema, s.sequence.name),
+					reads: [nref('sch', s.sequence.schema)],
+					idempotent: s.type === 'alter_sequence',
+				};
+			case 'rename_sequence':
+				return {
+					target: ['sequence', s.from.schema, s.from.name],
+					writes: [...endpoint('seq', s.from.schema, s.from.name), ...endpoint('seq', s.to.schema, s.to.name)],
+					reads: [nref('sch', s.from.schema)],
+				};
+			case 'move_sequence': {
+				const from = { schema: s.from.schema ?? '', name: s.from.name };
+				const to = { schema: s.to.schema ?? '', name: s.to.name };
+				return {
+					target: ['sequence', from.schema, from.name],
+					writes: [...endpoint('seq', from.schema, from.name), ...endpoint('seq', to.schema, to.name)],
+					reads: [nref('sch', from.schema), nref('sch', to.schema)],
+				};
+			}
+
+			// ---- views (schema-scoped) ----
+			case 'create_view':
+			case 'drop_view':
+			case 'alter_view':
+				return {
+					target: ['view', s.view.schema, s.view.name],
+					writes: (s.type === 'alter_view' ? altered : created)('view', s.view.schema, s.view.name),
+					reads: [nref('sch', s.view.schema)],
+					idempotent: s.type === 'alter_view',
+				};
+			case 'rename_view':
+				return {
+					target: ['view', s.from.schema, s.from.name],
+					writes: [...endpoint('view', s.from.schema, s.from.name), ...endpoint('view', s.to.schema, s.to.name)],
+					reads: [nref('sch', s.from.schema)],
+				};
+			case 'move_view':
+				return {
+					target: ['view', s.fromSchema, s.view.name],
+					writes: [...endpoint('view', s.fromSchema, s.view.name), ...endpoint('view', s.toSchema, s.view.name)],
+					reads: [nref('sch', s.fromSchema), nref('sch', s.toSchema)],
+				};
+
+			// ---- procedures (schema-scoped; PL/pgSQL binds tables at run time, so no table reads) ----
+			case 'create_procedure':
+			case 'drop_procedure':
+				return {
+					target: ['procedure', s.procedure.schema, s.procedure.name],
+					writes: created('proc', s.procedure.schema, s.procedure.name),
+					reads: [nref('sch', s.procedure.schema)],
+				};
+
+			// ---- schemas (top level) ----
+			case 'create_schema':
+			case 'drop_schema':
+				return { target: ['schema', s.name], writes: created('sch', s.name) };
+			case 'rename_schema':
+				return {
+					target: ['schema', s.from.name],
+					writes: [...endpoint('sch', s.from.name), ...endpoint('sch', s.to.name)],
+				};
+
+			// ---- policies (children of the table) ----
+			case 'create_policy': // the SQL names the roles of the policy, so `policyRoles` reads their names
+				return {
+					target: tableOf(s.policy),
+					writes: created('pol', s.policy.schema, s.policy.table, s.policy.name),
+					reads: [
+						...underTable(s.policy.schema, s.policy.table),
+						...policyRoles(s.policy),
+						// A policy has no effect on a table without row level security, so it reads that `rls` exists.
+						eref('rls', s.policy.schema, s.policy.table),
+					],
+				};
+			case 'alter_policy':
+			case 'recreate_policy':
+				return {
+					target: tableOf(s.policy),
+					writes: altered('pol', s.policy.schema, s.policy.table, s.policy.name),
+					reads: [...underTable(s.policy.schema, s.policy.table), ...policyRoles(s.policy)],
+					idempotent: true,
+				};
+			case 'drop_policy':
+				return {
+					target: tableOf(s.policy),
+					writes: created('pol', s.policy.schema, s.policy.table, s.policy.name),
+					reads: underTable(s.policy.schema, s.policy.table),
+				};
+			case 'rename_policy':
+				return {
+					target: tableOf(s.from),
+					writes: [
+						...endpoint('pol', s.from.schema, s.from.table, s.from.name),
+						...endpoint('pol', s.to.schema, s.to.table, s.to.name),
+					],
+					reads: underTable(s.from.schema, s.from.table),
+				};
+
+			// ---- roles (cluster level) ----
+			case 'create_role':
+			case 'drop_role':
+			case 'alter_role':
+				return {
+					target: ['role', s.role.name],
+					writes: (s.type === 'alter_role' ? altered : created)('role', s.role.name),
+					idempotent: s.type === 'alter_role',
+				};
+			case 'rename_role':
+				return {
+					target: ['role', s.from.name],
+					writes: [...endpoint('role', s.from.name), ...endpoint('role', s.to.name)],
+				};
+
+			// ---- privileges (postgres only) ----
+			case 'grant_privilege':
+			case 'revoke_privilege':
+			case 'regrant_privilege': {
+				const { schema, table, grantee, grantor } = s.privilege;
+				// ALL holds every other privilege type, so the statement writes the node of each type.
+				const types = s.privilege.type === 'ALL' ? privilegeTypes : [s.privilege.type];
+				return {
+					target: ['table', schema || '', table || ''],
+					writes: types.flatMap((type) => altered('priv', schema || '', table || '', grantee, type)),
+					reads: [
+						...(table ? underTable(schema || 'public', table) : []),
+						nref('role', grantee),
+						// The SQL does not name `grantor`: GRANT omits GRANTED BY, so the current user grants, and REVOKE
+						// never names it. But the DDL key of a privilege holds `grantor`, and the `roles` edge renames it.
+						// If another branch renames that role first, the create delta of GRANT keeps the old name, and
+						// reconstruct finds no privilege under the key of the drop delta of REVOKE and skips the delta.
+						nref('role', grantor),
+					],
+					idempotent: true,
+				};
+			}
+
+			default: {
+				// Every statement type of both dialects must have a case above.
+				const unhandled: never = s;
+				throw new Error(`familyRule: unhandled statement type '${(unhandled as { type: string }).type}'`);
+			}
 		}
-
-		// ---- enums (schema-scoped) ----
-		case 'create_enum':
-			return { writes: created('enum', s.enum.schema, s.enum.name), reads: [nref('sch', s.enum.schema)] };
-		case 'drop_enum':
-			return { writes: created('enum', s.enum.schema, s.enum.name), reads: [nref('sch', s.enum.schema)] };
-		case 'rename_enum':
-			return {
-				writes: [...endpoint('enum', s.schema, s.from), ...endpoint('enum', s.schema, s.to)],
-				reads: [nref('sch', s.schema)],
-			};
-		case 'alter_enum':
-			return { writes: altered('enum', s.to.schema, s.to.name), reads: [nref('sch', s.to.schema)] };
-		case 'recreate_enum': // DROP TYPE + CREATE TYPE, and an ALTER TABLE for every column of the type
-			return {
-				writes: [
-					...created('enum', s.to.schema, s.to.name),
-					// The SQL ends with SET DATA TYPE for each column in `s.columns`, which would undo a
-					// type change of another branch. A type change rewrites the default, so the statement
-					// writes both `type` and `default`.
-					...s.columns.flatMap((c) =>
-						['type', 'default'].flatMap((property) => altered('colprop', c.schema, c.table, c.name, property))
-					),
-				],
-				reads: [
-					nref('sch', s.to.schema),
-					...s.columns.flatMap((c) => [...underTable(c.schema, c.table), nref('col', c.schema, c.table, c.name)]),
-				],
-			};
-		case 'move_enum': {
-			const from = { schema: s.from.schema ?? '', name: s.from.name };
-			const to = { schema: s.to.schema ?? '', name: s.to.name };
-			return {
-				writes: [...endpoint('enum', from.schema, from.name), ...endpoint('enum', to.schema, to.name)],
-				reads: [nref('sch', from.schema), nref('sch', to.schema)],
-			};
-		}
-
-		// ---- sequences (schema-scoped) ----
-		case 'create_sequence':
-			return { writes: created('seq', s.sequence.schema, s.sequence.name), reads: [nref('sch', s.sequence.schema)] };
-		case 'drop_sequence':
-			return { writes: created('seq', s.sequence.schema, s.sequence.name), reads: [nref('sch', s.sequence.schema)] };
-		case 'rename_sequence':
-			return {
-				writes: [...endpoint('seq', s.from.schema, s.from.name), ...endpoint('seq', s.to.schema, s.to.name)],
-				reads: [nref('sch', s.from.schema)],
-			};
-		case 'alter_sequence':
-			return { writes: altered('seq', s.sequence.schema, s.sequence.name), reads: [nref('sch', s.sequence.schema)] };
-		case 'move_sequence': {
-			const from = { schema: s.from.schema ?? '', name: s.from.name };
-			const to = { schema: s.to.schema ?? '', name: s.to.name };
-			return {
-				writes: [...endpoint('seq', from.schema, from.name), ...endpoint('seq', to.schema, to.name)],
-				reads: [nref('sch', from.schema), nref('sch', to.schema)],
-			};
-		}
-
-		// ---- views (schema-scoped) ----
-		case 'create_view':
-			return { writes: created('view', s.view.schema, s.view.name), reads: [nref('sch', s.view.schema)] };
-		case 'drop_view':
-			return { writes: created('view', s.view.schema, s.view.name), reads: [nref('sch', s.view.schema)] };
-		case 'rename_view':
-			return {
-				writes: [...endpoint('view', s.from.schema, s.from.name), ...endpoint('view', s.to.schema, s.to.name)],
-				reads: [nref('sch', s.from.schema)],
-			};
-		case 'alter_view':
-			return { writes: altered('view', s.view.schema, s.view.name), reads: [nref('sch', s.view.schema)] };
-		case 'move_view':
-			return {
-				writes: [...endpoint('view', s.fromSchema, s.view.name), ...endpoint('view', s.toSchema, s.view.name)],
-				reads: [nref('sch', s.fromSchema), nref('sch', s.toSchema)],
-			};
-
-		// ---- procedures (schema-scoped; PL/pgSQL binds tables at run time, so no table reads) ----
-		case 'create_procedure':
-		case 'drop_procedure':
-			return {
-				writes: created('proc', s.procedure.schema, s.procedure.name),
-				reads: [nref('sch', s.procedure.schema)],
-			};
-
-		// ---- schemas (top level) ----
-		case 'create_schema':
-			return { writes: created('sch', s.name) };
-		case 'drop_schema':
-			return { writes: created('sch', s.name) };
-		case 'rename_schema':
-			return { writes: [...endpoint('sch', s.from.name), ...endpoint('sch', s.to.name)] };
-
-		// ---- policies (children of the table) ----
-		case 'create_policy': // the SQL names the roles of the policy, so `policyRoles` reads their names
-			return {
-				writes: created('pol', s.policy.schema, s.policy.table, s.policy.name),
-				reads: [
-					...underTable(s.policy.schema, s.policy.table),
-					...policyRoles(s.policy),
-					// A policy has no effect on a table without row level security, so it reads that `rls` exists.
-					eref('rls', s.policy.schema, s.policy.table),
-				],
-			};
-		case 'alter_policy':
-		case 'recreate_policy':
-			return {
-				writes: altered('pol', s.policy.schema, s.policy.table, s.policy.name),
-				reads: [...underTable(s.policy.schema, s.policy.table), ...policyRoles(s.policy)],
-			};
-		case 'drop_policy':
-			return {
-				writes: created('pol', s.policy.schema, s.policy.table, s.policy.name),
-				reads: underTable(s.policy.schema, s.policy.table),
-			};
-		case 'rename_policy':
-			return {
-				writes: [
-					...endpoint('pol', s.from.schema, s.from.table, s.from.name),
-					...endpoint('pol', s.to.schema, s.to.table, s.to.name),
-				],
-				reads: underTable(s.from.schema, s.from.table),
-			};
-
-		// ---- roles (cluster level) ----
-		case 'create_role':
-			return { writes: created('role', s.role.name) };
-		case 'alter_role':
-			return { writes: altered('role', s.role.name) };
-		case 'drop_role':
-			return { writes: created('role', s.role.name) };
-		case 'rename_role':
-			return { writes: [...endpoint('role', s.from.name), ...endpoint('role', s.to.name)] };
-
-		// ---- privileges (postgres only) ----
-		case 'grant_privilege':
-		case 'revoke_privilege':
-		case 'regrant_privilege': {
-			const { schema, table, grantee, grantor } = s.privilege;
-			// ALL holds every other privilege type, so the statement writes the node of each type.
-			const types = s.privilege.type === 'ALL' ? privilegeTypes : [s.privilege.type];
-			return {
-				writes: types.flatMap((type) => altered('priv', schema || '', table || '', grantee, type)),
-				reads: [
-					...(table ? underTable(schema || 'public', table) : []),
-					nref('role', grantee),
-					// The SQL does not name `grantor`: GRANT omits GRANTED BY, so the current user grants, and REVOKE
-					// never names it. But the DDL key of a privilege holds `grantor`, and the `roles` edge renames it.
-					// If another branch renames that role first, the create delta of GRANT keeps the old name, and
-					// reconstruct finds no privilege under the key of the drop delta of REVOKE and skips the delta.
-					nref('role', grantor),
-				],
-			};
-		}
-
-		default: {
-			// Every statement type of both dialects must have a case above.
-			const unhandled: never = s;
-			throw new Error(`nodesOf: unhandled statement type '${(unhandled as { type: string }).type}'`);
-		}
-	}
-}
+	};
+};
