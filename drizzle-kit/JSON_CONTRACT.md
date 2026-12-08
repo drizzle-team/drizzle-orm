@@ -229,7 +229,7 @@ The example payloads in each variant sub-table show only the `error` object; the
 
 ### `unsupported_schema_change`
 
-`unsupported_schema_change` is emitted by several different push handlers when the schema diff would produce a DDL operation that the target dialect cannot execute or rejects. The `meta.kind` discriminator selects which of the four variants the response carries; the rest of the meta object follows the variant.
+`unsupported_schema_change` is emitted by several push handlers, and by `generate` and `push` for `rename_cycle`, when the schema diff would produce a DDL operation that the target dialect cannot execute or rejects. The `meta.kind` discriminator selects which of the five variants the response carries; the rest of the meta object follows the variant.
 
 | `meta.kind` | Meta keys | Dialect(s) | When it fires |
 |-------------|-----------|------------|---------------|
@@ -237,6 +237,7 @@ The example payloads in each variant sub-table show only the `error` object; the
 | `fk_target_not_unique` | `kind`, `table`, `columns`, `table_to`, `columns_to` | `mysql`, `singlestore` | `CREATE FOREIGN KEY` would be rejected because the referenced columns are neither unique nor a primary key |
 | `rename_blocked_by_check_constraint` | `kind`, `schema`, `table`, `from`, `to` | `mssql` | `sp_rename` of a column would be rejected because the column appears in a `CHECK` constraint |
 | `rename_schema_unsupported` | `kind`, `from`, `to`, `dialect` | `mssql` | A `rename_schema` operation was requested — MSSQL does not support schema rename at all |
+| `rename_cycle` | `kind`, `names` | `postgresql` | Renames or moves take each other's names in a circle, for example a table and a view that swap their names, so no order of the statements works. `names` lists the taken names as `"schema"."name"`. Split the change into two migrations |
 
 Examples:
 

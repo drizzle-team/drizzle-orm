@@ -68,6 +68,7 @@ Ordering above is roughly most-likely-first from `generate` / `push`. Other code
 | `fk_target_not_unique`               | mysql, singlestore | `kind`, `table`, `columns`, `table_to`, `columns_to`            |
 | `rename_blocked_by_check_constraint` | mssql              | `kind`, `schema`, `table`, `from`, `to`                         |
 | `rename_schema_unsupported`          | mssql              | `kind`, `from`, `to`, `dialect: 'mssql'`                        |
+| `rename_cycle`                       | postgresql         | `kind`, `names`                                                 |
 
 When fired:
 
@@ -75,6 +76,7 @@ When fired:
 - `fk_target_not_unique` — `CREATE FOREIGN KEY` is rejected because the referenced columns on `table_to` are neither UNIQUE nor a PRIMARY KEY. Add a UNIQUE on `columns_to` first.
 - `rename_blocked_by_check_constraint` — `sp_rename` of `schema.table.from` is rejected because the column appears in a CHECK constraint. Drop the constraint, rename, recreate the constraint.
 - `rename_schema_unsupported` — MSSQL does not support schema rename at all. Recreate the schema and move objects manually, or keep the old schema name.
+- `rename_cycle` — renamed or moved objects take each other's names in a circle, for example a table and a view that swap their names. `names` lists the taken names. Split the change into two migrations: first rename one object to a free name, then finish the renames.
 
 ## Check errors
 

@@ -9,9 +9,10 @@ import { columnsOfCheck } from '../grammar';
 import { entityDiffer, preserveEntityNames, sortCreateViews } from '../utils';
 import type { SchemaMetadata } from '../utils';
 import { fromJson } from './convertor';
-import type { DiffEntities, ForeignKey, Index, PostgresDDL } from './ddl';
+import type { Column, DiffEntities, ForeignKey, Index, PostgresDDL } from './ddl';
 import { createDDL, tablesFromDDL } from './ddl';
 import { defaults, defaultsCommutative, isSerialType } from './grammar';
+import { type NameStep, orderByFreedNames, relationName, renamesAndMoves } from './rename-order';
 import type { JsonAlterCheck, JsonAlterPrimaryKey, JsonRecreateIndex, JsonStatement } from './statements';
 import { prepareStatement } from './statements';
 
@@ -72,13 +73,10 @@ export const ddlDiff = async (
 	const movedEnums = renamedOrMovedEnums.filter((it) => it.from.schema !== it.to.schema);
 
 	const { created: createdSeqs, deleted: deletedSeqs, renamed: renamedOrMovedSeqs } = await entities.diff('sequences');
-	const renamedSequences = renamedOrMovedSeqs.filter((it) => it.from.name !== it.to.name);
-	const movedSequences = renamedOrMovedSeqs.filter((it) => it.from.schema !== it.to.schema);
 
 	const { created: createdRoles, deleted: deletedRoles, renamed: renamedRoles } = await entities.diff('roles');
 
 	const { created: createdTables, deleted: deletedTables, renamed: orMovedTables } = await entities.diff('tables');
-	const renamedTables = orMovedTables.filter((it) => it.from.name !== it.to.name);
 	const movedTables = orMovedTables.filter((it) => it.from.schema !== it.to.schema);
 
 	// after table renames
@@ -115,8 +113,6 @@ export const ddlDiff = async (
 	const { created: policyCreates, deleted: policyDeletes, renamed: policyRenames } = await entities.diff('policies');
 
 	const { created: createdViews, deleted: deletedViews, renamed: renamedOrMovedViews } = await entities.diff('views');
-	const renamedViews = renamedOrMovedViews.filter((it) => it.from.name !== it.to.name);
-	const movedViews = renamedOrMovedViews.filter((it) => it.from.schema !== it.to.schema);
 
 	// Copies the role order of `ddl1` into a policy of `ddl2` that has the same roles in another order. The
 	// order has no meaning in SQL, and a role rename can change it. Without the copy, the snapshot would store
@@ -135,6 +131,27 @@ export const ddlDiff = async (
 	const alters = all.filter((it): it is Extract<typeof it, { $diffType: 'alter' }> => it.$diffType === 'alter');
 
 	const jsonStatements: JsonStatement[] = [];
+	// Tables, views, sequences, indexes, primary keys and unique constraints share one namespace in a schema. A
+	// rename or a move meets the old names after the schema renames, and the names that earlier statements take:
+	// sequences run first, then the created tables, then the views, then the tables.
+	const schemaNames = new Map(renamedSchemas.map((it) => [it.from.name, it.to.name]));
+	const nameOf = (it: { schema: string; name: string }) => relationName(it.schema, it.name);
+	const namesOf = (ddl: PostgresDDL, schemaOf = (schema: string) => schema) =>
+		[ddl.tables, ddl.views, ddl.sequences, ddl.indexes, ddl.pks, ddl.uniques].flatMap((entities) =>
+			entities.list().map((it) => relationName(schemaOf(it.schema), it.name))
+		);
+	const namesAfter = new Set(namesOf(ddl2));
+	const sequenceNames = new Set([
+		...namesOf(ddl1Copy, (schema) => schemaNames.get(schema) ?? schema),
+		...createdSeqs.map(nameOf),
+	]);
+	const viewNames = new Set([
+		...sequenceNames,
+		...renamedOrMovedSeqs.map((it) => nameOf(it.to)),
+		...createdTables.map(nameOf),
+	]);
+	const tableNames = new Set([...viewNames, ...renamedOrMovedViews.map((it) => nameOf(it.to))]);
+	const nameSteps = new Map<JsonStatement, NameStep<JsonStatement>>();
 
 	/*
 		with new DDL when table gets created with constraints, etc.
@@ -157,15 +174,13 @@ export const ddlDiff = async (
 	const jsonCreateIndexes = indexesCreates.map((index) => prepareStatement('create_index', { index }));
 	// An index of a column this migration drops gets no statement either: DROP COLUMN drops every index that uses the
 	// column, as DROP TABLE drops the indexes of the table
+	const isDroppedWithColumn = (index: Index, col: Column) =>
+		col.schema === index.schema
+		&& col.table === index.table
+		&& index.columns.some((indexCol) => indexCol.value === col.name);
 	const jsonDropIndexes = indexesDeletes
 		.filter(tablesFilter('deleted'))
-		.filter((index) =>
-			!columnsToDelete.some((col) =>
-				col.schema === index.schema
-				&& col.table === index.table
-				&& index.columns.some((indexCol) => indexCol.value === col.name)
-			)
-		)
+		.filter((index) => !columnsToDelete.some((col) => isDroppedWithColumn(index, col)))
 		.map((index) => prepareStatement('drop_index', { index }));
 
 	const jsonRenameIndexes = indexesRenames.map((r) => {
@@ -213,13 +228,6 @@ export const ddlDiff = async (
 		const key = oldSchema ? `"${oldSchema.from.name}"."${table.name}"` : `"${table.schema}"."${table.name}"`;
 		return prepareStatement('drop_table', { table, key });
 	});
-	const jsonRenameTables = renamedTables.map((it) =>
-		prepareStatement('rename_table', {
-			schema: it.from.schema,
-			from: it.from.name,
-			to: it.to.name,
-		})
-	);
 
 	const jsonRenameColumnsStatements = columnRenames.map((it) => prepareStatement('rename_column', it));
 	const jsonDropColumnsStatemets = columnsToDelete.filter(tablesFilter('deleted')).map((it) =>
@@ -354,16 +362,22 @@ export const ddlDiff = async (
 		});
 	});
 
-	const jsonSetTableSchemas = movedTables.map((it) => {
-		const ofTable = { schema: it.to.schema, table: it.to.name };
-		return prepareStatement('move_table', {
-			name: it.to.name, // rename of table comes first
-			from: it.from.schema,
-			to: it.to.schema,
-			indexNames: [...ddl1.indexes.list(ofTable), ...ddl1.pks.list(ofTable), ...ddl1.uniques.list(ofTable)]
-				.map((relation) => relation.name).sort(),
-		});
-	});
+	const [jsonRenameTables, jsonSetTableSchemas] = renamesAndMoves(
+		orMovedTables,
+		{ usualOrder: 'rename-first', namesBefore: tableNames, namesAfter },
+		nameSteps,
+		(_, from, to) => prepareStatement('rename_table', { schema: from.schema, from: from.name, to: to.name }),
+		(it, from, to) => {
+			const ofTable = { schema: it.to.schema, table: it.to.name };
+			return prepareStatement('move_table', {
+				name: from.name,
+				from: from.schema,
+				to: to.schema,
+				indexNames: [...ddl1.indexes.list(ofTable), ...ddl1.pks.list(ofTable), ...ddl1.uniques.list(ofTable)]
+					.map((relation) => relation.name).sort(),
+			});
+		},
+	);
 
 	const jsonCreatedCheckConstraints = checkCreates.filter(tablesFilter('created')).map((it) =>
 		prepareStatement('add_check', { check: it, columns: columnsOfCheck(it.value, ddl2, it.schema, it.table) })
@@ -625,12 +639,12 @@ export const ddlDiff = async (
 
 	const createSequences = createdSeqs.map((it) => prepareStatement('create_sequence', { sequence: it }));
 	const dropSequences = deletedSeqs.map((it) => prepareStatement('drop_sequence', { sequence: it }));
-	// The move runs first, so a sequence that also gets a new name is renamed in its new schema.
-	const moveSequences = movedSequences.map((it) =>
-		prepareStatement('move_sequence', { from: it.from, to: { ...it.to, name: it.from.name } })
-	);
-	const renameSequences = renamedSequences.map((it) =>
-		prepareStatement('rename_sequence', { from: { ...it.from, schema: it.to.schema }, to: it.to })
+	const [renameSequences, moveSequences] = renamesAndMoves(
+		renamedOrMovedSeqs,
+		{ usualOrder: 'move-first', namesBefore: sequenceNames, namesAfter },
+		nameSteps,
+		(it, from, to) => prepareStatement('rename_sequence', { from: { ...it.from, ...from }, to: { ...it.to, ...to } }),
+		(it, from, to) => prepareStatement('move_sequence', { from: { ...it.from, ...from }, to: { ...it.to, ...to } }),
 	);
 	const sequencesAlter = alters.filter((it) => it.entityType === 'sequences');
 	const jsonAlterSequences = sequencesAlter.map((it) =>
@@ -660,19 +674,19 @@ export const ddlDiff = async (
 
 	const jsonDropViews = deletedViews.map((it) => prepareStatement('drop_view', { view: it, cause: null }));
 
-	// The rename runs first, so a view that also moves is renamed in its old schema.
-	const jsonRenameViews = renamedViews.map((it) =>
-		prepareStatement('rename_view', { from: it.from, to: { ...it.to, schema: it.from.schema } })
-	);
-
 	// The move uses the old `materialized`, because the view still has its old kind at the move. A view that
 	// changes its kind is dropped and created later.
-	const jsonMoveViews = movedViews.map((it) =>
-		prepareStatement('move_view', {
-			fromSchema: it.from.schema,
-			toSchema: it.to.schema,
-			view: { ...it.to, materialized: it.from.materialized },
-		})
+	const [jsonRenameViews, jsonMoveViews] = renamesAndMoves(
+		renamedOrMovedViews,
+		{ usualOrder: 'rename-first', namesBefore: viewNames, namesAfter },
+		nameSteps,
+		(it, from, to) => prepareStatement('rename_view', { from: { ...it.from, ...from }, to: { ...it.to, ...to } }),
+		(it, from, to) =>
+			prepareStatement('move_view', {
+				fromSchema: from.schema,
+				toSchema: to.schema,
+				view: { ...it.to, name: from.name, materialized: it.from.materialized },
+			}),
 	);
 
 	const filteredViewAlters = alters.filter((it): it is DiffEntities['views'] => {
@@ -811,6 +825,21 @@ export const ddlDiff = async (
 			})
 		);
 
+	const freesName = (schema: string, name: string) => ({ frees: [relationName(schema, name)], takes: [] });
+	for (const it of jsonDropTables) nameSteps.set(it, freesName(it.table.schema, it.table.name));
+	for (const it of jsonDropViews) nameSteps.set(it, freesName(it.view.schema, it.view.name));
+	for (const it of dropSequences) nameSteps.set(it, freesName(it.sequence.schema, it.sequence.name));
+	for (const it of jsonDropIndexes) nameSteps.set(it, freesName(it.index.schema, it.index.name));
+	for (const it of jsonDropColumnsStatemets) {
+		const indexes = indexesDeletes.filter((index) => isDroppedWithColumn(index, it.column));
+		nameSteps.set(it, { frees: indexes.map((index) => relationName(index.schema, index.name)), takes: [] });
+	}
+	for (const it of jsonDropUniqueConstraints) nameSteps.set(it, freesName(it.unique.schema, it.unique.name));
+	for (const it of jsonDropPrimaryKeys) nameSteps.set(it, freesName(it.pk.schema, it.pk.name));
+	for (const it of [...jsonRenameIndexes, ...jsonRenamePrimaryKey, ...jsonRenamedUniqueConstraints]) {
+		nameSteps.set(it, { frees: [relationName(it.schema, it.from)], takes: [relationName(it.schema, it.to)] });
+	}
+
 	jsonStatements.push(...createSchemas);
 	jsonStatements.push(...renameSchemas);
 	jsonStatements.push(...jsonCreateEnums);
@@ -913,9 +942,11 @@ export const ddlDiff = async (
 	jsonStatements.push(...dropSequences);
 	jsonStatements.push(...dropSchemas);
 
+	const statements = orderByFreedNames(jsonStatements, nameSteps);
+
 	// Asked in the order of the migration, once each statement is final
 	let noTransaction = false;
-	for (const statement of jsonStatements) {
+	for (const statement of statements) {
 		// An index of a table this migration creates: the table is new and empty, and nothing uses it yet, so a plain
 		// CREATE INDEX blocks nothing and the migration keeps its transaction
 		if (
@@ -933,10 +964,10 @@ export const ddlDiff = async (
 		}
 	}
 
-	const { groupedStatements, sqlStatements } = fromJson(jsonStatements);
+	const { groupedStatements, sqlStatements } = fromJson(statements);
 
 	return {
-		statements: jsonStatements,
+		statements,
 		sqlStatements,
 		groupedStatements: groupedStatements,
 		deltas,
