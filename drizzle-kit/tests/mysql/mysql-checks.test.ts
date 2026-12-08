@@ -505,3 +505,58 @@ test('rename table and change the table name in a string literal of a check', as
 	await expect(db.query("INSERT INTO `invoices2` (`name`) VALUES ('literal `invoices2`.');", [])).rejects
 		.toThrowError(/name_check/);
 });
+
+test('rename table with a check that has a quote in a double-quoted string', async () => {
+	const schema1 = {
+		invoices: mysqlTable('invoices', {
+			id: int('id'),
+			name: varchar('name', { length: 100 }),
+		}, (table) => [
+			check('name_check', sql`${table.name} <> "it's" and ${table.id} <> 5 and ${table.name} <> 'z'`),
+		]),
+	};
+	const schema2 = {
+		invoices: mysqlTable('invoices2', {
+			id: int('id'),
+			name: varchar('name', { length: 100 }),
+		}, (table) => [
+			check('name_check', sql`${table.name} <> "it's" and ${table.id} <> 5 and ${table.name} <> 'z'`),
+		]),
+	};
+
+	const { sqlStatements: st } = await diff(schema1, schema2, ['invoices->invoices2']);
+
+	expect(st).toStrictEqual(['RENAME TABLE `invoices` TO `invoices2`;']);
+
+	await push({ db, to: schema1 });
+	for (const it of st) await db.query(it, []);
+
+	await expect(db.query("INSERT INTO `invoices2` (`id`, `name`) VALUES (1, 'it''s');", [])).rejects
+		.toThrowError(/name_check/);
+});
+
+test('rename table and change the table name in a double-quoted string of a check', async () => {
+	const schema1 = {
+		invoices: mysqlTable('invoices', {
+			name: varchar('name', { length: 100 }),
+		}, (table) => [
+			check('name_check', sql`${table.name} <> "x \`invoices\`."`),
+		]),
+	};
+	const schema2 = {
+		invoices: mysqlTable('invoices2', {
+			name: varchar('name', { length: 100 }),
+		}, (table) => [
+			check('name_check', sql`${table.name} <> "x \`invoices2\`."`),
+		]),
+	};
+
+	const { sqlStatements: st } = await diff(schema1, schema2, ['invoices->invoices2']);
+
+	await push({ db, to: schema1 });
+	for (const it of st) await db.query(it, []);
+
+	await db.query("INSERT INTO `invoices2` (`name`) VALUES ('x `invoices`.');", []);
+	await expect(db.query("INSERT INTO `invoices2` (`name`) VALUES ('x `invoices2`.');", [])).rejects
+		.toThrowError(/name_check/);
+});
