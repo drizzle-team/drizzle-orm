@@ -129,7 +129,7 @@ export const familyRule = (profile: FamilyProfile) => {
 		column.name,
 	];
 
-	return (s: FamilyStatement): StatementRule => {
+	const ruleOf = (s: FamilyStatement): StatementRule => {
 		switch (s.type) {
 			// ---- tables ----
 			case 'create_table':
@@ -546,24 +546,18 @@ export const familyRule = (profile: FamilyProfile) => {
 			}
 
 			// ---- views (schema-scoped) ----
-			case 'create_view': {
-				// The SQL names the tables, views and columns that the definition reads.
-				const { tables, views, columns } = 'dependencies' in s
-					? s.dependencies
-					: { tables: [], views: [], columns: [] };
+			case 'create_view':
 				return {
 					target: ['view', s.view.schema, s.view.name],
 					writes: created('view', s.view.schema, s.view.name),
+					// Postgres refuses a type change of a column that a view reads.
 					reads: [
-						...new Set([
-							nref('sch', s.view.schema),
-							...tables.flatMap((it) => underTable(it.schema, it.name)),
-							...views.flatMap((it) => [nref('view', it.schema, it.name), nref('sch', it.schema)]),
-							...columns.map((it) => nref('col', it.schema, it.table, it.name)),
-						]),
+						nref('sch', s.view.schema),
+						...('dependencies' in s ? s.dependencies.columns : []).map((it) =>
+							self('colprop', it.schema, it.table, it.name, 'type')
+						),
 					],
 				};
-			}
 			case 'drop_view':
 			case 'alter_view':
 				return {
@@ -684,5 +678,21 @@ export const familyRule = (profile: FamilyProfile) => {
 				throw new Error(`familyRule: unhandled statement type '${(unhandled as { type: string }).type}'`);
 			}
 		}
+	};
+
+	// The SQL of a statement with `dependencies` names them in a view definition, an index expression or WHERE, a
+	// default, a generated expression or a policy, so a rename or a drop of any of them breaks it.
+	return (s: FamilyStatement): StatementRule => {
+		const rule = ruleOf(s);
+		if (!('dependencies' in s) || !s.dependencies) return rule;
+		const { tables, views, sequences, columns } = s.dependencies;
+		const reads = rule.reads ?? [];
+		const found = new Set([
+			...tables.flatMap((it) => underTable(it.schema, it.name)),
+			...views.flatMap((it) => [nref('view', it.schema, it.name), nref('sch', it.schema)]),
+			...columns.map((it) => nref('col', it.schema, it.table, it.name)),
+			...sequences.flatMap((it) => [nref('seq', it.schema, it.name), nref('sch', it.schema)]),
+		]);
+		return { ...rule, reads: [...reads, ...[...found].filter((it) => !reads.includes(it))] };
 	};
 };

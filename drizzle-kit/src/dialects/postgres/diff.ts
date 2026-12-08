@@ -5,7 +5,7 @@ import { deepStrictEqual } from '../../utils/node-assert/deep-strict-equal';
 import { diffStringArrays } from '../../utils/sequence-matcher';
 import { parse } from '../../utils/when-json-met-bigint';
 import { type Delta, delta, diff } from '../dialect';
-import { columnsOfCheck, dependenciesOfView } from '../grammar';
+import { columnsOfCheck, dependencyReader } from '../grammar';
 import { entityDiffer, preserveEntityNames, sortCreateViews } from '../utils';
 import type { SchemaMetadata } from '../utils';
 import { fromJson } from './convertor';
@@ -171,7 +171,11 @@ export const ddlDiff = async (
 		};
 	};
 
-	const jsonCreateIndexes = indexesCreates.map((index) => prepareStatement('create_index', { index }));
+	const dependencies = dependencyReader(ddl2);
+	const createIndex = (index: Index) =>
+		prepareStatement('create_index', { index, dependencies: dependencies.ofIndex(index) });
+
+	const jsonCreateIndexes = indexesCreates.map(createIndex);
 	// An index of a column this migration drops gets no statement either: DROP COLUMN drops every index that uses the
 	// column, as DROP TABLE drops the indexes of the table
 	const isDroppedWithColumn = (index: Index, col: Column) =>
@@ -215,11 +219,13 @@ export const ddlDiff = async (
 			);
 
 			if (!shouldDrop) {
-				jsonCreateIndexes.push(prepareStatement('create_index', { index }));
+				jsonCreateIndexes.push(createIndex(index));
 				continue;
 			}
 
-			jsonRecreateIndex.push(prepareStatement('recreate_index', { index, diff: idx }));
+			jsonRecreateIndex.push(
+				prepareStatement('recreate_index', { index, diff: idx, dependencies: dependencies.ofIndex(index) }),
+			);
 		}
 	}
 
@@ -242,6 +248,7 @@ export const ddlDiff = async (
 			// see tests: "drizzle-kit/tests/postgres/pg-constraints.test.ts" => "remove/add pk" and below
 			isPK: false, // ddl2.pks.one({ schema: it.schema, table: it.table, columns: [it.name] }) !== null,
 			isCompositePK: pkColumnsBeforeAdd.has(columnKey(it)),
+			dependencies: dependencies.ofTexts(it.schema, it.table, it.default, it.generated?.as),
 		})
 	);
 
@@ -455,7 +462,9 @@ export const ddlDiff = async (
 		}));
 	});
 
-	const jsonCreatePoliciesStatements = policyCreates.map((it) => prepareStatement('create_policy', { policy: it }));
+	const jsonCreatePoliciesStatements = policyCreates.map((it) =>
+		prepareStatement('create_policy', { policy: it, dependencies: dependencies.ofPolicy(it) })
+	);
 	const jsonDropPoliciesStatements = policyDeletes.map((it) => prepareStatement('drop_policy', { policy: it }));
 	const jsonRenamePoliciesStatements = policyRenames.map((it) => prepareStatement('rename_policy', it));
 
@@ -486,11 +495,13 @@ export const ddlDiff = async (
 				return prepareStatement('recreate_policy', {
 					diff: it,
 					policy: to,
+					dependencies: dependencies.ofPolicy(to),
 				});
 			} else {
 				return prepareStatement('alter_policy', {
 					diff: it,
 					policy: to,
+					dependencies: dependencies.ofPolicy(to),
 				});
 			}
 		},
@@ -634,6 +645,7 @@ export const ddlDiff = async (
 				wasEnum,
 				wasSerial,
 				toSerial,
+				dependencies: dependencies.ofTexts(column.schema, column.table, it.default ? column.default : null),
 			});
 		});
 
@@ -668,10 +680,14 @@ export const ddlDiff = async (
 	const dropSchemas = deletedSchemas.map((it) => prepareStatement('drop_schema', it));
 	const renameSchemas = renamedSchemas.map((it) => prepareStatement('rename_schema', it));
 
-	const createTables = tablesFromDDL(createdTables, ddl2).map((table) => prepareStatement('create_table', { table }));
+	const createTables = tablesFromDDL(createdTables, ddl2).map((table) =>
+		prepareStatement('create_table', {
+			table,
+			dependencies: dependencies.ofTexts(table.schema, table.name, ...table.columns.map((it) => it.default)),
+		})
+	);
 
-	const createView = (view: View) =>
-		prepareStatement('create_view', { view, dependencies: dependenciesOfView(view.definition, ddl2) });
+	const createView = (view: View) => prepareStatement('create_view', { view, dependencies: dependencies.ofView(view) });
 	const createViews = createdViews.map(createView);
 
 	const jsonDropViews = deletedViews.map((it) => prepareStatement('drop_view', { view: it, cause: null }));
@@ -780,7 +796,7 @@ export const ddlDiff = async (
 		// one that uses two recreated columns and was found for the other column.
 		for (const index of indexes) {
 			const isListed = jsonCreateIndexes.some((it) => it.index.schema === index.schema && it.index.name === index.name);
-			if (!isListed) jsonCreateIndexes.push({ type: 'create_index', index });
+			if (!isListed) jsonCreateIndexes.push(createIndex(index));
 		}
 
 		const uniques = ddl2.uniques.list({ table: it.table, schema: it.schema, columns: { CONTAINS: it.name } });
@@ -801,6 +817,7 @@ export const ddlDiff = async (
 		return prepareStatement('recreate_column', {
 			diff: it,
 			isPK: ddl2.pks.one({ schema: it.schema, table: it.table, columns: [it.name] }) !== null,
+			dependencies: dependencies.ofTexts(it.schema, it.table, it.$right.default, it.$right.generated?.as),
 		});
 	});
 

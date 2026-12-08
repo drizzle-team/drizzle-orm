@@ -1,5 +1,5 @@
 import type { Simplify } from '../../utils';
-import type { ViewDependencies } from '../grammar';
+import type { Dependencies } from '../grammar';
 import type {
 	CheckConstraint,
 	Column,
@@ -22,6 +22,9 @@ import type {
 export interface JsonCreateTable {
 	type: 'create_table';
 	table: Table;
+	// `dependencies` is optional here and on the statements below, because the convertors call each other
+	// without it. For example, `recreate_index` calls the `create_index` convertor.
+	dependencies?: Dependencies;
 }
 
 export interface JsonDropTable {
@@ -158,11 +161,13 @@ export interface JsonAddColumn {
 	column: Column;
 	isPK: boolean;
 	isCompositePK: boolean;
+	dependencies?: Dependencies;
 }
 
 export interface JsonCreatePolicy {
 	type: 'create_policy';
 	policy: Policy;
+	dependencies?: Dependencies;
 }
 
 export interface JsonDropPolicy {
@@ -187,11 +192,13 @@ export interface JsonAlterPolicy {
 	type: 'alter_policy';
 	diff: DiffEntities['policies'];
 	policy: Policy;
+	dependencies?: Dependencies;
 }
 export interface JsonRecreatePolicy {
 	type: 'recreate_policy';
 	policy: Policy;
 	diff: DiffEntities['policies'];
+	dependencies?: Dependencies;
 }
 
 export interface JsonCreateIndex {
@@ -199,6 +206,7 @@ export interface JsonCreateIndex {
 	index: Index;
 	// used in diff to know if statement is used in concurrent state
 	concurrently?: boolean;
+	dependencies?: Dependencies;
 }
 
 export interface JsonRecreateIndex {
@@ -207,6 +215,7 @@ export interface JsonRecreateIndex {
 	diff: DiffEntities['indexes'];
 	// used in diff to know if statement is used in concurrent state
 	concurrently?: boolean;
+	dependencies?: Dependencies;
 }
 
 export interface JsonCreateFK {
@@ -326,12 +335,14 @@ export interface JsonAlterColumn {
 	wasSerial: boolean;
 	toSerial: boolean;
 	diff: DiffEntities['columns'];
+	dependencies?: Dependencies;
 }
 
 export interface JsonRecreateColumn {
 	type: 'recreate_column';
 	diff: DiffEntities['columns'];
 	isPK: boolean;
+	dependencies?: Dependencies;
 }
 
 export interface JsonAlterColumnSetPrimaryKey {
@@ -370,7 +381,7 @@ export interface JsonRenameSchema {
 export interface JsonCreateView {
 	type: 'create_view';
 	view: View;
-	dependencies: ViewDependencies;
+	dependencies: Dependencies;
 }
 
 export interface JsonDropView {

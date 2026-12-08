@@ -1,5 +1,5 @@
 import { findConflict } from 'src/commutativity/engine';
-import type { ViewDependencies } from 'src/dialects/grammar';
+import type { Dependencies } from 'src/dialects/grammar';
 import type { Column, Privilege } from 'src/dialects/postgres/ddl';
 import type { JsonStatement } from 'src/dialects/postgres/statements';
 import { describe, expect, test } from 'vitest';
@@ -167,11 +167,11 @@ const S = {
 	}),
 	createEnum: (schema: string, name: string) => ({ type: 'create_enum', enum: { schema, name, values: ['a'] } }) as any,
 	// `dependencies` are the tables, views and columns that the definition of the view names.
-	createView: (schema: string, name: string, dependencies: Partial<ViewDependencies> = {}) =>
+	createView: (schema: string, name: string, dependencies: Partial<Dependencies> = {}) =>
 		({
 			type: 'create_view',
 			view: { schema, name },
-			dependencies: { tables: [], views: [], columns: [], ...dependencies },
+			dependencies: { tables: [], views: [], sequences: [], columns: [], ...dependencies },
 		}) as any,
 	createSequence: (schema: string, name: string) => ({ type: 'create_sequence', sequence: { schema, name } }) as any,
 	renameRole: (from: string, to: string) => ({ type: 'rename_role', from: { name: from }, to: { name: to } }) as any,

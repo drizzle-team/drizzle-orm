@@ -40,17 +40,20 @@ const identifier = String.raw`"(?:[^"]|"")+"|[A-Za-z_][\w$]*`;
 
 // The dotted names in a SQL expression, each split into its parts: `"app"."users"` gives ["app", "users"]. The
 // text of a string literal is not a name. SQL folds an unquoted name to lowercase and keeps a quoted name as it
-// is. Keywords and aliases are names here too. A name before `(` calls a function, so it is not a path. A name
-// after `::` or before a string literal is a type, which can be the row type of a table or a view but never a
-// column.
-const pathsIn = (value: string | null) =>
+// is. Keywords and aliases are names here too, unless `isQuotedOnly` keeps only the paths whose parts are all
+// quoted. A name before `(` calls a function, so it is not a path. A name after `::` or before a string literal
+// is a type, which can be the row type of a table or a view but never a column.
+const pathsIn = (value: string | null, isQuotedOnly = false) =>
 	[...(value ?? '').matchAll(new RegExp(`'(?:[^']|'')*'|(?:${identifier})(?:\\s*\\.\\s*(?:${identifier}))*`, 'g'))]
 		.filter(({ 0: path, index, input }) => !path.startsWith("'") && !/^\s*\(/.test(input.slice(index + path.length)))
 		.map(({ 0: path, index, input }) => ({
-			parts: [...path.matchAll(new RegExp(identifier, 'g'))].map(([part]) =>
-				part.startsWith('"') ? part.slice(1, -1).replaceAll('""', '"') : part.toLowerCase()
-			),
+			written: [...path.matchAll(new RegExp(identifier, 'g'))].map(([part]) => part),
 			isType: /::\s*$/.test(input.slice(0, index)) || /^\s*'/.test(input.slice(index + path.length)),
+		}))
+		.filter(({ written }) => !isQuotedOnly || written.every((part) => part.startsWith('"')))
+		.map(({ written, isType }) => ({
+			parts: written.map((part) => part.startsWith('"') ? part.slice(1, -1).replaceAll('""', '"') : part.toLowerCase()),
+			isType,
 		}));
 
 // The columns of table `schema`.`table` that a CHECK expression references. Only names that are real columns
@@ -67,35 +70,109 @@ export const columnsOfCheck = (
 
 type Named = { schema: string; name: string };
 type ColumnNamed = Named & { table: string };
-export type ViewDependencies = { tables: Named[]; views: Named[]; columns: ColumnNamed[] };
+export type Dependencies = { tables: Named[]; views: Named[]; sequences: Named[]; columns: ColumnNamed[] };
+type Text = string | null | undefined;
 
-// The tables, views and table columns of `ddl` that a view definition names. A relation counts when its name
-// ends a path. A bare name resolves through the search path, so it matches in every schema. A column counts only
-// when its table counts. A column qualifier that is not a table of the definition can be an alias, so it matches
-// every table.
-export const dependenciesOfView = (
-	definition: string | null,
-	ddl: { tables: { list: () => Named[] }; views: { list: () => Named[] }; columns: { list: () => ColumnNamed[] } },
-): ViewDependencies => {
-	const names = pathsIn(definition);
+// The lists of a DDL that `dependenciesOf` reads, read one time for all texts. `order` is the position of a column
+// in the column list, so that the result keeps the order of the DDL.
+type DependencySource = {
+	tables: Named[];
+	views: Named[];
+	sequences: Named[];
+	columnsByTable: Map<string, { column: ColumnNamed; order: number }[]>;
+};
+const columnKey = (schema: string, table: string) => JSON.stringify([schema, table]);
+
+// The tables, views, sequences and table columns of `ddl` that SQL texts name. A relation counts when its name
+// ends a path. A bare name resolves through the search path, so it matches in every schema. A sequence counts when
+// a string literal names it in `nextval`, `currval`, `setval` or a `::regclass` cast. A column counts when its
+// table counts or when it belongs to `table`, the table that owns the texts. A column qualifier that is not a
+// table of the texts can be an alias, so it matches every table.
+// Drizzle quotes every name that it writes into the texts of a table, and an unquoted word there can be a
+// function, a type or a keyword with the name of a column. So for such texts only quoted paths count.
+const dependenciesOf = (texts: Text[], ddl: DependencySource, table?: Named): Dependencies => {
+	// Each text is read alone, because a name at the end of one text is not followed by the start of the next.
+	const names = texts.flatMap((text) => pathsIn(text ?? null, table !== undefined));
+	const relationPaths = names.map((it) => it.parts);
 	const paths = names.filter((it) => !it.isType).map((it) => it.parts);
-	const isRelationNamed = ({ schema, name }: Named) =>
-		names.some(({ parts }) => parts.at(-1) === name && (parts.length === 1 || parts.at(-2) === schema));
+	const sequencePaths = texts
+		.flatMap((text) => [
+			...(text ?? '').matchAll(
+				/(\b(?:nextval|currval|setval)\s*\(\s*)?('(?:[^']|'')*')(\s*::\s*regclass\b)?|"(?:[^"]|"")+"/gi,
+			),
+		])
+		.filter(([, call, literal, cast]) => literal && (call || cast))
+		.flatMap(([, , literal]) => pathsIn(literal!.slice(1, -1).replaceAll("''", "'")).map((it) => it.parts));
+	if (relationPaths.length === 0 && sequencePaths.length === 0) {
+		return { tables: [], views: [], sequences: [], columns: [] };
+	}
+	const isNamedIn = (list: string[][]) => ({ schema, name }: Named) =>
+		list.some((path) => path.at(-1) === name && (path.length === 1 || path.at(-2) === schema));
 	const named = ({ schema, name }: Named) => ({ schema, name });
-	const tables = ddl.tables.list().filter(isRelationNamed).map(named);
-	const tableNames = new Set(tables.map((it) => it.name));
-	const columns = ddl.columns.list().filter((column) =>
-		tables.some((it) => it.schema === column.schema && it.name === column.table)
-		&& paths.some((path) =>
-			path.some((it, index) =>
-				it === column.name
-				&& (index === 0 || path[index - 1] === column.table || !tableNames.has(path[index - 1]!))
+	// Each text that names something scans all relations. Group them by name if that shows up in a profile.
+	const tables = ddl.tables.filter(isNamedIn(relationPaths)).map(named);
+	const scope = table && !tables.some((it) => it.schema === table.schema && it.name === table.name)
+		? [...tables, table]
+		: tables;
+	const tableNames = new Set(scope.map((it) => it.name));
+	const columns = scope
+		.flatMap((it) => ddl.columnsByTable.get(columnKey(it.schema, it.name)) ?? [])
+		.filter(({ column }) =>
+			paths.some((path) =>
+				path.some((it, index) =>
+					it === column.name
+					&& (index === 0 || path[index - 1] === column.table || !tableNames.has(path[index - 1]!))
+				)
 			)
 		)
-	);
+		.sort((a, b) => a.order - b.order);
 	return {
 		tables,
-		views: ddl.views.list().filter(isRelationNamed).map(named),
-		columns: columns.map(({ schema, table, name }) => ({ schema, table, name })),
+		views: ddl.views.filter(isNamedIn(relationPaths)).map(named),
+		sequences: ddl.sequences.filter(isNamedIn(sequencePaths)).map(named),
+		columns: columns.map(({ column: { schema, table, name } }) => ({ schema, table, name })),
+	};
+};
+
+// The names of `ddl` in the SQL texts of indexes, policies, views and the objects of a table. `ofTexts` reads the
+// texts of an object of table `schema`.`table`.
+export const dependencyReader = (ddl: {
+	tables: { list: () => Named[] };
+	views: { list: () => Named[] };
+	sequences: { list: () => Named[] };
+	columns: { list: () => ColumnNamed[] };
+}) => {
+	const columnsByTable: DependencySource['columnsByTable'] = new Map();
+	ddl.columns.list().forEach((column, order) => {
+		const key = columnKey(column.schema, column.table);
+		const group = columnsByTable.get(key);
+		if (group) group.push({ column, order });
+		else columnsByTable.set(key, [{ column, order }]);
+	});
+	const source: DependencySource = {
+		tables: ddl.tables.list(),
+		views: ddl.views.list(),
+		sequences: ddl.sequences.list(),
+		columnsByTable,
+	};
+	const ofTexts = (schema: string, table: string, ...texts: Text[]) =>
+		dependenciesOf(texts, source, { schema, name: table });
+	return {
+		ofTexts,
+		ofIndex: (index: {
+			schema: string;
+			table: string;
+			where: Text;
+			columns: { value: string; isExpression: boolean }[];
+		}) =>
+			ofTexts(
+				index.schema,
+				index.table,
+				index.where,
+				...index.columns.filter((it) => it.isExpression).map((it) => it.value),
+			),
+		ofPolicy: (policy: { schema: string; table: string; using: Text; withCheck: Text }) =>
+			ofTexts(policy.schema, policy.table, policy.using, policy.withCheck),
+		ofView: (view: { definition: Text }) => dependenciesOf([view.definition], source),
 	};
 };
