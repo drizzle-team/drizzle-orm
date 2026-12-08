@@ -631,7 +631,8 @@ export const introspectDetails = async (
 			entityType: 'checks',
 			table: check.TC_TABLE_NAME,
 			name: check.TC_CONSTRAINT_NAME,
-			value: check.CHECK_CLAUSE,
+			// MySQL escapes quotes and backslashes of the clause one more time. MariaDB, which has TABLE_NAME, does not.
+			value: check.TABLE_NAME === undefined ? check.CHECK_CLAUSE.replace(/\\(.)/gs, '$1') : check.CHECK_CLAUSE,
 		}));
 	progressCallback('checks', checks.length, 'done');
 
