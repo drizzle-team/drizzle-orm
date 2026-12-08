@@ -525,7 +525,12 @@ export const familyRule = (profile: FamilyProfile) => {
 			case 'alter_sequence':
 				return {
 					target: ['sequence', s.sequence.schema, s.sequence.name],
-					writes: (s.type === 'alter_sequence' ? altered : created)('seq', s.sequence.schema, s.sequence.name),
+					writes: [
+						...(s.type === 'alter_sequence' ? altered : created)('seq', s.sequence.schema, s.sequence.name),
+						// Only CREATE SEQUENCE checks the type names. A later CREATE TYPE, a rename or a move can
+						// still give a sequence and a type one name.
+						...(s.type === 'create_sequence' ? [name('type', s.sequence.schema, s.sequence.name)] : []),
+					],
 					reads: [nref('sch', s.sequence.schema)],
 					idempotent: s.type === 'alter_sequence',
 				};

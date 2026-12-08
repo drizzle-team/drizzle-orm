@@ -1,12 +1,19 @@
 import { type Delta, parseEntityKey } from '../../dialects/dialect';
 import { createDDL, type Index } from '../../dialects/postgres/ddl';
 import {
+	Boolean,
+	Custom,
 	defaultNameForIndex,
 	defaultNameForPK,
 	defaultNameForUnique,
 	defaults,
+	Enum,
+	Json,
+	Jsonb,
+	type SqlType,
 	trimDefaultValueSuffix,
 	trimTimestampPrecisionSpace,
+	typeFor,
 } from '../../dialects/postgres/grammar';
 import type {
 	AnyDeltaPostgresSnapshot,
@@ -23,6 +30,7 @@ import type {
 	TableV5,
 } from '../../dialects/postgres/snapshot';
 import { getOrNull } from '../../dialects/utils';
+import { type ArrayValue, parseArray } from '../../utils/parse-pgarray';
 
 // The snapshot format that drizzle-kit writes and reads. A new format bumps it and adds its step to
 // `upToLatest` in versions.ts, which converts every older snapshot of format 9 or later.
@@ -75,6 +83,33 @@ export const upToV10 = (snapshots: (PostgresSnapshotV9 | PostgresSnapshot)[]): P
 // API passes this check too, because it holds the same two lists.
 export const isSnapshotV8 = (it: Record<string, any>): it is PostgresSnapshotV8 =>
 	Array.isArray(it.ddl) && Array.isArray(it.prevIds);
+
+// drizzle-orm 0.x writes every string of an array default in double quotes and booleans as `true`, as in
+// `'{"a","b"}'`. The current drizzle-orm writes `'{a,b}'` and `'{t}'`, so the elements are written again with the
+// current grammar. A json or jsonb default already matches, and the old string of a custom type does not keep its
+// values, so these defaults stay as they are. So does a default in another form than the old serializer writes, for
+// example `'{1, 2}'` or `'{1 day}'`, because only a `sql` default gives it. A `sql` default in the same form as a
+// value array, such as `'{"a","b"}'`, cannot be told apart and is rewritten too.
+const upgradeArrayDefault = (value: string, type: SqlType, dimensions: number) => {
+	if (dimensions === 0 || [Json, Jsonb, Custom].includes(type) || !/^'\{.*\}'$/s.test(value)) {
+		return trimDefaultValueSuffix(value);
+	}
+	const toValue = (it: ArrayValue): unknown => {
+		if (Array.isArray(it)) return it.map(toValue);
+		if (type !== Boolean) return it;
+		if (it === 'true' || it === 'false') return it === 'true';
+		throw new Error(`The old serializer does not write the boolean '${it}'`);
+	};
+	const toOldString = (it: ArrayValue): string =>
+		Array.isArray(it) ? `{${it.map(toOldString).join(',')}}` : type === Boolean ? String(it) : `"${it}"`;
+	try {
+		const parsed = parseArray(value.slice(1, -1));
+		if (toOldString(parsed) !== value.slice(1, -1)) return value;
+		return type.defaultArrayFromDrizzle(parsed.map(toValue), dimensions) ?? value;
+	} catch {
+		return value;
+	}
+};
 
 export const upToV8 = (
 	it: Record<string, any>,
@@ -173,7 +208,13 @@ export const upToV8 = (
 					: null,
 				default: typeof column.default === 'undefined'
 					? null
-					: trimDefaultValueSuffix(String(column.default)),
+					: upgradeArrayDefault(
+						String(column.default),
+						typeFor(fixedType, false) === Custom && Object.values(json.enums).some((it) => it.name === baseType)
+							? Enum
+							: typeFor(fixedType, false),
+						dimensions,
+					),
 			});
 		}
 

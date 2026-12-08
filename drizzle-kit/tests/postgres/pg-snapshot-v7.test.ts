@@ -16,6 +16,8 @@ import * as s07 from './snapshots/schema07';
 import * as s07new from './snapshots/schema07new';
 import * as s08 from './snapshots/schema08';
 import * as s08new from './snapshots/schema08new';
+import * as s09 from './snapshots/schema09';
+import * as s09new from './snapshots/schema09new';
 
 // @vitest-environment-options {"max-concurrency":1}
 let _: TestDatabase;
@@ -161,4 +163,11 @@ test('s08. the first diff after the upgrade keeps checks and index `where` with 
 	const { sqlStatements: st } = await diff(fromEntities(snapshot.ddl), s08new, []);
 
 	expect(st).toStrictEqual([]);
+});
+
+// v7 stored array defaults with every string in double quotes and booleans as `true`, as in `'{"a","b"}'`. Generate
+// renders `'{a,b}'` and `'{t,f}'`, so the first generate after `drizzle-kit up` set every such default again.
+test('s09. array defaults of text, boolean, uuid, enum and other types', async () => {
+	const res = await diffSnapshotV7(db, s09new, s09);
+	expect(res.all).toStrictEqual([]);
 });

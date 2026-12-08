@@ -174,6 +174,19 @@ test('an index and a table that take one name conflict', async () => {
 	await expect(flow.migrate('main', {})).rejects.toThrow('Failed query: CREATE TABLE "tags"');
 });
 
+test('a sequence and an enum that take one name conflict', async () => {
+	const users = pgTable('users', { id: integer() });
+	const { flow } = await forkFlow({
+		base: { users },
+		branches: [[step({ users, status: pgEnum('status', ['on']) })], [step({ users, status: pgSequence('status') })]],
+	});
+
+	const result = await flow.check('main');
+
+	expect(result).toMatchObject({ status: 'conflicts', folders: ['20260101120002_a', '20260101120003_b'] });
+	await expect(flow.migrate('main', {})).rejects.toThrow('Failed query: CREATE SEQUENCE "public"."status"');
+});
+
 test('a new view conflicts with a rename of the table that its definition reads', async () => {
 	const users = pgTable('users', { email: text() });
 	const accounts = pgTable('accounts', { email: text() });
