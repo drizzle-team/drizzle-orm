@@ -2,8 +2,9 @@
 // snapshot reconstructs to the schema that wrote it, before and after `up`.
 
 import type { Hint } from 'src/cli/hints';
+import { deltaFormatDialects } from 'src/migrations/registry';
 import { describe, expect, test } from 'vitest';
-import { dialects, type TestSchema } from './migration-flow';
+import { createFlow, type TestSchema } from './migration-flow';
 
 // A seeded generator of migration histories. Each history is a chain of schemas that add and drop columns and
 // add one index, and the test checks that every snapshot reconstructs to the schema that wrote it, before and
@@ -38,23 +39,23 @@ const hints: Hint[] = [{
 	value: false,
 }];
 
-describe.each(dialects)('migration fuzz for $name', (dialect) => {
+describe.each(deltaFormatDialects)('migration fuzz for %s', (dialect) => {
 	for (const seed of [1, 2, 3, 4, 5]) {
 		test(`history from seed ${seed} reconstructs every state`, async () => {
-			const flow = dialect.createFlow();
+			const flow = createFlow(dialect);
 			const history = states(seed, 6);
 			const folders: string[] = [];
 			for (const state of history) folders.push((await flow.generate('main', state, { hints })).folder);
 
 			for (const [idx, folder] of folders.entries()) {
-				expect(flow.state('main', folder), folder).toStrictEqual(flow.schemaState(history[idx]));
+				expect(flow.state('main', folder), folder).toStrictEqual(await flow.schemaState(history[idx]));
 			}
 			expect(flow.leaves('main')).toStrictEqual([folders[folders.length - 1]]);
 		});
 	}
 
 	test(`up rebuilds every state of a converted history`, async () => {
-		const flow = dialect.createFlow();
+		const flow = createFlow(dialect);
 		const history = states(11, 4);
 		const folders: string[] = [];
 		for (const state of history) folders.push((await flow.generate('main', state, { hints })).folder);

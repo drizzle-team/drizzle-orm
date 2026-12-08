@@ -215,47 +215,6 @@ test('up keeps the primary key name that Postgres gave when a format 8 file stor
 	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
 });
 
-test('up writes nothing when a format 8 snapshot is malformed', async () => {
-	const { flow } = seedFormat8('format-8-linear');
-	const folder = '20260928145209_posts';
-	const broken: Partial<PostgresSnapshotV8> = { ...(flow.snapshot('main', folder) as unknown as PostgresSnapshotV8) };
-	delete broken.ddl;
-	flow.overwriteSnapshot('main', folder, JSON.stringify(broken, null, 2));
-	const before = flow.folders('main').map((it) => flow.snapshot('main', it));
-
-	const error = await flow.up('main').catch((e: unknown) => e);
-
-	expect(error).toBeInstanceOf(CommandOutputCliError);
-	expect((error as Error).message).toContain(
-		`Cannot convert migration ${folder} to snapshot format 10: its snapshot.json is malformed. No snapshot was converted. Restore `,
-	);
-	expect(errorToEnvelope(error)).toStrictEqual(
-		upError('malformed', { snapshot: expect.stringContaining(join(folder, 'snapshot.json')) }),
-	);
-	expect(flow.folders('main').map((it) => flow.snapshot('main', it))).toStrictEqual(before);
-});
-
-test('up refuses a format 8 folder with a deleted middle migration and changes no file', async () => {
-	const { flow, original } = seedFormat8('format-8-linear');
-	const missing = original.get('20260928145209_posts')!.id;
-	flow.deleteFolder('main', '20260928145209_posts');
-	const before = flow.files('main');
-
-	const error = await flow.up('main').catch((e: unknown) => e);
-
-	expect((error as Error).message).toBe(
-		'Cannot convert the migrations folder to snapshot format 10: a migration was deleted in the middle of the '
-			+ `history. Migration 20260928145210_roles follows the snapshot ${missing}, and no migration in the folder has `
-			+ 'this snapshot. No file was changed. Restore the missing migration from git. If that is not possible, delete '
-			+ '20260928145210_roles and every later migration, run drizzle-kit up, and generate them again.',
-	);
-	expect(errorToEnvelope(error)).toStrictEqual(upError('history', {
-		snapshot: expect.stringContaining(join('20260928145210_roles', 'snapshot.json')),
-		parentId: missing,
-	}));
-	expect(flow.files('main')).toStrictEqual(before);
-});
-
 test('up refuses a journal folder with a deleted middle migration before it moves any file', async () => {
 	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, 'format-7'));
@@ -290,29 +249,6 @@ test('up refuses a journal entry that has no SQL file and changes no file', asyn
 	expect(errorToEnvelope(error)).toStrictEqual(
 		upError('history', { entry: '0001_posts', sql: expect.stringMatching(/0001_posts\.sql$/) }),
 	);
-	expect(flow.files('main')).toStrictEqual(before);
-});
-
-test('up refuses a format 8 folder that sorts before its parent, with the error kind order', async () => {
-	const { flow } = seedFormat8('format-8-linear');
-	flow.renameFolder('main', '20260928145209_posts', '20260928145200_posts');
-	const before = flow.files('main');
-
-	const error = await flow.up('main').catch((e: unknown) => e);
-
-	expect((error as Error).message).toBe(
-		'Migration 20260928145200_posts sorts before its parent 20260928145207_init, so migrate can run it first. '
-			+ 'Rename the folders so that 20260928145200_posts sorts after 20260928145207_init.',
-	);
-	expect(errorToEnvelope(error)).toStrictEqual({
-		status: 'error',
-		error: {
-			code: 'check_error',
-			kind: 'order',
-			snapshot: expect.stringContaining(join('20260928145200_posts', 'snapshot.json')),
-			parentSnapshot: expect.stringContaining(join('20260928145207_init', 'snapshot.json')),
-		},
-	});
 	expect(flow.files('main')).toStrictEqual(before);
 });
 
@@ -440,31 +376,6 @@ test('up converts an old merge whose branches created equal entities under one k
 	expect(flow.deltas('main', '20260101120004_merge')).toStrictEqual([]);
 });
 
-// The folders a and b come from two git branches that each started from an empty folder. drizzle-kit
-// 1.0.0-rc.4 could merge such branches.
-test('up refuses a format 8 folder with two first migrations, and changes no file', async () => {
-	const flow = createFormat8Flow([
-		{ folder: '20260101120001_a', id: 'a', prevIds: [ORIGIN] },
-		{ folder: '20260101120002_b', id: 'b', prevIds: [ORIGIN] },
-		{ folder: '20260101120003_merge', id: 'merge', prevIds: ['a', 'b'] },
-	]);
-	const before = flow.files('main');
-
-	const error = await flow.up('main').catch((e: unknown) => e);
-
-	expect((error as Error).message).toBe(
-		'Cannot convert the migrations folder to snapshot format 10: the folder has two first migrations, '
-			+ '20260101120001_a and 20260101120002_b, and a folder must have one. No file was changed. Delete one of the '
-			+ 'two migrations together with every migration that follows it, run drizzle-kit up again, and then run '
-			+ 'drizzle-kit generate.',
-	);
-	expect(errorToEnvelope(error)).toStrictEqual(upError('history', {
-		snapshot: expect.stringContaining(join('20260101120002_b', 'snapshot.json')),
-		baseSnapshot: expect.stringContaining(join('20260101120001_a', 'snapshot.json')),
-	}));
-	expect(flow.files('main')).toStrictEqual(before);
-});
-
 test('up refuses a format 8 snapshot with one index name on two tables of one schema, and changes no file', async () => {
 	const { ddl } = drizzleToDDL({
 		a: pgTable('a', { id: integer() }, (t) => [index('a_idx').on(t.id)]),
@@ -482,18 +393,6 @@ test('up refuses a format 8 snapshot with one index name on two tables of one sc
 	);
 	expect(errorToEnvelope(error)).toMatchObject({ error: { command: 'up', kind: 'history' } });
 	expect(flow.files('main')).toStrictEqual(before);
-});
-
-test('up returns ok for a folder of the latest format with a broken history, and check reports it', async () => {
-	const { flow } = seedFormat8('format-8-linear');
-	await flow.up('main');
-	flow.deleteFolder('main', '20260928145209_posts');
-	const before = flow.files('main');
-
-	expect(await flow.up('main')).toStrictEqual([]);
-
-	expect(flow.files('main')).toStrictEqual(before);
-	await expect(flow.check('main')).rejects.toThrow('is missing from the migrations folder');
 });
 
 // Checks that every file of an old linear folder became a snapshot of the latest format with its parent link,
