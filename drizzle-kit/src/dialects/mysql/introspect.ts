@@ -53,6 +53,7 @@ type QueryCallback = (id: string, rows: Record<string, unknown>[], error: Error 
 
 const sqlString = (value: string) => `'${escapeForSqlDefault(value)}'`;
 const sqlList = (values: Iterable<string>) => [...values].map(sqlString).join(',');
+const sqlIdentifier = (value: string) => `\`${value.replaceAll('`', '``')}\``;
 // The batches go by name. Names are compared and ordered as bytes: the collation of INFORMATION_SCHEMA can ignore
 // case and accents, and names it takes for equal, such as `Users` and `users`, would end one batch and be skipped by
 // the next.
@@ -637,15 +638,31 @@ export const introspectDetails = async (
 	// VIEWS
 
 	const columnsByTable = groupBy(columnsList, (it) => it.TABLE_NAME);
+	// A view dropped after the VIEWS query fails its SHOW CREATE VIEW. It is left out, as if it was gone before:
+	// on-demand callers report it as not found. Any other error is thrown.
 	const createStatements = await Promise.all(
 		viewsList.map((view) =>
-			db.query(`SHOW CREATE VIEW  \`${schema}\`.\`${view.TABLE_NAME}\`;`).then(([it]) => it as Record<string, string>)
+			db.query(`SHOW CREATE VIEW ${sqlIdentifier(schema)}.${sqlIdentifier(view.TABLE_NAME)};`).then(
+				([it]) => it as Record<string, string>,
+				async (err) => {
+					const [stillThere] = await db.query(
+						`SELECT 1 FROM INFORMATION_SCHEMA.VIEWS
+						WHERE TABLE_SCHEMA = ${schemaSQL} AND CAST(TABLE_NAME AS BINARY) = CAST(${
+							sqlString(view.TABLE_NAME)
+						} AS BINARY);`,
+					);
+					if (stillThere) throw err;
+					return null;
+				},
+			)
 		),
 	);
 
 	const views: View[] = [];
 	const viewColumns: ViewColumn[] = [];
 	for (const [i, view] of viewsList.entries()) {
+		const createStatement = createStatements[i];
+		if (!createStatement) continue;
 		const name = view.TABLE_NAME;
 		const definition = view.VIEW_DEFINITION;
 		const checkOption = view.CHECK_OPTION;
@@ -656,7 +673,7 @@ export const introspectDetails = async (
 
 		const sqlSecurity = view.SECURITY_TYPE.toLowerCase() as 'definer' | 'invoker';
 
-		const algorithmMatch = createStatements[i]!['Create View']!.match(/ALGORITHM=([^ ]+)/);
+		const algorithmMatch = createStatement['Create View']!.match(/ALGORITHM=([^ ]+)/);
 		const algorithm = algorithmMatch ? algorithmMatch[1]!.toLowerCase() : null;
 
 		for (const column of columnsByTable.get(name) ?? []) {

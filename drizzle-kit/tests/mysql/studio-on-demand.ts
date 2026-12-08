@@ -264,6 +264,41 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		expect(loaded.referencingFks.map((it) => [it.table, it.name])).toStrictEqual([['back\\slash', "f'k"]]);
 	});
 
+	test('views with backticks in their names are read', async () => {
+		await db.query('CREATE TABLE items (id int);');
+		await db.query('CREATE VIEW `tick``ed` AS SELECT id FROM items;');
+		const catalog = await introspectCatalog(db, schema);
+		const loaded = await introspectDetails(db, catalog, [{ name: 'tick`ed' }]);
+
+		expect(loaded.notFound).toStrictEqual([]);
+		expect(loaded.views.map((it) => it.name)).toStrictEqual(['tick`ed']);
+		expect(loaded.viewColumns.map((it) => [it.view, it.name])).toStrictEqual([['tick`ed', 'id']]);
+		expect((await whole()).views).toStrictEqual(loaded.views);
+	});
+
+	test('a view dropped after the views are listed is in notFound, and the others are read', async () => {
+		await db.query('CREATE TABLE items (id int);');
+		await db.query('CREATE VIEW kept AS SELECT id FROM items;');
+		await db.query('CREATE VIEW dropped AS SELECT id FROM items;');
+		const catalog = await introspectCatalog(db, schema);
+
+		// drops the view between the VIEWS query and its SHOW CREATE VIEW
+		const dropping: DB = {
+			query: async (sql, params) => {
+				const rows = await db.query(sql, params);
+				if (sql.includes('INFORMATION_SCHEMA.VIEWS') && sql.includes('VIEW_DEFINITION')) {
+					await db.query('DROP VIEW dropped;');
+				}
+				return rows;
+			},
+		};
+		const loaded = await introspectDetails(dropping, catalog, [{ name: 'kept' }, { name: 'dropped' }]);
+
+		expect(loaded.views.map((it) => it.name)).toStrictEqual(['kept']);
+		expect(loaded.viewColumns.map((it) => it.view)).toStrictEqual(['kept']);
+		expect(loaded.notFound).toStrictEqual([{ name: 'dropped' }]);
+	});
+
 	// MariaDB lists views with no CREATE_TIME, which once left them without columns
 	test('views have their columns', async () => {
 		await db.query(`CREATE TABLE items (id int NOT NULL, price int);`);
