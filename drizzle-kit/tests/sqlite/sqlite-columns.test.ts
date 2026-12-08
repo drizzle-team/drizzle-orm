@@ -1,4 +1,3 @@
-import { postponed } from '@drizzle/test-utils';
 import { sql } from 'drizzle-orm';
 import {
 	AnySQLiteColumn,
@@ -661,9 +660,8 @@ test('dropped, added unique index', async (t) => {
 	expect(phints).toStrictEqual(hints0);
 });
 
-// DROP TABLE of a recreated table already removes its indexes, so a DROP INDEX that comes after it has to
-// tolerate the index being gone
-test.skipIf(postponed)('recreate table and drop its index in the same diff', async () => {
+// DROP TABLE of a recreated table already removes its indexes, so the diff drops none of them
+test('recreate table and drop its index in the same diff', async () => {
 	const schema1 = {
 		users: sqliteTable('users', {
 			id: integer('id').primaryKey({ autoIncrement: true }),
@@ -679,6 +677,7 @@ test.skipIf(postponed)('recreate table and drop its index in the same diff', asy
 	};
 
 	const { sqlStatements: st } = await diff(schema1, schema2, []);
+	expect(st.filter((it) => it.startsWith('DROP INDEX'))).toStrictEqual([]);
 
 	// the generated migration runs on a database that has the first schema
 	await push({ db, to: schema1 });

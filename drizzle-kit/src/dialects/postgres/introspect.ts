@@ -64,48 +64,74 @@ import { canonicalParams, proceduresEnabled, type UnsupportedProcedure } from '.
 // So they are written out, a list as a typed array: a OPERATOR(pg_catalog.=) ANY ('{r,p}'::pg_catalog."char"[])
 // instead of a IN ('r', 'p'). The array is typed so pg_catalog.= matches it exactly, without an implicit cast.
 
-export const fromDatabase = async (
+type ProgressCallback = (stage: IntrospectStage, count: number, status: IntrospectStatus) => void;
+type QueryCallback = (id: string, rows: Record<string, unknown>[], error: Error | null) => void;
+
+type Namespace = {
+	oid: number | string;
+	name: string;
+};
+
+// A table, partitioned table, view or materialized view, as `introspectCatalog` lists it.
+export type TableListItem = {
+	oid: number | string;
+	schema: string;
+	name: string;
+	/* r - table, p - partitioned table, v - view, m - materialized view */
+	kind: 'r' | 'p' | 'v' | 'm';
+	accessMethod: number | string;
+	options: string[] | null;
+	rlsEnabled: boolean;
+	tablespaceid: number | string;
+
+	partitionBy: string | null; // partitioned table definition (e.g. RANGE (column1, column2))
+	partitionsCount: number; // number of direct partitions of a partitioned table
+};
+
+type EnumListItem = {
+	oid: number | string;
+	name: string;
+	schema: string;
+	arrayTypeId: number | string;
+	ordinality: number;
+	value: string;
+};
+
+type SequenceListItem = {
+	schema: string;
+	oid: number | string;
+	name: string;
+	startWith: string;
+	minValue: string;
+	maxValue: string;
+	incrementBy: string;
+	cycle: boolean;
+	cacheSize: number;
+	isOwned: boolean; // true when a column owns the sequence: serial or identity
+};
+
+/**
+ * The cheap part of introspection: schemas, the list of tables and views, enums and sequences.
+ * `relations` is the input of `introspectDetails`, which fetches columns, constraints, indexes and so on.
+ * `filter` drops schemas, tables and views here already, so their details are never fetched.
+ * The enums and sequences of all schemas stay in the lookups: a column can use an enum of a filtered-out schema.
+ */
+export const introspectCatalog = async (
 	db: DB,
 	filter: EntityFilter = () => true,
-	progressCallback: (
-		stage: IntrospectStage,
-		count: number,
-		status: IntrospectStatus,
-	) => void = () => {},
-	queryCallback: (
-		id: string,
-		rows: Record<string, unknown>[],
-		error: Error | null,
-	) => void = () => {},
-	// studio does not show procedures, so it skips their query
-	options: { procedures?: boolean } = {},
-): Promise<InterimSchema & { tables: TableWithPartition[] }> => {
+	progressCallback: ProgressCallback = () => {},
+	queryCallback: QueryCallback = () => {},
+) => {
 	const schemas: Schema[] = [];
 	const enums: Enum[] = [];
 	const tables: TableWithPartition[] = [];
-	const columns: InterimColumn[] = [];
-	const indexes: InterimIndex[] = [];
-	const pks: PrimaryKey[] = [];
-	const fks: ForeignKey[] = [];
-	const uniques: UniqueConstraint[] = [];
-	const checks: CheckConstraint[] = [];
 	const sequences: Sequence[] = [];
-	const roles: Role[] = [];
-	const policies: Policy[] = [];
-	const privileges: Privilege[] = [];
-	const views: View[] = [];
-	const viewColumns: ViewColumn[] = [];
 
 	// type OP = {
 	// 	oid: number | string;
 	// 	name: string;
 	// 	default: boolean;
 	// };
-
-	type Namespace = {
-		oid: number | string;
-		name: string;
-	};
 
 	// ! Use `pg_catalog` for system tables, functions and operators (Prevent security vulnerabilities - overwriting system tables, functions and operators)
 	// ! Do not use `::regnamespace::text` to get schema name, because it does not work with schemas that have uppercase letters (e.g. MySchema -> "MySchema")
@@ -177,24 +203,9 @@ export const fromDatabase = async (
 
 	// TABLES
 
-	type TableListItem = {
-		oid: number | string;
-		schema: string;
-		name: string;
-		/* r - table, p - partitioned table, v - view, m - materialized view */
-		kind: 'r' | 'p' | 'v' | 'm';
-		accessMethod: number | string;
-		options: string[] | null;
-		rlsEnabled: boolean;
-		tablespaceid: number | string;
-		definition: string | null;
-
-		partitionBy: string | null; // partitioned table definition (e.g. RANGE (column1, column2))
-		partitionsCount: number; // number of direct partitions of a partitioned table
-	};
 	progressCallback('tables', 0, 'fetching');
-	const tablesList = filteredNamespacesArraySQL
-		? await db
+	const tablesQuery = filteredNamespacesArraySQL
+		? db
 			.query<TableListItem>(`
 			SELECT
 				pg_class.oid,
@@ -205,11 +216,6 @@ export const fromDatabase = async (
 				pg_class.reloptions::text[] as "options",
 				pg_class.reltablespace as "tablespaceid",
 				pg_class.relrowsecurity AS "rlsEnabled",
-				CASE
-					WHEN pg_class.relkind OPERATOR(pg_catalog.=) 'v' OR pg_class.relkind OPERATOR(pg_catalog.=) 'm'
-						THEN pg_catalog.pg_get_viewdef(pg_class.oid, true)
-					ELSE null
-				END as "definition",
 				CASE
 					WHEN pg_class.relkind OPERATOR(pg_catalog.=) 'p'
 						THEN pg_catalog.pg_get_partkeydef(pg_class.oid)
@@ -241,45 +247,6 @@ export const fromDatabase = async (
 			})
 		: [] as TableListItem[];
 
-	const viewsList = tablesList.filter((it) => {
-		it.schema = trimChar(it.schema, '"'); // when camel case name e.x. mySchema -> it gets wrapped to "mySchema"
-		return it.kind === 'v' || it.kind === 'm';
-	});
-
-	const filteredTables = tablesList.filter((it) => {
-		it.schema = trimChar(it.schema, '"'); // when camel case name e.x. mySchema -> it gets wrapped to "mySchema"
-		return it.kind === 'r' || it.kind === 'p';
-	});
-
-	const filteredTableIds = filteredTables.map((it) => it.oid);
-	const viewsIds = viewsList.map((it) => it.oid);
-	const filteredViewsAndTableIds = [...filteredTableIds, ...viewsIds];
-
-	const filterByTableIds = filteredTableIds.length > 0 ? `'{${filteredTableIds.join(',')}}'::pg_catalog.oid[]` : '';
-	const filterByTableAndViewIds = filteredViewsAndTableIds.length > 0
-		? `'{${filteredViewsAndTableIds.join(',')}}'::pg_catalog.oid[]`
-		: '';
-
-	for (const table of filteredTables) {
-		tables.push({
-			entityType: 'tables',
-			schema: trimChar(table.schema, "'"),
-			name: table.name,
-			isRlsEnabled: table.rlsEnabled,
-			partitionBy: table.partitionBy,
-			partitionsCount: Number(table.partitionsCount),
-		});
-	}
-	progressCallback('tables', tables.length, 'done');
-
-	type EnumListItem = {
-		oid: number | string;
-		name: string;
-		schema: string;
-		arrayTypeId: number | string;
-		ordinality: number;
-		value: string;
-	};
 	progressCallback('enums', 0, 'fetching');
 	const enumsQuery = filteredNamespacesArraySQL
 		? db
@@ -307,39 +274,6 @@ export const fromDatabase = async (
 			})
 		: [] as EnumListItem[];
 
-	// defaults of table columns, serials are detected from them too, adrelid = tableid
-	const defaultsQuery = db
-		.query<{
-			tableId: number | string;
-			ordinality: number;
-			expression: string;
-		}>(`SELECT
-				adrelid as "tableId",
-				adnum as "ordinality",
-				pg_catalog.pg_get_expr(adbin, adrelid) as "expression"
-			FROM
-				pg_catalog.pg_attrdef
-			WHERE ${filterByTableIds ? ` adrelid OPERATOR(pg_catalog.=) ANY (${filterByTableIds})` : 'false'}
-		`).then((rows) => {
-			queryCallback('defaults', rows, null);
-			return rows;
-		}).catch((err) => {
-			queryCallback('defaults', [], err);
-			throw err;
-		});
-
-	type SequenceListItem = {
-		schema: string;
-		oid: number | string;
-		name: string;
-		startWith: string;
-		minValue: string;
-		maxValue: string;
-		incrementBy: string;
-		cycle: boolean;
-		cacheSize: number;
-		isOwned: boolean; // true when a column owns the sequence: serial or identity
-	};
 	const sequencesQuery = filteredNamespacesArraySQL
 		? db.query<SequenceListItem>(`SELECT 
 			nspname as "schema",
@@ -373,78 +307,223 @@ export const fromDatabase = async (
 			})
 		: [] as SequenceListItem[];
 
-	// I'm not yet aware of how we handle policies down the pipeline for push,
-	// and since postgres does not have any default policies, we can safely fetch all of them for now
-	// and filter them out in runtime, simplifying filterings
-	progressCallback('policies', 0, 'fetching');
-	const policiesQuery = db.query<
-		{
-			schema: string;
-			table: string;
-			name: string;
-			as: Policy['as'];
-			to: string | string[];
-			for: Policy['for'];
-			using: string | undefined | null;
-			withCheck: string | undefined | null;
+	// enums and sequences need only the namespaces, so they run together with the table list
+	const [tablesList, enumsList, sequencesList] = await Promise.all([tablesQuery, enumsQuery, sequencesQuery]);
+
+	for (const it of tablesList) {
+		it.schema = trimChar(it.schema, '"'); // when camel case name e.x. mySchema -> it gets wrapped to "mySchema"
+	}
+	const relations = tablesList.filter((it) =>
+		filter({
+			type: 'table',
+			schema: it.kind === 'r' || it.kind === 'p' ? trimChar(it.schema, "'") : it.schema,
+			name: it.name,
+		})
+	);
+
+	for (const table of relations.filter((it) => it.kind === 'r' || it.kind === 'p')) {
+		tables.push({
+			entityType: 'tables',
+			schema: trimChar(table.schema, "'"),
+			name: table.name,
+			isRlsEnabled: table.rlsEnabled,
+			partitionBy: table.partitionBy,
+			partitionsCount: Number(table.partitionsCount),
+		});
+	}
+	progressCallback('tables', tables.length, 'done');
+
+	const groupedEnums = enumsList.reduce((acc, it) => {
+		if (!(it.oid in acc)) {
+			acc[it.oid] = {
+				oid: it.oid,
+				schema: it.schema,
+				name: it.name,
+				values: [it.value],
+			};
+		} else {
+			acc[it.oid].values.push(it.value);
 		}
-	>(`SELECT 
-			schemaname as "schema", 
-			tablename as "table", 
-			policyname as "name", 
-			permissive as "as", 
-			roles as "to", 
-			cmd as "for", 
-			qual as "using", 
-			with_check as "withCheck" 
-		FROM pg_catalog.pg_policies
-		ORDER BY
-			pg_catalog.lower(schemaname),
-			pg_catalog.lower(tablename),
-			pg_catalog.lower(policyname);
+		return acc;
+	}, {} as Record<number | string, { oid: number | string; schema: string; name: string; values: string[] }>);
+
+	const groupedArrEnums = enumsList.reduce((acc, it) => {
+		if (!(it.arrayTypeId in acc)) {
+			acc[it.arrayTypeId] = {
+				oid: it.oid,
+				schema: it.schema,
+				name: it.name,
+				values: [it.value],
+			};
+		} else {
+			acc[it.arrayTypeId].values.push(it.value);
+		}
+		return acc;
+	}, {} as Record<number | string, { oid: number | string; schema: string; name: string; values: string[] }>);
+
+	for (const it of Object.values(groupedEnums)) {
+		enums.push({
+			entityType: 'enums',
+			schema: it.schema,
+			name: it.name,
+			values: it.values,
+		});
+	}
+	progressCallback('enums', enums.length, 'done');
+
+	for (const seq of sequencesList) {
+		if (seq.isOwned) {
+			// TODO: add type field to sequence in DDL
+			// skip fo sequences or identity columns
+			continue;
+		}
+
+		sequences.push({
+			entityType: 'sequences',
+			schema: seq.schema,
+			name: seq.name,
+			startWith: parseIdentityProperty(seq.startWith),
+			minValue: parseIdentityProperty(seq.minValue),
+			maxValue: parseIdentityProperty(seq.maxValue),
+			incrementBy: parseIdentityProperty(seq.incrementBy),
+			cycle: seq.cycle,
+			cacheSize: Number(parseIdentityProperty(seq.cacheSize) ?? 1),
+		});
+	}
+
+	const filteredSchemas = schemas.filter((it) => filter({ type: 'schema', name: it.name }));
+	const filteredSchemaNames = new Set(filteredSchemas.map((it) => it.name));
+
+	return {
+		schemas: filteredSchemas,
+		tables,
+		enums: enums.filter((it) => filteredSchemaNames.has(it.schema)),
+		sequences: sequences.filter((it) => filteredSchemaNames.has(it.schema)),
+		relations,
+		namespacesArraySQL: filteredNamespacesArraySQL,
+		accessMethods: ams,
+		tablespaces,
+		enumsByTypeId: groupedEnums,
+		arrayEnumsByTypeId: groupedArrEnums,
+		sequencesById: mapBy(sequencesList, (it) => Number(it.oid)),
+	};
+};
+
+export type IntrospectCatalog = Awaited<ReturnType<typeof introspectCatalog>>;
+
+const oidArraySQL = (tableIds: (number | string)[]) =>
+	tableIds.length > 0 ? `'{${tableIds.map((it) => Number(it)).join(',')}}'::pg_catalog.oid[]` : '';
+
+/**
+ * The current schema and name of the given relations that still exist, by their oids. A catalog read earlier can list
+ * relations that were dropped since, renamed or moved to another schema, which keeps the oid, and a relation dropped
+ * and created again has a new oid.
+ */
+export const existingRelationIds = async (
+	db: DB,
+	relationIds: (number | string)[],
+	queryCallback: QueryCallback = () => {},
+): Promise<Map<string, { schema: string; name: string }>> => {
+	const filterByIds = oidArraySQL(relationIds);
+	if (!filterByIds) return new Map();
+	const rows = await db.query<{ oid: number | string; schema: string; name: string }>(`
+		SELECT c.oid, n.nspname AS "schema", c.relname AS "name"
+		FROM pg_catalog.pg_class c
+		JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+		WHERE c.oid OPERATOR(pg_catalog.=) ANY (${filterByIds});
 	`).then((rows) => {
-		queryCallback('policies', rows, null);
+		queryCallback('existing', rows, null);
 		return rows;
 	}).catch((err) => {
-		queryCallback('policies', [], err);
+		queryCallback('existing', [], err);
 		throw err;
 	});
+	return new Map(rows.map((it) => [String(it.oid), { schema: it.schema, name: it.name }]));
+};
 
-	const rolesQuery = db.query<
-		{
-			rolname: string;
-			rolsuper: boolean;
-			rolinherit: boolean;
-			rolcreaterole: boolean;
-			rolcreatedb: boolean;
-			rolcanlogin: boolean;
-			rolreplication: boolean;
-			rolconnlimit: number;
-			rolvaliduntil: string | null;
-			rolbypassrls: boolean;
-		}
-	>(
-		`SELECT
-			rolname,
-			rolsuper,
-			rolinherit,
-			rolcreaterole,
-			rolcreatedb,
-			rolcanlogin,
-			rolreplication,
-			rolconnlimit,
-			rolvaliduntil::text,
-			rolbypassrls
-		FROM pg_catalog.pg_roles
-		ORDER BY pg_catalog.lower(rolname);`,
-	).then((rows) => {
-		queryCallback('roles', rows, null);
-		return rows;
-	}).catch((error) => {
-		queryCallback('roles', [], error);
-		throw error;
-	});
+/** The policies of the given tables, by their oids. */
+export const introspectPoliciesOf = async (
+	db: DB,
+	tableIds: (number | string)[],
+	queryCallback: QueryCallback = () => {},
+): Promise<Policy[]> => {
+	const filterByTableIds = oidArraySQL(tableIds);
+	type PolicyListItem = {
+		schema: string;
+		table: string;
+		name: string;
+		as: Policy['as'];
+		to: string | string[];
+		for: Policy['for'];
+		using: string | undefined | null;
+		withCheck: string | undefined | null;
+	};
+	// The same columns as the pg_catalog.pg_policies view, read from pg_policy so the query can use the ids of the tables.
+	// The view filters nothing, it lists the policies of the whole database.
+	const rows = !filterByTableIds
+		? [] as PolicyListItem[]
+		: await db.query<PolicyListItem>(`SELECT
+			nsp.nspname AS "schema",
+			cls.relname AS "table",
+			pol.polname AS "name",
+			CASE WHEN pol.polpermissive THEN 'PERMISSIVE' ELSE 'RESTRICTIVE' END AS "as",
+			CASE
+				WHEN pol.polroles OPERATOR(pg_catalog.=) '{0}'::pg_catalog.oid[] THEN ARRAY['public']::pg_catalog.name[]
+				ELSE ARRAY(
+					SELECT rolname FROM pg_catalog.pg_roles
+					WHERE pg_roles.oid OPERATOR(pg_catalog.=) ANY (pol.polroles)
+					ORDER BY rolname
+				)
+			END AS "to",
+			CASE
+				WHEN pol.polcmd OPERATOR(pg_catalog.=) 'r' THEN 'SELECT'
+				WHEN pol.polcmd OPERATOR(pg_catalog.=) 'a' THEN 'INSERT'
+				WHEN pol.polcmd OPERATOR(pg_catalog.=) 'w' THEN 'UPDATE'
+				WHEN pol.polcmd OPERATOR(pg_catalog.=) 'd' THEN 'DELETE'
+				WHEN pol.polcmd OPERATOR(pg_catalog.=) '*' THEN 'ALL'
+			END AS "for",
+			pg_catalog.pg_get_expr(pol.polqual, pol.polrelid) AS "using",
+			pg_catalog.pg_get_expr(pol.polwithcheck, pol.polrelid) AS "withCheck"
+		FROM pg_catalog.pg_policy pol
+		JOIN pg_catalog.pg_class cls ON cls.oid OPERATOR(pg_catalog.=) pol.polrelid
+		JOIN pg_catalog.pg_namespace nsp ON nsp.oid OPERATOR(pg_catalog.=) cls.relnamespace
+		WHERE pol.polrelid OPERATOR(pg_catalog.=) ANY (${filterByTableIds})
+		ORDER BY
+			pg_catalog.lower(nsp.nspname),
+			pg_catalog.lower(cls.relname),
+			pg_catalog.lower(pol.polname);
+	`).then((rows) => {
+				queryCallback('policies', rows, null);
+				return rows;
+			}).catch((err) => {
+				queryCallback('policies', [], err);
+				throw err;
+			});
+	return rows.map((it) => ({
+		entityType: 'policies',
+		schema: it.schema,
+		table: it.table,
+		name: it.name,
+		as: it.as,
+		for: it.for,
+		roles: typeof it.to === 'string' ? it.to.slice(1, -1).split(',') : it.to,
+		using: it.using ?? null,
+		withCheck: it.withCheck ?? null,
+	}));
+};
 
+/** The oids of the catalog's tables, partitioned ones included: what `introspectPrivilegesOf` and
+ * `introspectPoliciesOf` read the whole catalog's of. */
+export const catalogTableIds = (catalog: IntrospectCatalog) =>
+	catalog.relations.filter((it) => it.kind === 'r' || it.kind === 'p').map((it) => it.oid);
+
+/** The privileges on the given tables, by their oids. */
+export const introspectPrivilegesOf = async (
+	db: DB,
+	tableIds: (number | string)[],
+	queryCallback: QueryCallback = () => {},
+): Promise<Privilege[]> => {
+	const filterByTableIds = oidArraySQL(tableIds);
 	type PrivilegeListItem = {
 		grantor: string;
 		grantee: string;
@@ -453,31 +532,138 @@ export const fromDatabase = async (
 		type: 'SELECT' | 'INSERT' | 'UPDATE' | 'DELETE' | 'TRUNCATE' | 'REFERENCES' | 'TRIGGER';
 		isGrantable: boolean;
 	};
-	const privilegesQuery = filteredNamespacesArraySQL
-		? db.query<PrivilegeListItem>(`
+	// The same rows as information_schema.role_table_grants, read from the ACLs of the given tables only.
+	// The view expands the ACL of every table in the database before any filter applies, which made it the slowest query.
+	// - A table without an ACL has the default privileges of its owner (acldefault).
+	// - The owner, and every member of the owner role, always has the grant option.
+	// - MAINTAIN (Postgres 17) is left out, the view lists only the privileges of the SQL standard.
+	// - The view keeps a row when the current user has the role of its grantor or of its grantee. The view leaves out
+	//   PUBLIC (grantee oid 0) here, but no check is needed for it: pg_has_role(0, ...) is false for a regular user, and
+	//   a superuser has the role of every grantor, so the row is kept either way.
+	const rows = !filterByTableIds
+		? [] as PrivilegeListItem[]
+		: await db.query<PrivilegeListItem>(`
 		SELECT
-			grantor,
-			grantee,
-			table_schema AS "schema",
-			table_name AS "table",
-			privilege_type AS "type",
-			is_grantable OPERATOR(pg_catalog.=) 'YES' AS "isGrantable"
-		FROM information_schema.role_table_grants
-		JOIN pg_catalog.pg_namespace ON nspname OPERATOR(pg_catalog.=) table_schema
-		JOIN pg_catalog.pg_class ON relnamespace OPERATOR(pg_catalog.=) pg_namespace.oid AND relname OPERATOR(pg_catalog.=) table_name
-		WHERE ${filterByTableIds ? ` pg_class.oid OPERATOR(pg_catalog.=) ANY (${filterByTableIds})` : 'false'}
+			grantor.rolname AS "grantor",
+			CASE WHEN acl.grantee OPERATOR(pg_catalog.=) 0 THEN 'PUBLIC' ELSE grantee.rolname END AS "grantee",
+			nsp.nspname AS "schema",
+			cls.relname AS "table",
+			acl.privilege_type AS "type",
+			acl.is_grantable OR pg_catalog.pg_has_role(acl.grantee, cls.relowner, 'USAGE') AS "isGrantable"
+		FROM pg_catalog.pg_class cls
+		JOIN pg_catalog.pg_namespace nsp ON nsp.oid OPERATOR(pg_catalog.=) cls.relnamespace
+		CROSS JOIN LATERAL pg_catalog.aclexplode(
+			COALESCE(cls.relacl, pg_catalog.acldefault('r'::pg_catalog."char", cls.relowner))
+		) acl
+		JOIN pg_catalog.pg_roles grantor ON grantor.oid OPERATOR(pg_catalog.=) acl.grantor
+		LEFT JOIN pg_catalog.pg_roles grantee ON grantee.oid OPERATOR(pg_catalog.=) acl.grantee
+		WHERE cls.oid OPERATOR(pg_catalog.=) ANY (${filterByTableIds})
+			AND acl.privilege_type OPERATOR(pg_catalog.=) ANY (
+				'{INSERT,SELECT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER}'::pg_catalog.text[]
+			)
+			AND (
+				pg_catalog.pg_has_role(acl.grantor, 'USAGE')
+				OR pg_catalog.pg_has_role(acl.grantee, 'USAGE')
+			)
 		ORDER BY
-			pg_catalog.lower(table_schema),
-			pg_catalog.lower(table_name),
-			pg_catalog.lower(grantee);
+			pg_catalog.lower(nsp.nspname),
+			pg_catalog.lower(cls.relname),
+			pg_catalog.lower(CASE WHEN acl.grantee OPERATOR(pg_catalog.=) 0 THEN 'PUBLIC' ELSE grantee.rolname END),
+			acl.privilege_type;
 	`).then((rows) => {
 				queryCallback('privileges', rows, null);
 				return rows;
 			}).catch((error) => {
 				queryCallback('privileges', [], error);
 				throw error;
-			})
-		: [] as PrivilegeListItem[];
+			});
+	return rows.map((privilege) => ({
+		entityType: 'privileges',
+		grantor: privilege.grantor,
+		grantee: privilege.grantee,
+		schema: privilege.schema,
+		table: privilege.table,
+		type: privilege.type,
+		isGrantable: privilege.isGrantable,
+	}));
+};
+
+/**
+ * Columns, constraints, indexes and policies of the given tables, and the given views. Privileges are read on their
+ * own, see `introspectPrivilegesOf`.
+ * `relations` is `catalog.relations` or a part of it.
+ */
+export const introspectDetails = async (
+	db: DB,
+	catalog: IntrospectCatalog,
+	relations: TableListItem[],
+	progressCallback: ProgressCallback = () => {},
+	queryCallback: QueryCallback = () => {},
+	options: {
+		// also the foreign keys of other tables that point at the given ones, in `referencingFks`
+		referencingFks?: boolean;
+	} = {},
+) => {
+	const columns: InterimColumn[] = [];
+	const indexes: InterimIndex[] = [];
+	const pks: PrimaryKey[] = [];
+	const fks: ForeignKey[] = [];
+	const uniques: UniqueConstraint[] = [];
+	const checks: CheckConstraint[] = [];
+	const policies: Policy[] = [];
+	const views: View[] = [];
+	const viewColumns: ViewColumn[] = [];
+
+	const {
+		accessMethods: ams,
+		tablespaces,
+		enumsByTypeId: groupedEnums,
+		arrayEnumsByTypeId: groupedArrEnums,
+		sequencesById,
+	} = catalog;
+
+	const tablesList = relations;
+	const viewsList = relations.filter((it) => it.kind === 'v' || it.kind === 'm');
+	const filteredTables = relations.filter((it) => it.kind === 'r' || it.kind === 'p');
+
+	const filteredTableIds = filteredTables.map((it) => it.oid);
+	const viewsIds = viewsList.map((it) => it.oid);
+	const filteredViewsAndTableIds = [...filteredTableIds, ...viewsIds];
+
+	const filterByTableIds = filteredTableIds.length > 0 ? `'{${filteredTableIds.join(',')}}'::pg_catalog.oid[]` : '';
+	const filterByTableAndViewIds = filteredViewsAndTableIds.length > 0
+		? `'{${filteredViewsAndTableIds.join(',')}}'::pg_catalog.oid[]`
+		: '';
+	// defaults of table columns, serials are detected from them too, adrelid = tableid
+	// pg_get_expr with a table opens the table and names all its columns on every call, which made this the slowest
+	// query on wide tables. The table is needed only for expressions that reference columns (generated columns), and
+	// those contain a VAR node. Without one, the text is the same with 0. A missed VAR would raise an error, not give
+	// wrong text.
+	const defaultsQuery = db
+		.query<{
+			tableId: number | string;
+			ordinality: number;
+			expression: string;
+		}>(`SELECT
+				adrelid as "tableId",
+				adnum as "ordinality",
+				pg_catalog.pg_get_expr(
+					adbin,
+					CASE WHEN adbin::pg_catalog.text OPERATOR(pg_catalog.~~) '%{VAR %' THEN adrelid ELSE 0::pg_catalog.oid END
+				) as "expression"
+			FROM
+				pg_catalog.pg_attrdef
+			WHERE ${filterByTableIds ? ` adrelid OPERATOR(pg_catalog.=) ANY (${filterByTableIds})` : 'false'}
+		`).then((rows) => {
+			queryCallback('defaults', rows, null);
+			return rows;
+		}).catch((err) => {
+			queryCallback('defaults', [], err);
+			throw err;
+		});
+
+	progressCallback('policies', 0, 'fetching');
+	const policiesQuery = introspectPoliciesOf(db, filteredTableIds, queryCallback);
 
 	progressCallback('fks', 0, 'fetching');
 	progressCallback('checks', 0, 'fetching');
@@ -513,7 +699,18 @@ export const fromDatabase = async (
 		throw err;
 	});
 
+	// With `referencingFks`, the foreign keys pointing at the given tables come in the same query. pg_constraint has no
+	// index on confrelid, so this reads all of it, which costs about as much as one more query would.
+	const fksWhere = !filterByTableIds
+		? 'false'
+		: options.referencingFks
+		? `(con.conrelid OPERATOR(pg_catalog.=) ANY (${filterByTableIds})
+			-- a foreign key of a partitioned table also has a row for each partition, only the row of the parent is needed.
+			-- The partitions are not in the catalog, so their rows would be dropped below anyway; this skips reading them.
+			OR (con.confrelid OPERATOR(pg_catalog.=) ANY (${filterByTableIds}) AND NOT cls.relispartition))`
+		: `con.conrelid OPERATOR(pg_catalog.=) ANY (${filterByTableIds})`;
 	const fksQuery = db.query<{
+		tableId: number | string;
 		schema: string;
 		table: string;
 		name: string;
@@ -525,23 +722,28 @@ export const fromDatabase = async (
 		onDelete: 'a' | 'd' | 'r' | 'c' | 'n';
 	}>(`
 		SELECT
+			con.conrelid AS "tableId",
 			nsp.nspname AS "schema",
 			cls.relname AS "table",
 			con.conname AS "name",
+			-- one lookup by (attrelid, attnum) per key column. A join made Postgres read every column of the table for each
+			-- foreign key and keep the one or two it needs, which was most of the time of this query.
 			ARRAY(
-				SELECT attr.attname::text
+				SELECT (
+					SELECT attr.attname::text FROM pg_catalog.pg_attribute attr
+					WHERE attr.attrelid OPERATOR(pg_catalog.=) con.conrelid AND attr.attnum OPERATOR(pg_catalog.=) key.attnum
+				)
 				FROM pg_catalog.unnest(con.conkey) WITH ORDINALITY AS key(attnum, ordinality)
-				JOIN pg_catalog.pg_attribute attr
-					ON attr.attrelid OPERATOR(pg_catalog.=) con.conrelid AND attr.attnum OPERATOR(pg_catalog.=) key.attnum
 				ORDER BY key.ordinality
 			) AS "columns",
 			nsp_to.nspname AS "schemaTo",
 			cls_to.relname AS "tableTo",
 			ARRAY(
-				SELECT attr.attname::text
+				SELECT (
+					SELECT attr.attname::text FROM pg_catalog.pg_attribute attr
+					WHERE attr.attrelid OPERATOR(pg_catalog.=) con.confrelid AND attr.attnum OPERATOR(pg_catalog.=) key.attnum
+				)
 				FROM pg_catalog.unnest(con.confkey) WITH ORDINALITY AS key(attnum, ordinality)
-				JOIN pg_catalog.pg_attribute attr
-					ON attr.attrelid OPERATOR(pg_catalog.=) con.confrelid AND attr.attnum OPERATOR(pg_catalog.=) key.attnum
 				ORDER BY key.ordinality
 			) AS "columnsTo",
 			con.confupdtype::text AS "onUpdate",
@@ -552,7 +754,7 @@ export const fromDatabase = async (
 		JOIN pg_catalog.pg_namespace nsp ON nsp.oid OPERATOR(pg_catalog.=) cls.relnamespace
 		JOIN pg_catalog.pg_class cls_to ON cls_to.oid OPERATOR(pg_catalog.=) con.confrelid
 		JOIN pg_catalog.pg_namespace nsp_to ON nsp_to.oid OPERATOR(pg_catalog.=) cls_to.relnamespace
-		WHERE ${filterByTableIds ? ` con.conrelid OPERATOR(pg_catalog.=) ANY (${filterByTableIds})` : 'false'}
+		WHERE ${fksWhere}
 			AND con.contype OPERATOR(pg_catalog.=) 'f'
 			-- a foreign key to a partitioned table also has a row for each partition, only the row of the parent is needed
 			AND NOT cls_to.relispartition
@@ -641,34 +843,111 @@ export const fromDatabase = async (
 		throw err;
 	});
 
-	const [
-		enumsList,
-		defaultsList,
-		sequencesList,
-		policiesList,
-		rolesList,
-		privilegesList,
-		constraintsList,
-		fksList,
-		columnsList,
-	] = await Promise
+	// pg_get_viewdef is slow, so the definitions are fetched here, for the requested views only, not in the catalog
+	const viewDefinitionsQuery = viewsIds.length > 0
+		? db.query<{ oid: number | string; definition: string | null }>(`
+			SELECT oid, pg_catalog.pg_get_viewdef(oid, true) AS "definition"
+			FROM pg_catalog.pg_class
+			WHERE oid OPERATOR(pg_catalog.=) ANY ('{${viewsIds.join(',')}}'::pg_catalog.oid[]);
+		`).then((rows) => {
+			queryCallback('viewDefinitions', rows, null);
+			return rows;
+		}).catch((err) => {
+			queryCallback('viewDefinitions', [], err);
+			throw err;
+		})
+		: [];
+
+	type IndexMetadata = {
+		tableId: number;
+		expression: string | null;
+		where: string;
+		columnOrdinals: number[];
+		opclasses: { oid: number | string; access_method_name: string; op_class_name: string; default: boolean }[];
+		options: number[];
+		isUnique: boolean;
+		isPrimary: boolean;
+	};
+
+	const indexesQuery = db.query<{
+		oid: number | string;
+		schema: string;
+		name: string;
+		accessMethod: string;
+		with?: string[];
+		// string - aws-data-api
+		// object - regular pg
+		metadata: IndexMetadata | string;
+	}>(`
+      SELECT
+        pg_class.oid,
+        nspname as "schema",
+        relname AS "name",
+        am.amname AS "accessMethod",
+        reloptions AS "with",
+        pg_catalog.row_to_json(metadata.*) as "metadata"
+      FROM
+        pg_catalog.pg_class
+      JOIN pg_catalog.pg_am am ON am.oid OPERATOR(pg_catalog.=) pg_class.relam
+	  JOIN pg_catalog.pg_namespace nsp ON nsp.oid OPERATOR(pg_catalog.=) pg_class.relnamespace
+      JOIN LATERAL (
+        SELECT
+          pg_catalog.pg_get_expr(indexprs, indrelid) AS "expression",
+          pg_catalog.pg_get_expr(indpred, indrelid) AS "where",
+          indrelid::pg_catalog.int8 AS "tableId",
+          indkey::int[] as "columnOrdinals",
+          indoption::int[] as "options",
+          indisunique as "isUnique",
+          indisprimary as "isPrimary",
+		  array(
+			SELECT
+			  pg_catalog.json_build_object(
+				'oid', opclass.oid,
+				'access_method_name', pg_am.amname,
+				'op_class_name', pg_opclass.opcname,
+				'default', pg_opclass.opcdefault
+			  )
+			FROM
+			  pg_catalog.unnest(indclass) WITH ORDINALITY AS opclass(oid, ordinality)
+			JOIN pg_catalog.pg_opclass ON opclass.oid OPERATOR(pg_catalog.=) pg_opclass.oid
+			JOIN pg_catalog.pg_am ON pg_opclass.opcmethod OPERATOR(pg_catalog.=) pg_am.oid
+			ORDER BY opclass.ordinality
+		  ) as "opclasses"
+        FROM
+          pg_catalog.pg_index
+        WHERE
+          pg_index.indexrelid OPERATOR(pg_catalog.=) pg_class.oid
+      ) metadata ON TRUE
+      WHERE
+        relkind OPERATOR(pg_catalog.=) ANY ('{i,I}'::pg_catalog."char"[])
+		AND ${
+		filterByTableIds ? `metadata."tableId"::pg_catalog.oid OPERATOR(pg_catalog.=) ANY (${filterByTableIds})` : 'false'
+	}
+	  ORDER BY pg_catalog.lower(nspname), pg_catalog.lower(relname);
+    `).then((rows) => {
+		queryCallback('indexes', rows, null);
+		return rows;
+	}).catch((err) => {
+		queryCallback('indexes', [], err);
+		throw err;
+	});
+
+	const [defaultsList, policiesList, constraintsList, fksList, columnsList, viewDefinitionsList, idxs] = await Promise
 		.all([
-			enumsQuery,
 			defaultsQuery,
-			sequencesQuery,
 			policiesQuery,
-			rolesQuery,
-			privilegesQuery,
 			constraintsQuery,
 			fksQuery,
 			columnsQuery,
+			viewDefinitionsQuery,
+			indexesQuery,
 		]);
+	const viewDefinitions = new Map(viewDefinitionsList.map((it) => [Number(it.oid), it.definition]));
 
 	const columnPosition = (tableId: number | string, ordinality: number) => `${Number(tableId)}:${ordinality}`;
 
 	const tablesById = mapBy(tablesList, (it) => Number(it.oid));
 	const viewsById = mapBy(viewsList, (it) => Number(it.oid));
-	const sequencesById = mapBy(sequencesList, (it) => Number(it.oid));
 	const defaultsByPosition = mapBy(defaultsList, (it) => columnPosition(it.tableId, it.ordinality));
 	const columnsByPosition = mapBy(columnsList, (it) => columnPosition(it.tableId, it.ordinality));
 	const singleColumnConstraintsByPosition = (type: 'u' | 'p') =>
@@ -681,106 +960,7 @@ export const fromDatabase = async (
 	const uniqueIndexIds = new Set(constraintsList.filter((it) => it.type === 'u').map((it) => Number(it.indexId)));
 	const pkIndexIds = new Set(constraintsList.filter((it) => it.type === 'p').map((it) => Number(it.indexId)));
 
-	const groupedEnums = enumsList.reduce((acc, it) => {
-		if (!(it.oid in acc)) {
-			acc[it.oid] = {
-				oid: it.oid,
-				schema: it.schema,
-				name: it.name,
-				values: [it.value],
-			};
-		} else {
-			acc[it.oid].values.push(it.value);
-		}
-		return acc;
-	}, {} as Record<number | string, { oid: number | string; schema: string; name: string; values: string[] }>);
-
-	const groupedArrEnums = enumsList.reduce((acc, it) => {
-		if (!(it.arrayTypeId in acc)) {
-			acc[it.arrayTypeId] = {
-				oid: it.oid,
-				schema: it.schema,
-				name: it.name,
-				values: [it.value],
-			};
-		} else {
-			acc[it.arrayTypeId].values.push(it.value);
-		}
-		return acc;
-	}, {} as Record<number | string, { oid: number | string; schema: string; name: string; values: string[] }>);
-
-	for (const it of Object.values(groupedEnums)) {
-		enums.push({
-			entityType: 'enums',
-			schema: it.schema,
-			name: it.name,
-			values: it.values,
-		});
-	}
-	progressCallback('enums', enums.length, 'done');
-
-	for (const seq of sequencesList) {
-		if (seq.isOwned) {
-			// TODO: add type field to sequence in DDL
-			// skip fo sequences or identity columns
-			continue;
-		}
-
-		sequences.push({
-			entityType: 'sequences',
-			schema: seq.schema,
-			name: seq.name,
-			startWith: parseIdentityProperty(seq.startWith),
-			minValue: parseIdentityProperty(seq.minValue),
-			maxValue: parseIdentityProperty(seq.maxValue),
-			incrementBy: parseIdentityProperty(seq.incrementBy),
-			cycle: seq.cycle,
-			cacheSize: Number(parseIdentityProperty(seq.cacheSize) ?? 1),
-		});
-	}
-
-	for (const dbRole of rolesList) {
-		roles.push({
-			entityType: 'roles',
-			name: dbRole.rolname,
-			superuser: dbRole.rolsuper,
-			inherit: dbRole.rolinherit,
-			createRole: dbRole.rolcreaterole,
-			createDb: dbRole.rolcreatedb,
-			canLogin: dbRole.rolcanlogin,
-			replication: dbRole.rolreplication,
-			connLimit: dbRole.rolconnlimit,
-			password: null,
-			validUntil: dbRole.rolvaliduntil,
-			bypassRls: dbRole.rolbypassrls,
-		});
-	}
-
-	for (const privilege of privilegesList) {
-		privileges.push({
-			entityType: 'privileges',
-			grantor: privilege.grantor,
-			grantee: privilege.grantee,
-			schema: privilege.schema,
-			table: privilege.table,
-			type: privilege.type,
-			isGrantable: privilege.isGrantable,
-		});
-	}
-
-	for (const it of policiesList) {
-		policies.push({
-			entityType: 'policies',
-			schema: it.schema,
-			table: it.table,
-			name: it.name,
-			as: it.as,
-			for: it.for,
-			roles: typeof it.to === 'string' ? it.to.slice(1, -1).split(',') : it.to,
-			using: it.using ?? null,
-			withCheck: it.withCheck ?? null,
-		});
-	}
+	policies.push(...policiesList);
 	progressCallback('policies', policies.length, 'done');
 
 	type DBColumn = (typeof columnsList)[number];
@@ -911,8 +1091,14 @@ export const fromDatabase = async (
 		});
 	}
 
+	// the foreign keys of other tables that point at the given ones, of the tables in the catalog only
+	const referencingFks: ForeignKey[] = [];
+	const givenTableIds = new Set(filteredTableIds.map(String));
+	const catalogRelationIds = new Set(catalog.relations.map((it) => String(it.oid)));
 	for (const fk of fksList) {
-		fks.push({
+		const own = givenTableIds.has(String(fk.tableId));
+		if (!own && !catalogRelationIds.has(String(fk.tableId))) continue;
+		(own ? fks : referencingFks).push({
 			entityType: 'fks',
 			schema: fk.schema,
 			table: fk.table,
@@ -940,80 +1126,6 @@ export const fromDatabase = async (
 		});
 	}
 	progressCallback('checks', checks.length, 'done');
-
-	type IndexMetadata = {
-		tableId: number;
-		expression: string | null;
-		where: string;
-		columnOrdinals: number[];
-		opclasses: { oid: number | string; access_method_name: string; op_class_name: string; default: boolean }[];
-		options: number[];
-		isUnique: boolean;
-		isPrimary: boolean;
-	};
-
-	const idxs = await db.query<{
-		oid: number | string;
-		schema: string;
-		name: string;
-		accessMethod: string;
-		with?: string[];
-		// string - aws-data-api
-		// object - regular pg
-		metadata: IndexMetadata | string;
-	}>(`
-      SELECT
-        pg_class.oid,
-        nspname as "schema",
-        relname AS "name",
-        am.amname AS "accessMethod",
-        reloptions AS "with",
-        pg_catalog.row_to_json(metadata.*) as "metadata"
-      FROM
-        pg_catalog.pg_class
-      JOIN pg_catalog.pg_am am ON am.oid OPERATOR(pg_catalog.=) pg_class.relam
-	  JOIN pg_catalog.pg_namespace nsp ON nsp.oid OPERATOR(pg_catalog.=) pg_class.relnamespace
-      JOIN LATERAL (
-        SELECT
-          pg_catalog.pg_get_expr(indexprs, indrelid) AS "expression",
-          pg_catalog.pg_get_expr(indpred, indrelid) AS "where",
-          indrelid::int AS "tableId",
-          indkey::int[] as "columnOrdinals",
-          indoption::int[] as "options",
-          indisunique as "isUnique",
-          indisprimary as "isPrimary",
-		  array(
-			SELECT
-			  pg_catalog.json_build_object(
-				'oid', opclass.oid,
-				'access_method_name', pg_am.amname,
-				'op_class_name', pg_opclass.opcname,
-				'default', pg_opclass.opcdefault
-			  )
-			FROM
-			  pg_catalog.unnest(indclass) WITH ORDINALITY AS opclass(oid, ordinality)
-			JOIN pg_catalog.pg_opclass ON opclass.oid OPERATOR(pg_catalog.=) pg_opclass.oid
-			JOIN pg_catalog.pg_am ON pg_opclass.opcmethod OPERATOR(pg_catalog.=) pg_am.oid
-			ORDER BY opclass.ordinality
-		  ) as "opclasses"
-        FROM
-          pg_catalog.pg_index
-        WHERE
-          pg_index.indexrelid OPERATOR(pg_catalog.=) pg_class.oid
-      ) metadata ON TRUE
-      WHERE
-        relkind OPERATOR(pg_catalog.=) ANY ('{i,I}'::pg_catalog."char"[])
-		AND ${
-		filterByTableIds ? `metadata."tableId"::pg_catalog.oid OPERATOR(pg_catalog.=) ANY (${filterByTableIds})` : 'false'
-	}
-	  ORDER BY pg_catalog.lower(nspname), pg_catalog.lower(relname);
-    `).then((rows) => {
-		queryCallback('indexes', rows, null);
-		return rows;
-	}).catch((err) => {
-		queryCallback('indexes', [], err);
-		throw err;
-	});
 
 	for (const idx of idxs) {
 		const metadata: IndexMetadata = typeof idx.metadata === 'string' ? JSON.parse(idx.metadata) : idx.metadata;
@@ -1161,7 +1273,7 @@ export const fromDatabase = async (
 			? null
 			: tablespaces.find((it) => Number(it.oid) === Number(view.tablespaceid))!.name;
 
-		const definition = parseViewDefinition(view.definition);
+		const definition = parseViewDefinition(viewDefinitions.get(Number(view.oid)) ?? null);
 		const withOpts = wrapRecord(
 			view.options?.reduce((acc, it) => {
 				const opt = it.split('=');
@@ -1215,10 +1327,102 @@ export const fromDatabase = async (
 	}
 	progressCallback('views', views.length, 'done');
 
-	const { procedures, unsupportedProcedures, definitions: procedureDefinitions } =
-		proceduresEnabled && options.procedures !== false && filteredNamespacesArraySQL
-			? await introspectProcedures(db, filteredNamespacesArraySQL)
-			: { procedures: [], unsupportedProcedures: [], definitions: {} };
+	return { columns, indexes, pks, fks, referencingFks, uniques, checks, policies, views, viewColumns };
+};
+
+export const introspectRoles = async (
+	db: DB,
+	queryCallback: QueryCallback = () => {},
+): Promise<Role[]> => {
+	const roles: Role[] = [];
+	const rolesQuery = db.query<
+		{
+			rolname: string;
+			rolsuper: boolean;
+			rolinherit: boolean;
+			rolcreaterole: boolean;
+			rolcreatedb: boolean;
+			rolcanlogin: boolean;
+			rolreplication: boolean;
+			rolconnlimit: number;
+			rolvaliduntil: string | null;
+			rolbypassrls: boolean;
+		}
+	>(
+		`SELECT
+			rolname,
+			rolsuper,
+			rolinherit,
+			rolcreaterole,
+			rolcreatedb,
+			rolcanlogin,
+			rolreplication,
+			rolconnlimit,
+			rolvaliduntil::text,
+			rolbypassrls
+		FROM pg_catalog.pg_roles
+		ORDER BY pg_catalog.lower(rolname);`,
+	).then((rows) => {
+		queryCallback('roles', rows, null);
+		return rows;
+	}).catch((error) => {
+		queryCallback('roles', [], error);
+		throw error;
+	});
+
+	const rolesList = await rolesQuery;
+
+	for (const dbRole of rolesList) {
+		roles.push({
+			entityType: 'roles',
+			name: dbRole.rolname,
+			superuser: dbRole.rolsuper,
+			inherit: dbRole.rolinherit,
+			createRole: dbRole.rolcreaterole,
+			createDb: dbRole.rolcreatedb,
+			canLogin: dbRole.rolcanlogin,
+			replication: dbRole.rolreplication,
+			connLimit: dbRole.rolconnlimit,
+			password: null,
+			validUntil: dbRole.rolvaliduntil,
+			bypassRls: dbRole.rolbypassrls,
+		});
+	}
+
+	return roles;
+};
+
+export const fromDatabase = async (
+	db: DB,
+	filter: EntityFilter = () => true,
+	progressCallback: ProgressCallback = () => {},
+	queryCallback: QueryCallback = () => {},
+	// studio does not show procedures, so it skips their query
+	options: { procedures?: boolean } = {},
+): Promise<InterimSchema & { tables: TableWithPartition[] }> => {
+	const noProcedures: Awaited<ReturnType<typeof introspectProcedures>> = {
+		procedures: [],
+		unsupportedProcedures: [],
+		definitions: {},
+	};
+	// Roles need nothing else, so they start right away. Procedures need only the namespaces of the catalog, so they
+	// run together with the details of the tables. With a pool of one connection the queries still run one by one.
+	const [{ catalog, relations, privileges, proceduresResult }, roles] = await Promise.all([
+		introspectCatalog(db, filter, progressCallback, queryCallback).then(async (catalog) => {
+			const [relations, privileges, proceduresResult] = await Promise.all([
+				introspectDetails(db, catalog, catalog.relations, progressCallback, queryCallback),
+				introspectPrivilegesOf(db, catalogTableIds(catalog), queryCallback),
+				proceduresEnabled && options.procedures !== false && catalog.namespacesArraySQL
+					? introspectProcedures(db, catalog.namespacesArraySQL)
+					: noProcedures,
+			]);
+			return { catalog, relations, privileges, proceduresResult };
+		}),
+		introspectRoles(db, queryCallback),
+	]);
+	const { schemas, tables, enums, sequences } = catalog;
+	const { columns, indexes, pks, fks, uniques, checks, policies, views, viewColumns } = relations;
+	const { procedures, unsupportedProcedures, definitions: procedureDefinitions } = proceduresResult;
 
 	const resultSchemas = schemas.filter((x) => filter({ type: 'schema', name: x.name }));
 	const resultTables = tables.filter((x) => filter({ type: 'table', schema: x.schema, name: x.name }));
@@ -1324,11 +1528,7 @@ const introspectProcedures = async (
 export const fromDatabaseForDrizzle = async (
 	db: DB,
 	filter: EntityFilter,
-	progressCallback: (
-		stage: IntrospectStage,
-		count: number,
-		status: IntrospectStatus,
-	) => void = () => {},
+	progressCallback: ProgressCallback = () => {},
 	migrations: {
 		schema: string;
 		table: string;
@@ -1375,4 +1575,44 @@ export const fetchPartitions = async (db: DB, schema: string, table: string): Pr
 	`);
 
 	return rows.map((it) => ({ ...it, partitionsCount: Number(it.partitionsCount) }));
+};
+
+/**
+ * The tables with a column of this enum, or of an array of it: those a change of its values rewrites. Root tables
+ * only, as the catalog lists them: a partition's columns are its parent's.
+ */
+export const fetchTablesUsingEnum = async (
+	db: DB,
+	schema: string,
+	name: string,
+): Promise<{ schema: string; name: string }[]> => {
+	return db.query<{ schema: string; name: string }>(`
+		WITH "enum" AS (
+			SELECT typ.oid
+			FROM pg_catalog.pg_type typ
+			JOIN pg_catalog.pg_namespace ns ON ns.oid OPERATOR(pg_catalog.=) typ.typnamespace
+			WHERE
+				typ.typtype OPERATOR(pg_catalog.=) 'e'
+				AND typ.typname OPERATOR(pg_catalog.=) '${escapeSingleQuotes(name)}'
+				AND ns.nspname OPERATOR(pg_catalog.=) '${escapeSingleQuotes(schema)}'
+		)
+		SELECT DISTINCT
+			ns.nspname AS "schema",
+			cls.relname AS "name"
+		FROM
+			pg_catalog.pg_attribute attr
+		JOIN pg_catalog.pg_class cls ON cls.oid OPERATOR(pg_catalog.=) attr.attrelid
+		JOIN pg_catalog.pg_namespace ns ON ns.oid OPERATOR(pg_catalog.=) cls.relnamespace
+		JOIN pg_catalog.pg_type typ ON typ.oid OPERATOR(pg_catalog.=) attr.atttypid
+		WHERE
+			attr.attnum OPERATOR(pg_catalog.>) 0
+			AND NOT attr.attisdropped
+			AND cls.relkind OPERATOR(pg_catalog.=) ANY ('{r,p}'::pg_catalog."char"[])
+			AND NOT cls.relispartition
+			AND (
+				typ.oid OPERATOR(pg_catalog.=) ANY (ARRAY(SELECT oid FROM "enum"))
+				OR typ.typelem OPERATOR(pg_catalog.=) ANY (ARRAY(SELECT oid FROM "enum"))
+			)
+		ORDER BY "schema", "name";
+	`);
 };
