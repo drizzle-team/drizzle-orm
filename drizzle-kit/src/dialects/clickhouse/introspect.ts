@@ -26,7 +26,7 @@ const sqlString = (value: string) => `'${value.replaceAll('\\', '\\\\').replaceA
 const sqlList = (values: string[]) => values.map(sqlString).join(', ');
 
 /**
- * The tables of the database that pass the filter, without their columns: see `introspectRelations`.
+ * The tables of the database that pass the filter, without their columns: see `introspectDetails`.
  */
 export const introspectCatalog = async (
 	db: DB,
@@ -60,7 +60,7 @@ export type IntrospectCatalog = Awaited<ReturnType<typeof introspectCatalog>>;
  * Columns of the given tables of the catalog. When they are every table of the catalog, the query has no list of
  * names: ClickHouse limits the size of a query (`max_query_size`, 256 KiB by default), and its rows are filtered here.
  */
-export const introspectRelations = async (
+export const introspectDetails = async (
 	db: DB,
 	catalog: IntrospectCatalog,
 	relations: TableListItem[],
@@ -98,6 +98,6 @@ export const fromDatabase = async (
 	queryCallback: QueryCallback = () => {},
 ): Promise<InterimSchema> => {
 	const catalog = await introspectCatalog(db, database, filter, progressCallback, queryCallback);
-	const { columns } = await introspectRelations(db, catalog, catalog.relations, progressCallback, queryCallback);
+	const { columns } = await introspectDetails(db, catalog, catalog.relations, progressCallback, queryCallback);
 	return { tables: catalog.tables, columns } satisfies InterimSchema;
 };

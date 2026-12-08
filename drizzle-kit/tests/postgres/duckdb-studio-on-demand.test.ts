@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import {
 	fromDuckDbDatabase,
 	introspectDuckDbCatalog,
-	introspectDuckDbTables,
+	introspectDuckDbDetails,
 	type RelationRef,
 } from '../../src/ext/studio-postgres';
 
@@ -60,7 +60,7 @@ test('details of every relation equal fromDuckDbDatabase', async () => {
 	await createShop();
 	const full = await fromDuckDbDatabase(db, 'memory', () => true);
 	const catalog = await introspectDuckDbCatalog(db, 'memory');
-	const { notFound, referencingFks, ...details } = await introspectDuckDbTables(
+	const { notFound, referencingFks, ...details } = await introspectDuckDbDetails(
 		db,
 		catalog,
 		catalog.relations.map(({ schema, name }) => ({ schema, name })),
@@ -76,7 +76,7 @@ test('details of every relation equal fromDuckDbDatabase', async () => {
 test('details of one table, and the foreign keys pointing at it', async () => {
 	await createShop();
 	const catalog = await introspectDuckDbCatalog(db, 'memory');
-	const details = await introspectDuckDbTables(db, catalog, [{ schema: 'main', name: 'users' }]);
+	const details = await introspectDuckDbDetails(db, catalog, [{ schema: 'main', name: 'users' }]);
 
 	expect(details.tables.map((it) => it.name)).toStrictEqual(['users']);
 	expect(details.columns.map((it) => [it.name, it.type, it.pk, it.unique])).toStrictEqual([
@@ -96,7 +96,7 @@ test('details of one table, and the foreign keys pointing at it', async () => {
 test('a foreign key of a given table points at a table not given', async () => {
 	await createShop();
 	const catalog = await introspectDuckDbCatalog(db, 'memory');
-	const details = await introspectDuckDbTables(db, catalog, [{ schema: 'main', name: 'posts' }]);
+	const details = await introspectDuckDbDetails(db, catalog, [{ schema: 'main', name: 'posts' }]);
 
 	expect(details.fks.map((it) => [it.table, it.columns, it.schemaTo, it.tableTo, it.columnsTo])).toStrictEqual([
 		['posts', ['author_id'], 'main', 'users', ['id']],
@@ -115,10 +115,10 @@ test('a referencing foreign key of a table with the same name in another schema 
 	`);
 	const catalog = await introspectDuckDbCatalog(db, 'memory');
 
-	const main = await introspectDuckDbTables(db, catalog, [{ schema: 'main', name: 'users' }]);
+	const main = await introspectDuckDbDetails(db, catalog, [{ schema: 'main', name: 'users' }]);
 	expect(main.referencingFks).toStrictEqual([]);
 
-	const other = await introspectDuckDbTables(db, catalog, [{ schema: 'other', name: 'users' }]);
+	const other = await introspectDuckDbDetails(db, catalog, [{ schema: 'other', name: 'users' }]);
 	expect(other.referencingFks.map((it) => [it.schema, it.table, it.schemaTo, it.tableTo])).toStrictEqual([
 		['other', 'posts', 'other', 'users'],
 	]);
@@ -155,10 +155,10 @@ test('the filter', async () => {
 	expect(catalog.tables.map((it) => it.name)).toStrictEqual(['posts', 'users']);
 
 	// the foreign key of `comments`, which the filter drops, is not read
-	const details = await introspectDuckDbTables(db, catalog, [{ schema: 'main', name: 'users' }]);
+	const details = await introspectDuckDbDetails(db, catalog, [{ schema: 'main', name: 'users' }]);
 	expect(details.referencingFks.map((it) => it.table)).toStrictEqual(['posts']);
 	expect(
-		(await introspectDuckDbTables(db, catalog, [{ schema: 'main', name: 'comments' }])).notFound,
+		(await introspectDuckDbDetails(db, catalog, [{ schema: 'main', name: 'comments' }])).notFound,
 	).toStrictEqual([{ schema: 'main', name: 'comments' }]);
 });
 
@@ -174,7 +174,7 @@ test('relations dropped, or dropped and created again, since the catalog was rea
 		{ schema: 'main', name: 'users' },
 		{ schema: 'main', name: 'missing' },
 	];
-	const details = await introspectDuckDbTables(db, catalog, refs);
+	const details = await introspectDuckDbDetails(db, catalog, refs);
 
 	expect(details.tables.map((it) => it.name)).toStrictEqual(['users']);
 	expect(details.views).toStrictEqual([]);
@@ -192,7 +192,7 @@ test('relations renamed since the catalog was read are not found, and have no de
 	const catalog = await introspectDuckDbCatalog(db, 'memory');
 	await run(`ALTER TABLE kept RENAME TO renamed; ALTER VIEW user_emails RENAME TO emails`);
 
-	const details = await introspectDuckDbTables(db, catalog, [
+	const details = await introspectDuckDbDetails(db, catalog, [
 		{ schema: 'main', name: 'kept' },
 		{ schema: 'main', name: 'user_emails' },
 		{ schema: 'main', name: 'comments' },
@@ -211,7 +211,7 @@ test('no detail queries for no relations', async () => {
 	await createShop();
 	const catalog = await introspectDuckDbCatalog(db, 'memory');
 	queries = [];
-	const details = await introspectDuckDbTables(db, catalog, [{ schema: 'main', name: 'missing' }]);
+	const details = await introspectDuckDbDetails(db, catalog, [{ schema: 'main', name: 'missing' }]);
 
 	expect(queries).toStrictEqual([]);
 	expect(details.notFound).toStrictEqual([{ schema: 'main', name: 'missing' }]);
@@ -231,7 +231,7 @@ test('names with quotes', async () => {
 		["sch'ema", "ta'ble"],
 	]);
 
-	const details = await introspectDuckDbTables(db, catalog, [{ schema: "sch'ema", name: "ta'ble" }]);
+	const details = await introspectDuckDbDetails(db, catalog, [{ schema: "sch'ema", name: "ta'ble" }]);
 	expect(details.columns.map((it) => it.name)).toStrictEqual(['id']);
 	expect(details.referencingFks.map((it) => [it.table, it.tableTo])).toStrictEqual([['refs', "ta'ble"]]);
 });

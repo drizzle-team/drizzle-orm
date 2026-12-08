@@ -25,7 +25,7 @@ import {
 	existingRelationIds as derl,
 	fromDatabase as dfd,
 	introspectCatalog as dic,
-	introspectRelations as dir,
+	introspectDetails as did,
 } from '../dialects/postgres/duckdb-introspect';
 import {
 	catalogTableIds,
@@ -35,9 +35,9 @@ import {
 	fromDatabase as fd,
 	type IntrospectCatalog,
 	introspectCatalog as ic,
+	introspectDetails as id,
 	introspectPoliciesOf as ipo,
 	introspectPrivilegesOf as ipr,
-	introspectRelations as ir,
 	introspectRoles as irl,
 	type TableListItem,
 } from '../dialects/postgres/introspect';
@@ -234,7 +234,7 @@ export const fromDatabase = (
 
 // On-demand introspection. `fromDatabase` reads the whole database at once. Instead, studio can:
 // 1. call `introspectCatalog` for the list of schemas, tables, views, enums and sequences, without their details;
-// 2. call `introspectTables` with the tables and views it opens, for their columns, indexes, constraints and
+// 2. call `introspectDetails` with the tables and views it opens, for their columns, indexes, constraints and
 //    policies, and the foreign keys of other tables that point at them;
 // 3. call `introspectRoles` when it shows roles, and `introspectPrivileges` for the privileges on every table.
 // The catalog keeps the oids of the tables. After a change of the schema, call `introspectCatalog` again.
@@ -291,15 +291,15 @@ export const introspectCatalog = (
  * `referencingFks` are the foreign keys of other tables in the catalog that point at the given tables, read in the
  * same query as `fks`. A foreign key between two given tables, or of a table to itself, is in `fks` only.
  */
-export const introspectTables = async (
-	db: Parameters<typeof ir>[0],
+export const introspectDetails = async (
+	db: Parameters<typeof id>[0],
 	catalog: StudioCatalog,
 	refs: RelationRef[],
-	queryCallback?: Parameters<typeof ir>[4],
+	queryCallback?: Parameters<typeof id>[4],
 ) => {
 	const { found, notFound } = findRelations(catalog, refs);
 	const [details, existing] = await Promise.all([
-		ir(db, catalog, found, undefined, queryCallback, { referencingFks: true }),
+		id(db, catalog, found, undefined, queryCallback, { referencingFks: true }),
 		erl(db, found.map((it) => it.oid), queryCallback),
 	]);
 	const refOf = (it: TableListItem): RelationRef => ({ schema: trimChar(it.schema, "'"), name: it.name });
@@ -326,7 +326,7 @@ export const introspectTables = async (
 export const introspectRoles = irl;
 
 /**
- * The policies of every table in the catalog, in one query: what `introspectTables` gives of the tables it loads,
+ * The policies of every table in the catalog, in one query: what `introspectDetails` gives of the tables it loads,
  * without loading them. Partitions are not in the catalog, see `fetchPartitions`.
  */
 export const introspectPolicies = (
@@ -336,7 +336,7 @@ export const introspectPolicies = (
 ) => ipo(db, catalogTableIds(catalog), queryCallback);
 
 /**
- * The privileges on every table in the catalog, in one query. `introspectTables` doesn't read them.
+ * The privileges on every table in the catalog, in one query. `introspectDetails` doesn't read them.
  */
 export const introspectPrivileges = (
 	db: Parameters<typeof ipr>[0],
@@ -346,7 +346,7 @@ export const introspectPrivileges = (
 
 export const fromDuckDbDatabase = dfd;
 
-// On-demand introspection of DuckDB, as of Postgres above: `introspectDuckDbCatalog`, then `introspectDuckDbTables`
+// On-demand introspection of DuckDB, as of Postgres above: `introspectDuckDbCatalog`, then `introspectDuckDbDetails`
 // with the tables and views studio opens. DuckDB has no enums, sequences, roles, privileges or policies to read.
 
 export type DuckDbStudioCatalog = DuckDbIntrospectCatalog;
@@ -366,11 +366,11 @@ export const introspectDuckDbCatalog = (
  * catalog that point at the given tables. A foreign key between two given tables, or of a table to itself, is in `fks`
  * only.
  */
-export const introspectDuckDbTables = async (
-	db: Parameters<typeof dir>[0],
+export const introspectDuckDbDetails = async (
+	db: Parameters<typeof did>[0],
 	catalog: DuckDbStudioCatalog,
 	refs: RelationRef[],
-	queryCallback?: Parameters<typeof dir>[4],
+	queryCallback?: Parameters<typeof did>[4],
 ) => {
 	const byKey = new Map(catalog.relations.map((it) => [refKey(it), it]));
 	const found: DuckDbRelationListItem[] = [];
@@ -382,7 +382,7 @@ export const introspectDuckDbTables = async (
 	}
 
 	const [details, existing] = await Promise.all([
-		dir(db, catalog, found, undefined, queryCallback, { referencingFks: true }),
+		did(db, catalog, found, undefined, queryCallback, { referencingFks: true }),
 		derl(db, catalog.database, found.map((it) => it.oid), queryCallback),
 	]);
 	const gone = found.filter((it) => {

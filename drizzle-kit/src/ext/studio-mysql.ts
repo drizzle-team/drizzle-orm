@@ -18,7 +18,7 @@ import {
 	fromDatabase as fd,
 	type IntrospectCatalog,
 	introspectCatalog as ic,
-	introspectRelations as ir,
+	introspectDetails as id,
 	type RelationListItem,
 } from '../dialects/mysql/introspect';
 // import { ddlToTypeScript as dtt } from '../dialects/mysql/typescript';
@@ -161,7 +161,7 @@ export const fromDatabase = fd;
 
 // On-demand introspection. `fromDatabase` reads the whole schema at once. Instead, studio can:
 // 1. call `introspectCatalog` for the list of tables and views, without their details;
-// 2. call `introspectTables` with the tables and views it opens, for their columns, indexes and constraints, and the
+// 2. call `introspectDetails` with the tables and views it opens, for their columns, indexes and constraints, and the
 //    foreign keys of other tables that point at them.
 // After a change of the schema, call `introspectCatalog` again.
 
@@ -183,11 +183,11 @@ export const introspectCatalog = (
  * `referencingFks` are the foreign keys of other tables in the catalog that point at the given tables, read in the
  * same query as `fks`. A foreign key between two given tables, or of a table to itself, is in `fks` only.
  */
-export const introspectTables = async (
-	db: Parameters<typeof ir>[0],
+export const introspectDetails = async (
+	db: Parameters<typeof id>[0],
 	catalog: StudioCatalog,
 	refs: RelationRef[],
-	queryCallback?: Parameters<typeof ir>[4],
+	queryCallback?: Parameters<typeof id>[4],
 	batchSizes?: BatchSizes,
 ) => {
 	const byName = new Map(catalog.relations.map((it) => [it.name, it]));
@@ -198,7 +198,7 @@ export const introspectTables = async (
 		if (relation) found.push(relation);
 		else notFound.push(ref);
 	}
-	const details = await ir(db, catalog, found, undefined, queryCallback, { referencingFks: true, batchSizes });
+	const details = await id(db, catalog, found, undefined, queryCallback, { referencingFks: true, batchSizes });
 	// a table has a column and a view has its row in VIEWS, even a broken one: the ones without came back empty
 	// because they are gone
 	const tablesBack = new Set(details.columns.map((it) => it.table));

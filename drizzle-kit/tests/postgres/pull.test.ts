@@ -53,7 +53,7 @@ import {
 	fetchPartitions,
 	fromDatabase as studioFromDatabase,
 	introspectCatalog,
-	introspectTables,
+	introspectDetails,
 } from 'src/ext/studio-postgres';
 import { DB } from 'src/utils';
 import { diffIntrospect, prepareTestDatabase, push, TestDatabase } from 'tests/postgres/mocks';
@@ -1915,7 +1915,7 @@ test('studio fromDatabase does not introspect procedures', async () => {
 	expect(queries.some((it) => it.includes('pg_catalog.pg_proc'))).toBe(false);
 });
 
-test('studio introspectTables returns the details fromDatabase has for the same tables', async () => {
+test('studio introspectDetails returns the details fromDatabase has for the same tables', async () => {
 	await db.query(`CREATE TYPE mood AS ENUM ('sad', 'happy');`);
 	await db.query(`CREATE SCHEMA "mySchema";`);
 	await db.query(`CREATE TABLE users (id int PRIMARY KEY, name text UNIQUE, mood mood DEFAULT 'sad');`);
@@ -1938,7 +1938,7 @@ test('studio introspectTables returns the details fromDatabase has for the same 
 	const of = (names: string[]) => <T extends { table?: string; view?: string; name?: string }>(list: T[]) =>
 		list.filter((it) => names.includes(it.table ?? it.view ?? it.name ?? ''));
 	const posts = of(['Posts', 'authors']);
-	const result = await introspectTables(db, catalog, [
+	const result = await introspectDetails(db, catalog, [
 		{ schema: 'mySchema', name: 'Posts' },
 		{ schema: 'public', name: 'authors' },
 		{ schema: 'public', name: 'missing' },
@@ -1959,7 +1959,7 @@ test('studio introspectTables returns the details fromDatabase has for the same 
 	expect(result.policies.map((it) => it.name)).toStrictEqual(['own']);
 
 	// an enum column of a table loaded on its own still gets its enum type
-	const users = await introspectTables(db, catalog, [{ schema: 'public', name: 'users' }]);
+	const users = await introspectDetails(db, catalog, [{ schema: 'public', name: 'users' }]);
 	expect(users.columns.find((it) => it.name === 'mood')).toMatchObject({ type: 'mood', typeSchema: 'public' });
 	// the foreign key of Posts to users comes with users as a referencing one
 	expect(result.referencingFks).toStrictEqual([]);

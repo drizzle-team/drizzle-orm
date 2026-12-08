@@ -55,7 +55,7 @@ const oidList = (oids: Oid[]) => oids.map((it) => String(BigInt(it))).join(', ')
 const relationKey = (schema: string, name: string) => JSON.stringify([schema, name]);
 
 /**
- * Schemas, tables and views of the database that pass the filter, without their details: see `introspectRelations`.
+ * Schemas, tables and views of the database that pass the filter, without their details: see `introspectDetails`.
  */
 export const introspectCatalog = async (
 	db: DB,
@@ -168,7 +168,7 @@ const checkExpression = (text: string) => {
  * Columns and constraints of the given tables, and definitions and columns of the given views, of the catalog.
  * With `referencingFks`, also the foreign keys of other tables in the catalog that point at the given tables.
  */
-export const introspectRelations = async (
+export const introspectDetails = async (
 	db: DB,
 	catalog: DuckDbIntrospectCatalog,
 	relations: DuckDbRelationListItem[],
@@ -419,7 +419,7 @@ export const fromDatabase = async (
 	queryCallback: QueryCallback = () => {},
 ): Promise<InterimSchema & { tables: TableWithPartition[] }> => {
 	const catalog = await introspectCatalog(db, database, filter, progressCallback, queryCallback);
-	const { referencingFks: _, ...details } = await introspectRelations(
+	const { referencingFks: _, ...details } = await introspectDetails(
 		db,
 		catalog,
 		catalog.relations,

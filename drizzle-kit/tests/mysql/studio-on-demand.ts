@@ -1,10 +1,10 @@
-// On-demand introspection for Drizzle Studio: `introspectCatalog` lists the tables, `introspectTables` loads the
+// On-demand introspection for Drizzle Studio: `introspectCatalog` lists the tables, `introspectDetails` loads the
 // details of only the tables Studio opens, and a schema edit is diffed with only the edited table loaded.
 // MySQL and MariaDB share the introspection, so both run these tests, see studio-on-demand.test.ts in tests/mysql
 // and tests/mariadb.
 import { type InterimSchema, interimToDDL } from 'src/dialects/mysql/ddl';
 import { fromDatabase } from 'src/dialects/mysql/introspect';
-import { diffMySql, introspectCatalog, introspectTables, type RelationRef } from 'src/ext/studio-mysql';
+import { diffMySql, introspectCatalog, introspectDetails, type RelationRef } from 'src/ext/studio-mysql';
 import type { DB } from 'src/utils';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 
@@ -47,7 +47,7 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 	const loadTables = async (refs: RelationRef[]): Promise<InterimSchema> => {
 		const catalog = await introspectCatalog(db, schema);
 		// the foreign keys of tables that are not loaded stay out of the state
-		const { notFound, referencingFks: _, ...details } = await introspectTables(db, catalog, refs);
+		const { notFound, referencingFks: _, ...details } = await introspectDetails(db, catalog, refs);
 		expect(notFound).toStrictEqual([]);
 		return details;
 	};
@@ -184,11 +184,11 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		}
 	});
 
-	test('introspectTables returns what fromDatabase returns for the given tables and views', async () => {
+	test('introspectDetails returns what fromDatabase returns for the given tables and views', async () => {
 		await createShop();
 		const full = await whole();
 		const catalog = await introspectCatalog(db, schema);
-		const loaded = await introspectTables(db, catalog, catalog.relations);
+		const loaded = await introspectDetails(db, catalog, catalog.relations);
 
 		// rows of different tables come in no particular order
 		const sorted = (list: unknown[]) => list.map((it) => JSON.stringify(it)).sort();
@@ -212,7 +212,7 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		expect(queries.filter((it) => it.includes(`'logs'`))).toStrictEqual([]);
 	});
 
-	test('views are read only for the views introspectTables gets', async () => {
+	test('views are read only for the views introspectDetails gets', async () => {
 		await db.query(`CREATE TABLE items (id int, price int);`);
 		await db.query(`CREATE VIEW cheap AS SELECT id FROM items WHERE price < 10;`);
 		await db.query(
@@ -222,11 +222,11 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 
 		const { queries, db: recorded } = recording();
 		const catalog = await introspectCatalog(recorded, schema);
-		await introspectTables(recorded, catalog, [{ name: 'items' }]);
+		await introspectDetails(recorded, catalog, [{ name: 'items' }]);
 		expect(queries.filter((it) => it.includes('INFORMATION_SCHEMA.VIEWS') || it.includes('SHOW CREATE VIEW')))
 			.toStrictEqual([]);
 
-		const { views, viewColumns } = await introspectTables(recorded, catalog, [{ name: 'cheap' }, {
+		const { views, viewColumns } = await introspectDetails(recorded, catalog, [{ name: 'cheap' }, {
 			name: 'expensive',
 		}]);
 		expect(views).toStrictEqual(full.views);
@@ -240,12 +240,12 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		expect(byView(viewColumns)).toStrictEqual(byView(full.viewColumns));
 	});
 
-	test('introspectTables with no tables runs no queries', async () => {
+	test('introspectDetails with no tables runs no queries', async () => {
 		await db.query(`CREATE TABLE users (id int);`);
 		const catalog = await introspectCatalog(db, schema);
 
 		const { queries, db: recorded } = recording();
-		const result = await introspectTables(recorded, catalog, []);
+		const result = await introspectDetails(recorded, catalog, []);
 		expect(result.tables).toStrictEqual([]);
 		expect(result.columns).toStrictEqual([]);
 		expect(queries).toStrictEqual([]);
@@ -258,7 +258,7 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		expect(full.tables.map((it) => it.name).sort()).toStrictEqual(['back\\slash', "it's"]);
 
 		const catalog = await introspectCatalog(db, schema);
-		const loaded = await introspectTables(db, catalog, [{ name: "it's" }]);
+		const loaded = await introspectDetails(db, catalog, [{ name: "it's" }]);
 		expect(loaded.columns.map((it) => it.name)).toStrictEqual(['id', "a'b"]);
 		expect(loaded.indexes.map((it) => it.name)).toStrictEqual(["i'x"]);
 		expect(loaded.referencingFks.map((it) => [it.table, it.name])).toStrictEqual([['back\\slash', "f'k"]]);
@@ -269,7 +269,7 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		await db.query(`CREATE TABLE items (id int NOT NULL, price int);`);
 		await db.query(`CREATE VIEW priced AS SELECT id, price FROM items;`);
 		const catalog = await introspectCatalog(db, schema);
-		const { viewColumns } = await introspectTables(db, catalog, [{ name: 'priced' }]);
+		const { viewColumns } = await introspectDetails(db, catalog, [{ name: 'priced' }]);
 
 		// MariaDB gives int as int(11)
 		expect(viewColumns.map((it) => [it.view, it.name, it.type.replace('(11)', ''), it.notNull])).toStrictEqual([
@@ -283,7 +283,7 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		await db.query(`CREATE TABLE pairs (a int, b int, c int, PRIMARY KEY (b, a), UNIQUE INDEX pairs_c (c));`);
 		await db.query(`CREATE TABLE single (id int PRIMARY KEY);`);
 		const catalog = await introspectCatalog(db, schema);
-		const loaded = await introspectTables(db, catalog, [{ name: 'pairs' }, { name: 'single' }]);
+		const loaded = await introspectDetails(db, catalog, [{ name: 'pairs' }, { name: 'single' }]);
 
 		expect(loaded.pks.map((it) => [it.table, it.name, it.columns]).sort()).toStrictEqual([
 			['pairs', 'PRIMARY', ['b', 'a']],
@@ -332,7 +332,7 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		expect(await fromDatabase(db, schema, () => true, undefined, undefined, one)).toStrictEqual(full);
 	});
 
-	test('introspectTables lists the names not in the catalog, and the tables and views dropped since it was read, in notFound', async () => {
+	test('introspectDetails lists the names not in the catalog, and the tables and views dropped since it was read, in notFound', async () => {
 		await db.query(`CREATE TABLE users (id int);`);
 		await db.query(`CREATE TABLE posts (id int);`);
 		await db.query(`CREATE VIEW user_ids AS SELECT id FROM users;`);
@@ -341,7 +341,7 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		await db.query(`DROP TABLE posts;`);
 		await db.query(`CREATE TABLE later (id int);`);
 
-		const result = await introspectTables(db, catalog, [
+		const result = await introspectDetails(db, catalog, [
 			{ name: 'users' },
 			{ name: 'posts' },
 			{ name: 'user_ids' },
@@ -390,16 +390,16 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		await db.query(`CREATE TABLE tags (id int);`);
 	};
 
-	test('introspectTables returns the foreign keys of other tables that point at the given ones, with no extra query', async () => {
+	test('introspectDetails returns the foreign keys of other tables that point at the given ones, with no extra query', async () => {
 		await createReferences();
 		const catalog = await introspectCatalog(db, schema);
 
 		const { queries: tagQueries, db: tagDb } = recording();
-		const tags = await introspectTables(tagDb, catalog, [{ name: 'tags' }]);
+		const tags = await introspectDetails(tagDb, catalog, [{ name: 'tags' }]);
 		expect(tags.referencingFks).toStrictEqual([]);
 
 		const { queries, db: recorded } = recording();
-		const users = await introspectTables(recorded, catalog, [{ name: 'users' }]);
+		const users = await introspectDetails(recorded, catalog, [{ name: 'users' }]);
 		expect(queries).toHaveLength(tagQueries.length);
 		// a foreign key of the table to itself is its own
 		expect(fkNames(users.fks)).toStrictEqual(['users -> users (users_manager_fk)']);
@@ -410,7 +410,7 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		]);
 
 		// a foreign key between two given tables is in `fks` only
-		const both = await introspectTables(db, catalog, [{ name: 'users' }, { name: 'posts' }]);
+		const both = await introspectDetails(db, catalog, [{ name: 'users' }, { name: 'posts' }]);
 		expect(fkNames(both.referencingFks)).toStrictEqual([
 			'comments -> posts (comments_post_fk)',
 			'comments -> users (comments_user_fk)',
@@ -424,7 +424,7 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		const full = await whole();
 
 		for (const table of catalog.tables) {
-			const { referencingFks } = await introspectTables(db, catalog, [table]);
+			const { referencingFks } = await introspectDetails(db, catalog, [table]);
 			const expected = full.fks.filter((it) => it.tableTo === table.name && it.table !== table.name);
 			expect(referencingFks.map((it) => JSON.stringify(it)).sort(), table.name).toStrictEqual(
 				expected.map((it) => JSON.stringify(it)).sort(),
@@ -432,13 +432,13 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		}
 
 		// a foreign key of several columns comes once, with its columns in order
-		const pairs = await introspectTables(db, catalog, [{ name: 'pairs' }]);
+		const pairs = await introspectDetails(db, catalog, [{ name: 'pairs' }]);
 		expect(pairs.referencingFks.map((it) => [it.name, it.columns, it.columnsTo])).toStrictEqual([
 			['pair_refs_fk', ['a', 'b'], ['a', 'b']],
 		]);
 	});
 
-	test('introspectTables leaves out the referencing foreign keys of tables the catalog filter dropped', async () => {
+	test('introspectDetails leaves out the referencing foreign keys of tables the catalog filter dropped', async () => {
 		await db.query(`CREATE TABLE users (id int PRIMARY KEY);`);
 		await db.query(
 			`CREATE TABLE posts (user_id int, CONSTRAINT posts_user_fk FOREIGN KEY (user_id) REFERENCES users(id));`,
@@ -448,7 +448,7 @@ export const studioOnDemandTests = (prepareTestDatabase: () => Promise<TestDatab
 		);
 		const catalog = await introspectCatalog(db, schema, (it) => it.type !== 'table' || it.name !== 'audit');
 
-		const { referencingFks } = await introspectTables(db, catalog, [{ name: 'users' }]);
+		const { referencingFks } = await introspectDetails(db, catalog, [{ name: 'users' }]);
 		expect(fkNames(referencingFks)).toStrictEqual(['posts -> users (posts_user_fk)']);
 	});
 };

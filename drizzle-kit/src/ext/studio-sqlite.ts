@@ -17,7 +17,7 @@ import {
 	fromDatabase as fd,
 	type IntrospectCatalog,
 	introspectCatalog as ic,
-	introspectRelations as ir,
+	introspectDetails as id,
 	type RelationListItem,
 } from '../dialects/sqlite/introspect';
 // import { ddlToTypeScript as dtt } from '../dialects/sqlite/typescript';
@@ -146,7 +146,7 @@ export const fromDatabase = fd;
 
 // On-demand introspection. `fromDatabase` reads the whole database at once. Instead, studio can:
 // 1. call `introspectCatalog` for the list of tables and views, without their details;
-// 2. call `introspectTables` with the tables and views it opens, for their columns, indexes and constraints, and the
+// 2. call `introspectDetails` with the tables and views it opens, for their columns, indexes and constraints, and the
 //    foreign keys of other tables that point at them.
 // After a change of the schema, call `introspectCatalog` again.
 
@@ -168,11 +168,11 @@ export const introspectCatalog = (
  * Unnamed checks are numbered across the given tables, so a table loaded alone can number them differently than
  * `fromDatabase` does.
  */
-export const introspectTables = async (
-	db: Parameters<typeof ir>[0],
+export const introspectDetails = async (
+	db: Parameters<typeof id>[0],
 	catalog: StudioCatalog,
 	refs: RelationRef[],
-	queryCallback?: Parameters<typeof ir>[4],
+	queryCallback?: Parameters<typeof id>[4],
 ) => {
 	const byName = new Map(catalog.relations.map((it) => [it.name, it]));
 	const found: RelationListItem[] = [];
@@ -182,7 +182,7 @@ export const introspectTables = async (
 		if (relation) found.push(relation);
 		else notFound.push(ref);
 	}
-	const details = await ir(db, catalog, found, undefined, queryCallback, { referencingFks: true });
+	const details = await id(db, catalog, found, undefined, queryCallback, { referencingFks: true });
 	// tables come from their columns and views from their ddl, so the ones that are gone are not in them
 	const back = new Set([...details.tables.map((it) => it.name), ...details.views.map((it) => it.name)]);
 	const gone = found.filter((it) => !back.has(it.name)).map((it) => ({ name: it.name }));

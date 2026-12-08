@@ -1,4 +1,4 @@
-// On-demand introspection for Drizzle Studio: `introspectCatalog` lists the tables, `introspectTables` loads the
+// On-demand introspection for Drizzle Studio: `introspectCatalog` lists the tables, `introspectDetails` loads the
 // details of only the tables Studio opens, and a schema edit is diffed with only the edited table loaded.
 import { type InterimSchema, interimToDDL } from 'src/dialects/postgres/ddl';
 import { fromDatabase } from 'src/dialects/postgres/introspect';
@@ -7,10 +7,10 @@ import {
 	diffPostgresql,
 	fetchTablesUsingEnum,
 	introspectCatalog,
+	introspectDetails,
 	introspectPolicies,
 	introspectPrivileges,
 	introspectRoles,
-	introspectTables,
 	type RelationRef,
 } from 'src/ext/studio-postgres';
 import type { DB } from 'src/utils';
@@ -49,7 +49,7 @@ const recording = () => {
 const loadTables = async (refs: RelationRef[]): Promise<InterimSchema> => {
 	const catalog = await introspectCatalog(db);
 	// the foreign keys of tables that are not loaded stay out of the state
-	const { notFound, referencingFks: _, ...details } = await introspectTables(db, catalog, refs);
+	const { notFound, referencingFks: _, ...details } = await introspectDetails(db, catalog, refs);
 	expect(notFound).toStrictEqual([]);
 	return {
 		schemas: catalog.schemas,
@@ -225,7 +225,7 @@ test.each(userEdits)('a diff with only the edited table loaded equals a diff of 
 }) => {
 	await createShop();
 
-	// * introspectTables leaves privileges out, so the loaded diff has no REVOKE for a dropped table: the drop
+	// * introspectDetails leaves privileges out, so the loaded diff has no REVOKE for a dropped table: the drop
 	// takes its grants with it
 	const whole = (await diffOf(await fromDatabase(db), edit, renames)).filter((it) => !it.startsWith('REVOKE '));
 	const one = await diffOf(await loadTables([{ schema: 'public', name: table }]), edit, renames);
@@ -243,7 +243,7 @@ test('a diff of a table with nothing changed is empty when only that table is lo
 	}
 });
 
-test('introspectTables returns the policies of the given tables, as pg_policies lists them', async () => {
+test('introspectDetails returns the policies of the given tables, as pg_policies lists them', async () => {
 	await db.query(`CREATE ROLE reader;`);
 	await db.query(`CREATE ROLE "Writer";`);
 	await db.query(`CREATE TABLE notes (id int, owner text);`);
@@ -257,7 +257,7 @@ test('introspectTables returns the policies of the given tables, as pg_policies 
 	await db.query(`CREATE POLICY "Mixed Case" ON other USING (true);`);
 
 	const catalog = await introspectCatalog(db);
-	const { policies } = await introspectTables(db, catalog, [{ schema: 'public', name: 'notes' }]);
+	const { policies } = await introspectDetails(db, catalog, [{ schema: 'public', name: 'notes' }]);
 
 	const expected = await db.query<{
 		schema: string;
@@ -351,7 +351,7 @@ test('introspectCatalog filters schemas, and columns still get enums of the filt
 	expect(catalog.enums).toStrictEqual([]);
 	expect(catalog.sequences).toStrictEqual([]);
 
-	const { columns, notFound } = await introspectTables(db, catalog, [
+	const { columns, notFound } = await introspectDetails(db, catalog, [
 		{ schema: 'public', name: 'devices' },
 		{ schema: 'hidden', name: 'secrets' },
 	]);
@@ -364,7 +364,7 @@ test('introspectCatalog filters schemas, and columns still get enums of the filt
 		]);
 });
 
-test('view definitions are read only for the views introspectTables gets', async () => {
+test('view definitions are read only for the views introspectDetails gets', async () => {
 	await db.query(`CREATE TABLE items (id int, price int);`);
 	await db.query(`CREATE VIEW cheap AS SELECT id FROM items WHERE price < 10;`);
 	await db.query(`CREATE MATERIALIZED VIEW expensive AS SELECT id FROM items WHERE price > 100;`);
@@ -372,10 +372,10 @@ test('view definitions are read only for the views introspectTables gets', async
 
 	const { queries, db: recorded } = recording();
 	const catalog = await introspectCatalog(recorded);
-	await introspectTables(recorded, catalog, [{ schema: 'public', name: 'items' }]);
+	await introspectDetails(recorded, catalog, [{ schema: 'public', name: 'items' }]);
 	expect(queries.some((it) => it.includes('pg_get_viewdef'))).toBe(false);
 
-	const { views, viewColumns } = await introspectTables(recorded, catalog, [
+	const { views, viewColumns } = await introspectDetails(recorded, catalog, [
 		{ schema: 'public', name: 'cheap' },
 		{ schema: 'public', name: 'expensive' },
 	]);
@@ -391,7 +391,7 @@ test('view definitions are read only for the views introspectTables gets', async
 	expect(byView(viewColumns)).toStrictEqual(byView(whole.viewColumns));
 });
 
-test('introspectTables does not find partitions, they are loaded with fetchPartitions', async () => {
+test('introspectDetails does not find partitions, they are loaded with fetchPartitions', async () => {
 	await db.query(`CREATE TABLE measurements (id int, d date) PARTITION BY RANGE (d);`);
 	await db.query(
 		`CREATE TABLE measurements_2026 PARTITION OF measurements FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');`,
@@ -401,7 +401,7 @@ test('introspectTables does not find partitions, they are loaded with fetchParti
 	expect(catalog.tables.map((it) => [it.name, it.partitionBy, it.partitionsCount])).toStrictEqual([
 		['measurements', 'RANGE (d)', 1],
 	]);
-	const { tables, notFound } = await introspectTables(db, catalog, [
+	const { tables, notFound } = await introspectDetails(db, catalog, [
 		{ schema: 'public', name: 'measurements' },
 		{ schema: 'public', name: 'measurements_2026' },
 	]);
@@ -409,7 +409,7 @@ test('introspectTables does not find partitions, they are loaded with fetchParti
 	expect(notFound).toStrictEqual([{ schema: 'public', name: 'measurements_2026' }]);
 });
 
-test('introspectTables lists the relations dropped, or dropped and created again, since the catalog was read in notFound', async () => {
+test('introspectDetails lists the relations dropped, or dropped and created again, since the catalog was read in notFound', async () => {
 	await db.query(`CREATE TABLE users (id int);`);
 	await db.query(`CREATE TABLE posts (id int);`);
 	await db.query(`CREATE VIEW user_ids AS SELECT id FROM users;`);
@@ -418,7 +418,7 @@ test('introspectTables lists the relations dropped, or dropped and created again
 	await db.query(`DROP TABLE posts;`);
 	await db.query(`CREATE TABLE posts (id int, title text);`);
 
-	const result = await introspectTables(db, catalog, [
+	const result = await introspectDetails(db, catalog, [
 		{ schema: 'public', name: 'users' },
 		{ schema: 'public', name: 'posts' },
 		{ schema: 'public', name: 'user_ids' },
@@ -432,12 +432,12 @@ test('introspectTables lists the relations dropped, or dropped and created again
 	]);
 
 	// a fresh catalog finds the table created again
-	const fresh = await introspectTables(db, await introspectCatalog(db), [{ schema: 'public', name: 'posts' }]);
+	const fresh = await introspectDetails(db, await introspectCatalog(db), [{ schema: 'public', name: 'posts' }]);
 	expect(fresh.columns.map((it) => it.name)).toStrictEqual(['id', 'title']);
 	expect(fresh.notFound).toStrictEqual([]);
 });
 
-test('introspectTables lists the relations renamed or moved since the catalog was read in notFound, without their details', async () => {
+test('introspectDetails lists the relations renamed or moved since the catalog was read in notFound, without their details', async () => {
 	await db.query(`CREATE SCHEMA other;`);
 	await db.query(`CREATE TABLE users (id int PRIMARY KEY, email text);`);
 	await db.query(`CREATE INDEX users_email_idx ON users (email);`);
@@ -450,7 +450,7 @@ test('introspectTables lists the relations renamed or moved since the catalog wa
 	await db.query(`ALTER TABLE moved SET SCHEMA other;`);
 	await db.query(`ALTER VIEW user_ids RENAME TO people_ids;`);
 
-	const result = await introspectTables(db, catalog, [
+	const result = await introspectDetails(db, catalog, [
 		{ schema: 'public', name: 'users' },
 		{ schema: 'public', name: 'moved' },
 		{ schema: 'public', name: 'user_ids' },
@@ -470,7 +470,7 @@ test('introspectTables lists the relations renamed or moved since the catalog wa
 	]);
 
 	// a fresh catalog finds them under their new names
-	const fresh = await introspectTables(db, await introspectCatalog(db), [
+	const fresh = await introspectDetails(db, await introspectCatalog(db), [
 		{ schema: 'public', name: 'people' },
 		{ schema: 'other', name: 'moved' },
 	]);
@@ -479,12 +479,12 @@ test('introspectTables lists the relations renamed or moved since the catalog wa
 	expect(fresh.referencingFks.map((it) => [it.table, it.tableTo])).toStrictEqual([['posts', 'people']]);
 });
 
-test('introspectTables with no tables runs no queries', async () => {
+test('introspectDetails with no tables runs no queries', async () => {
 	await db.query(`CREATE TABLE users (id int);`);
 	const catalog = await introspectCatalog(db);
 
 	const { queries, db: recorded } = recording();
-	const result = await introspectTables(recorded, catalog, []);
+	const result = await introspectDetails(recorded, catalog, []);
 	expect(result.tables).toStrictEqual([]);
 	expect(result.columns).toStrictEqual([]);
 	expect(queries.filter((it) => !it.includes('WHERE false') && !it.includes('AND false'))).toStrictEqual([]);
@@ -502,7 +502,7 @@ test('introspectRoles returns the roles fromDatabase returns', async () => {
 const fkNames = (fks: { schema: string; table: string; schemaTo: string; tableTo: string; name: string }[]) =>
 	fks.map((it) => `${it.schema}.${it.table} -> ${it.schemaTo}.${it.tableTo} (${it.name})`).sort();
 
-test('introspectTables returns the foreign keys of other tables that point at the given ones, with no extra query', async () => {
+test('introspectDetails returns the foreign keys of other tables that point at the given ones, with no extra query', async () => {
 	await db.query(`CREATE TABLE users (id int PRIMARY KEY, manager_id int REFERENCES users(id));`);
 	await db.query(
 		`CREATE TABLE posts (id int PRIMARY KEY, user_id int REFERENCES users(id), editor_id int REFERENCES users(id));`,
@@ -512,11 +512,11 @@ test('introspectTables returns the foreign keys of other tables that point at th
 	const catalog = await introspectCatalog(db);
 
 	const { queries: tagQueries, db: tagDb } = recording();
-	const tags = await introspectTables(tagDb, catalog, [{ schema: 'public', name: 'tags' }]);
+	const tags = await introspectDetails(tagDb, catalog, [{ schema: 'public', name: 'tags' }]);
 	expect(tags.referencingFks).toStrictEqual([]);
 
 	const { queries, db: recorded } = recording();
-	const users = await introspectTables(recorded, catalog, [{ schema: 'public', name: 'users' }]);
+	const users = await introspectDetails(recorded, catalog, [{ schema: 'public', name: 'users' }]);
 	expect(queries).toHaveLength(tagQueries.length);
 	// a foreign key of the table to itself is its own
 	expect(fkNames(users.fks)).toStrictEqual(['public.users -> public.users (users_manager_id_fkey)']);
@@ -527,7 +527,7 @@ test('introspectTables returns the foreign keys of other tables that point at th
 	]);
 
 	// a foreign key between two given tables is in `fks` only
-	const both = await introspectTables(db, catalog, [
+	const both = await introspectDetails(db, catalog, [
 		{ schema: 'public', name: 'users' },
 		{ schema: 'public', name: 'posts' },
 	]);
@@ -554,7 +554,7 @@ test('the referencing foreign keys of each table are the ones fromDatabase reads
 	const full = await fromDatabase(db);
 
 	for (const table of catalog.tables) {
-		const { referencingFks } = await introspectTables(db, catalog, [table]);
+		const { referencingFks } = await introspectDetails(db, catalog, [table]);
 		const expected = full.fks.filter((it) =>
 			it.schemaTo === table.schema && it.tableTo === table.name
 			&& !(it.schema === table.schema && it.table === table.name)
@@ -563,16 +563,16 @@ test('the referencing foreign keys of each table are the ones fromDatabase reads
 	}
 
 	// a partitioned table referencing another is given as its parent, not as its partitions
-	const users = await introspectTables(db, catalog, [{ schema: 'public', name: 'users' }]);
+	const users = await introspectDetails(db, catalog, [{ schema: 'public', name: 'users' }]);
 	expect(fkNames(users.referencingFks).filter((it) => it.includes('events'))).toStrictEqual([
 		'public.events -> public.users (events_user_id_fkey)',
 	]);
 	// a foreign key to a partitioned table has rows for its partitions too, it comes once
-	const lists = await introspectTables(db, catalog, [{ schema: 'public', name: 'lists' }]);
+	const lists = await introspectDetails(db, catalog, [{ schema: 'public', name: 'lists' }]);
 	expect(fkNames(lists.referencingFks)).toStrictEqual(['public.entries -> public.lists (entries_list_id_d_fkey)']);
 });
 
-test('introspectTables leaves out the referencing foreign keys of tables in a schema the catalog filter dropped', async () => {
+test('introspectDetails leaves out the referencing foreign keys of tables in a schema the catalog filter dropped', async () => {
 	await db.query(`CREATE SCHEMA hidden;`);
 	await db.query(`CREATE TABLE users (id int PRIMARY KEY);`);
 	await db.query(`CREATE TABLE posts (user_id int REFERENCES users(id));`);
@@ -581,7 +581,7 @@ test('introspectTables leaves out the referencing foreign keys of tables in a sc
 		it.type === 'schema' ? it.name !== 'hidden' : it.type !== 'table' || it.schema !== 'hidden';
 	const catalog = await introspectCatalog(db, filter);
 
-	const { referencingFks } = await introspectTables(db, catalog, [{ schema: 'public', name: 'users' }]);
+	const { referencingFks } = await introspectDetails(db, catalog, [{ schema: 'public', name: 'users' }]);
 	expect(fkNames(referencingFks)).toStrictEqual(['public.posts -> public.users (posts_user_id_fkey)']);
 });
 
@@ -607,12 +607,12 @@ test('introspectPolicies and introspectPrivileges give what loading every table 
 	const privileges = await introspectPrivileges(recorded, catalog);
 	expect(queries).toHaveLength(2);
 
-	const details = await introspectTables(db, catalog, [
+	const details = await introspectDetails(db, catalog, [
 		{ schema: 'public', name: 'users' },
 		{ schema: 'public', name: 'posts' },
 	]);
 	expect(policies).toStrictEqual(details.policies);
-	// * introspectTables leaves privileges to introspectPrivileges
+	// * introspectDetails leaves privileges to introspectPrivileges
 	expect('privileges' in details).toBe(false);
 	expect(privileges).toStrictEqual((await fromDatabase(db, filter)).privileges);
 	expect(policies.map((it) => it.name)).toStrictEqual(['own']);

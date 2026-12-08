@@ -79,7 +79,7 @@ export type RelationListItem = { name: string; kind: 'table' | 'view' };
 
 /**
  * The cheap part of introspection: the tables and views, without their details. `relations` is the input of
- * `introspectRelations`, which fetches columns, indexes, constraints and views. `filter` drops tables and views here
+ * `introspectDetails`, which fetches columns, indexes, constraints and views. `filter` drops tables and views here
  * already, so their details are never fetched.
  */
 export const introspectCatalog = async (
@@ -127,7 +127,7 @@ export type IntrospectCatalog = Awaited<ReturnType<typeof introspectCatalog>>;
  * Unnamed checks are named `<table>_check_<n>`, numbered across the tables of the catalog: a table loaded alone gets the
  * names a load of every table gives it.
  */
-export const introspectRelations = async (
+export const introspectDetails = async (
 	db: DB,
 	catalog: IntrospectCatalog,
 	relations: RelationListItem[],
@@ -741,7 +741,7 @@ export const fromDatabase = async (
 	queryCallback: QueryCallback = () => {},
 ) => {
 	const catalog = await introspectCatalog(db, filter, progressCallback, queryCallback);
-	const { referencingFks: _, ...details } = await introspectRelations(
+	const { referencingFks: _, ...details } = await introspectDetails(
 		db,
 		catalog,
 		catalog.relations,

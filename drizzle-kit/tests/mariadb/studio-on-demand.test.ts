@@ -1,4 +1,4 @@
-import { introspectCatalog, introspectTables } from 'src/ext/studio-mysql';
+import { introspectCatalog, introspectDetails } from 'src/ext/studio-mysql';
 import { expect, test } from 'vitest';
 import { schema, studioOnDemandTests } from '../mysql/studio-on-demand';
 import { prepareTestDatabase } from './mocks';
@@ -13,7 +13,7 @@ test('checks with the same name in two tables keep their own expressions', async
 		await db.query(`CREATE TABLE cheap (price int CHECK (price < 10));`);
 		await db.query(`CREATE TABLE expensive (price int CHECK (price > 100));`);
 		const catalog = await introspectCatalog(db, schema);
-		const { checks } = await introspectTables(db, catalog, catalog.relations);
+		const { checks } = await introspectDetails(db, catalog, catalog.relations);
 
 		const byTable = (table: string) => checks.filter((it) => it.table === table).map((it) => it.value);
 		expect(byTable('cheap')).toHaveLength(1);

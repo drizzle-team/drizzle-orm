@@ -112,7 +112,7 @@ type SequenceListItem = {
 
 /**
  * The cheap part of introspection: schemas, the list of tables and views, enums and sequences.
- * `relations` is the input of `introspectRelations`, which fetches columns, constraints, indexes and so on.
+ * `relations` is the input of `introspectDetails`, which fetches columns, constraints, indexes and so on.
  * `filter` drops schemas, tables and views here already, so their details are never fetched.
  * The enums and sequences of all schemas stay in the lookups: a column can use an enum of a filtered-out schema.
  */
@@ -593,7 +593,7 @@ export const introspectPrivilegesOf = async (
  * own, see `introspectPrivilegesOf`.
  * `relations` is `catalog.relations` or a part of it.
  */
-export const introspectRelations = async (
+export const introspectDetails = async (
 	db: DB,
 	catalog: IntrospectCatalog,
 	relations: TableListItem[],
@@ -1410,7 +1410,7 @@ export const fromDatabase = async (
 	const [{ catalog, relations, privileges, proceduresResult }, roles] = await Promise.all([
 		introspectCatalog(db, filter, progressCallback, queryCallback).then(async (catalog) => {
 			const [relations, privileges, proceduresResult] = await Promise.all([
-				introspectRelations(db, catalog, catalog.relations, progressCallback, queryCallback),
+				introspectDetails(db, catalog, catalog.relations, progressCallback, queryCallback),
 				introspectPrivilegesOf(db, catalogTableIds(catalog), queryCallback),
 				proceduresEnabled && options.procedures !== false && catalog.namespacesArraySQL
 					? introspectProcedures(db, catalog.namespacesArraySQL)

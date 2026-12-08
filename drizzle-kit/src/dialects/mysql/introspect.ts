@@ -87,7 +87,7 @@ export type RelationListItem = { name: string; kind: 'table' | 'view' };
 
 /**
  * The cheap part of introspection: the tables and views of the schema, without their details, and the default
- * character set and collation of the schema. `relations` is the input of `introspectRelations`, which fetches
+ * character set and collation of the schema. `relations` is the input of `introspectDetails`, which fetches
  * columns, indexes, constraints and views. `filter` drops tables and views here already, so their details are never
  * fetched.
  */
@@ -177,7 +177,7 @@ export type IntrospectCatalog = Awaited<ReturnType<typeof introspectCatalog>>;
  * Names are compared in SQL with the collation of INFORMATION_SCHEMA, which can ignore case, so the rows are matched
  * to the names exactly once more here.
  */
-export const introspectRelations = async (
+export const introspectDetails = async (
 	db: DB,
 	catalog: IntrospectCatalog,
 	relations: RelationListItem[],
@@ -693,7 +693,7 @@ export const fromDatabase = async (
 	batchSizes: BatchSizes = {},
 ): Promise<InterimSchema> => {
 	const catalog = await introspectCatalog(db, schema, filter, progressCallback, queryCallback, batchSizes);
-	const { columns, indexes, pks, fks, checks, views, viewColumns } = await introspectRelations(
+	const { columns, indexes, pks, fks, checks, views, viewColumns } = await introspectDetails(
 		db,
 		catalog,
 		catalog.relations,

@@ -1,9 +1,9 @@
-// On-demand introspection for Drizzle Studio: `introspectCatalog` lists the tables, `introspectTables` loads the
+// On-demand introspection for Drizzle Studio: `introspectCatalog` lists the tables, `introspectDetails` loads the
 // details of only the tables Studio opens, and a schema edit is diffed with only the edited table loaded.
 import Database from 'better-sqlite3';
 import { interimToDDL } from 'src/dialects/sqlite/ddl';
 import { fromDatabase } from 'src/dialects/sqlite/introspect';
-import { diffSqlite, introspectCatalog, introspectTables, type RelationRef } from 'src/ext/studio-sqlite';
+import { diffSqlite, introspectCatalog, introspectDetails, type RelationRef } from 'src/ext/studio-sqlite';
 import type { DB } from 'src/utils';
 import { beforeEach, expect, test } from 'vitest';
 import { dbFrom } from './mocks';
@@ -44,7 +44,7 @@ const studioState = (schema: Schema): Schema => ({
 const loadTables = async (refs: RelationRef[]): Promise<Schema> => {
 	const catalog = await introspectCatalog(db);
 	// the foreign keys of tables that are not loaded stay out of the state
-	const { notFound, referencingFks: _, ...details } = await introspectTables(db, catalog, refs);
+	const { notFound, referencingFks: _, ...details } = await introspectDetails(db, catalog, refs);
 	expect(notFound).toStrictEqual([]);
 	return studioState(details);
 };
@@ -185,13 +185,13 @@ test('a diff of a table with nothing changed is empty when only that table is lo
 	}
 });
 
-test('introspectTables returns what fromDatabase returns when it gets every table and view', async () => {
+test('introspectDetails returns what fromDatabase returns when it gets every table and view', async () => {
 	createShop();
 	exec(
 		`CREATE TABLE "it's" (id INTEGER PRIMARY KEY AUTOINCREMENT, "a'b" TEXT, n INTEGER GENERATED ALWAYS AS (id * 2));`,
 	);
 	const catalog = await introspectCatalog(db);
-	const { notFound, referencingFks, ...details } = await introspectTables(db, catalog, catalog.relations);
+	const { notFound, referencingFks, ...details } = await introspectDetails(db, catalog, catalog.relations);
 
 	expect(details).toStrictEqual(await whole());
 	// every foreign key is between loaded tables
@@ -211,7 +211,7 @@ test('fromDatabase with a filter does not read the details of the tables the fil
 	expect(queries.filter((it) => it.includes(`'logs'`))).toStrictEqual([]);
 });
 
-test('views are read only for the views introspectTables gets', async () => {
+test('views are read only for the views introspectDetails gets', async () => {
 	exec(`CREATE TABLE items (id INTEGER NOT NULL, price INTEGER);`);
 	exec(`CREATE VIEW cheap AS SELECT id FROM items WHERE price < 10;`);
 	exec(`CREATE VIEW expensive AS SELECT id, price FROM items WHERE price > 100;`);
@@ -219,10 +219,10 @@ test('views are read only for the views introspectTables gets', async () => {
 
 	const { queries, db: recorded } = recording();
 	const catalog = await introspectCatalog(recorded);
-	await introspectTables(recorded, catalog, [{ name: 'items' }]);
+	await introspectDetails(recorded, catalog, [{ name: 'items' }]);
 	expect(queries.filter((it) => it.includes(`m.type = 'view'`) && !it.includes('UNION ALL'))).toStrictEqual([]);
 
-	const { views, viewsToColumns } = await introspectTables(recorded, catalog, [
+	const { views, viewsToColumns } = await introspectDetails(recorded, catalog, [
 		{ name: 'cheap' },
 		{ name: 'expensive' },
 	]);
@@ -244,12 +244,12 @@ test('a broken view does not keep other views from loading, and gets its own err
 	exec(`DROP TABLE gone;`);
 	const catalog = await introspectCatalog(db);
 
-	const good = await introspectTables(db, catalog, [{ name: 'good' }]);
+	const good = await introspectDetails(db, catalog, [{ name: 'good' }]);
 	expect(good.views.map((it) => [it.name, it.error])).toStrictEqual([['good', null]]);
 	expect(Object.keys(good.viewsToColumns)).toStrictEqual(['good']);
 
 	// with the broken view, the views are read one by one
-	const both = await introspectTables(db, catalog, [{ name: 'good' }, { name: "it's broken" }]);
+	const both = await introspectDetails(db, catalog, [{ name: 'good' }, { name: "it's broken" }]);
 	expect(both.views.map((it) => [it.name, it.error])).toStrictEqual([
 		['good', null],
 		["it's broken", 'no such table: main.gone'],
@@ -263,13 +263,13 @@ test('the catalog lists virtual tables, but not their shadow tables', async () =
 	const catalog = await introspectCatalog(db);
 	expect(catalog.relations).toStrictEqual([{ name: 'notes', kind: 'table' }, { name: 'docs', kind: 'table' }]);
 
-	const docs = await introspectTables(db, catalog, [{ name: 'docs' }]);
+	const docs = await introspectDetails(db, catalog, [{ name: 'docs' }]);
 	// with the hidden columns of fts5
 	expect(docs.columns.map((it) => it.name)).toStrictEqual(['title', 'body', 'docs', 'rank']);
 	expect(docs.indexes).toStrictEqual([]);
 });
 
-test('introspectTables lists the names not in the catalog, and the tables and views dropped since it was read, in notFound', async () => {
+test('introspectDetails lists the names not in the catalog, and the tables and views dropped since it was read, in notFound', async () => {
 	exec(`CREATE TABLE users (id INTEGER);`);
 	exec(`CREATE TABLE posts (id INTEGER);`);
 	exec(`CREATE VIEW user_ids AS SELECT id FROM users;`);
@@ -278,7 +278,7 @@ test('introspectTables lists the names not in the catalog, and the tables and vi
 	exec(`DROP TABLE posts;`);
 	exec(`CREATE TABLE later (id INTEGER);`);
 
-	const result = await introspectTables(db, catalog, [
+	const result = await introspectDetails(db, catalog, [
 		{ name: 'users' },
 		{ name: 'posts' },
 		{ name: 'user_ids' },
@@ -302,12 +302,12 @@ test('fromDatabase does not write the names of the tables into its queries', asy
 	expect(queries.filter((it) => it.includes(`'users_table'`) || it.includes(`'users_view'`))).toStrictEqual([]);
 });
 
-test('introspectTables with no tables runs no queries', async () => {
+test('introspectDetails with no tables runs no queries', async () => {
 	exec(`CREATE TABLE users (id INTEGER);`);
 	const catalog = await introspectCatalog(db);
 
 	const { queries, db: recorded } = recording();
-	const result = await introspectTables(recorded, catalog, []);
+	const result = await introspectDetails(recorded, catalog, []);
 	expect(result.tables).toStrictEqual([]);
 	expect(result.columns).toStrictEqual([]);
 	expect(queries).toStrictEqual([]);
@@ -338,12 +338,12 @@ test('the tables before a loaded one are read only for its unnamed checks', asyn
 	const catalog = await introspectCatalog(db);
 
 	const first = recording();
-	await introspectTables(first.db, catalog, [{ name: 'b' }]);
+	await introspectDetails(first.db, catalog, [{ name: 'b' }]);
 	expect(first.queries.some((it) => it.includes('SELECT name, sql FROM sqlite_master'))).toBe(false);
 
 	// a table loaded with every table before it continues their count without reading them again
 	const second = recording();
-	await introspectTables(second.db, catalog, [{ name: 'a' }, { name: 'b' }]);
+	await introspectDetails(second.db, catalog, [{ name: 'a' }, { name: 'b' }]);
 	expect(second.queries.some((it) => it.includes('SELECT name, sql FROM sqlite_master'))).toBe(false);
 });
 
@@ -354,7 +354,7 @@ test('a filter counts only the tables it keeps, as a load of every table does', 
 	expect((await fromDatabase(db, filter)).checks.map((it) => it.name)).toStrictEqual(['b_check_1']);
 
 	const catalog = await introspectCatalog(db, filter);
-	const { checks } = await introspectTables(db, catalog, [{ name: 'b' }]);
+	const { checks } = await introspectDetails(db, catalog, [{ name: 'b' }]);
 	expect(checks.map((it) => it.name)).toStrictEqual(['b_check_1']);
 });
 
@@ -393,16 +393,16 @@ const createReferences = () => {
 	exec(`CREATE TABLE tags (id INTEGER);`);
 };
 
-test('introspectTables returns the foreign keys of other tables that point at the given ones, with no extra query', async () => {
+test('introspectDetails returns the foreign keys of other tables that point at the given ones, with no extra query', async () => {
 	createReferences();
 	const catalog = await introspectCatalog(db);
 
 	const { queries: tagQueries, db: tagDb } = recording();
-	const tags = await introspectTables(tagDb, catalog, [{ name: 'tags' }]);
+	const tags = await introspectDetails(tagDb, catalog, [{ name: 'tags' }]);
 	expect(tags.referencingFks).toStrictEqual([]);
 
 	const { queries, db: recorded } = recording();
-	const users = await introspectTables(recorded, catalog, [{ name: 'users' }]);
+	const users = await introspectDetails(recorded, catalog, [{ name: 'users' }]);
 	expect(queries).toHaveLength(tagQueries.length);
 	// a foreign key of the table to itself is its own
 	expect(fkNames(users.fks)).toStrictEqual(['users -> users (users_manager_fk)']);
@@ -416,7 +416,7 @@ test('introspectTables returns the foreign keys of other tables that point at th
 	expect(users.referencingFks.find((it) => it.tableTo === 'USERS')?.columnsTo).toStrictEqual(['id']);
 
 	// a foreign key between two given tables is in `fks` only
-	const both = await introspectTables(db, catalog, [{ name: 'users' }, { name: 'posts' }]);
+	const both = await introspectDetails(db, catalog, [{ name: 'users' }, { name: 'posts' }]);
 	expect(fkNames(both.referencingFks)).toStrictEqual([
 		'comments -> posts (comments_post_fk)',
 		'comments -> users (fk_comments_user_id_users_id_fk)',
@@ -430,7 +430,7 @@ test('the referencing foreign keys of each table are the ones fromDatabase reads
 	const full = await whole();
 
 	for (const table of catalog.tables) {
-		const { referencingFks } = await introspectTables(db, catalog, [table]);
+		const { referencingFks } = await introspectDetails(db, catalog, [table]);
 		const expected = full.fks.filter((it) =>
 			it.tableTo.toLowerCase() === table.name.toLowerCase() && it.table !== table.name
 		);
@@ -440,18 +440,18 @@ test('the referencing foreign keys of each table are the ones fromDatabase reads
 	}
 
 	// a foreign key of several columns comes once, with its columns in order
-	const pairs = await introspectTables(db, catalog, [{ name: 'pairs' }]);
+	const pairs = await introspectDetails(db, catalog, [{ name: 'pairs' }]);
 	expect(pairs.referencingFks.map((it) => [it.name, it.columns, it.columnsTo])).toStrictEqual([
 		['pair_refs_fk', ['a', 'b'], ['a', 'b']],
 	]);
 });
 
-test('introspectTables leaves out the referencing foreign keys of tables the catalog filter dropped', async () => {
+test('introspectDetails leaves out the referencing foreign keys of tables the catalog filter dropped', async () => {
 	exec(`CREATE TABLE users (id INTEGER PRIMARY KEY);`);
 	exec(`CREATE TABLE posts (user_id INTEGER, CONSTRAINT posts_user_fk FOREIGN KEY (user_id) REFERENCES users(id));`);
 	exec(`CREATE TABLE audit (user_id INTEGER, CONSTRAINT audit_user_fk FOREIGN KEY (user_id) REFERENCES users(id));`);
 	const catalog = await introspectCatalog(db, (it) => it.type !== 'table' || it.name !== 'audit');
 
-	const { referencingFks } = await introspectTables(db, catalog, [{ name: 'users' }]);
+	const { referencingFks } = await introspectDetails(db, catalog, [{ name: 'users' }]);
 	expect(fkNames(referencingFks)).toStrictEqual(['posts -> users (posts_user_fk)']);
 });
