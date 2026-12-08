@@ -49,7 +49,7 @@ export interface MySqlAsyncInsertBase<
 	TExcludedMethods extends string = never,
 > extends QueryPromise<TReturning extends undefined ? MySqlQueryResultKind<TQueryResult, never> : TReturning[]> {
 	/**
-	 * Runs the query and returns an async iterator over it's rows, with values for any `sql.placeholder()` it contains.
+	 * Runs the query and returns an async iterator over its rows, with values for any `sql.placeholder()` it contains.
 	 * Streams rows when the driver supports it
 	 */
 	iterator(placeholderValues?: Record<string, unknown>): AsyncGenerator<never>;

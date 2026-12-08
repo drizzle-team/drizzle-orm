@@ -42,7 +42,7 @@ export function decodePostgresJsRawRows(
 		const parse: (value: Uint8Array) => unknown = !parser
 			? (value) => decodeUtf8(value)
 			: parser.array === true
-			// `postgres.js` array parsers expect the literal without it's opening brace
+			// `postgres.js` array parsers expect the literal without its opening brace
 			? (value) => parser(decodeUtf8(value.subarray(1)))
 			: (value) => parser(decodeUtf8(value));
 

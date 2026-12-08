@@ -41,8 +41,8 @@ import type { CockroachViewBase } from '../view-base.ts';
 import type {
 	CheckTableLikeSelection,
 	CockroachSelectJoinConfig,
-	SelectedFields,
 	SelectedFieldsOrdered,
+	SelectedFieldsReturningNested,
 } from './select.types.ts';
 
 export interface CockroachUpdateConfig {
@@ -51,7 +51,7 @@ export interface CockroachUpdateConfig {
 	table: CockroachTable;
 	from?: CockroachTable | Subquery | CockroachViewBase | SQL;
 	joins: CockroachSelectJoinConfig[];
-	returningFields?: SelectedFields;
+	returningFields?: SelectedFieldsReturningNested;
 	returning?: SelectedFieldsOrdered;
 	withList?: Subquery[];
 }
@@ -247,7 +247,7 @@ export type CockroachUpdateReturningAll<T extends AnyCockroachUpdate, TDynamic e
 export type CockroachUpdateReturning<
 	T extends AnyCockroachUpdate,
 	TDynamic extends boolean,
-	TSelectedFields extends SelectedFields,
+	TSelectedFields extends SelectedFieldsReturningNested,
 > = CockroachUpdateWithout<
 	CockroachUpdateBase<
 		T['_']['table'],
@@ -548,11 +548,11 @@ export class CockroachUpdateBase<
 	 * ```
 	 */
 	returning(): CockroachUpdateReturningAll<this, TDynamic>;
-	returning<TSelectedFields extends SelectedFields>(
+	returning<TSelectedFields extends SelectedFieldsReturningNested>(
 		fields: TSelectedFields,
 	): CockroachUpdateReturning<this, TDynamic, TSelectedFields>;
 	returning(
-		fields?: SelectedFields,
+		fields?: SelectedFieldsReturningNested,
 	): CockroachUpdateWithout<AnyCockroachUpdate, TDynamic, 'returning'> {
 		if (!fields) {
 			fields = Object.assign({}, this.config.table[Table.Symbol.Columns]);

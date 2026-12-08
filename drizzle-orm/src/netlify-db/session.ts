@@ -155,7 +155,7 @@ export class NetlifyDbSession<TRelations extends AnyRelations>
 	): Promise<T> {
 		ensureWebSocket();
 		const poolClient = await this.pool.connect();
-		// pool detaches it's own `error` listener from checked-out clients, so a connection dropped mid-transaction would crash the process
+		// pool detaches its own `error` listener from checked-out clients, so a connection dropped mid-transaction would crash the process
 		let connectionError: Error | undefined;
 		let rollbackError: Error | undefined;
 		const onConnectionError = (e: Error) => {

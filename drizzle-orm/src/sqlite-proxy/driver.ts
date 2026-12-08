@@ -48,7 +48,7 @@ export interface SqliteProxyExecutors<TRunResult = unknown> {
 	run: {
 		(sql: string, params: any[]): Promise<TRunResult>;
 	};
-	/** Each query's result must mirror result of same query ran via it's respective method's executor */
+	/** Each query's result must mirror result of same query ran via its respective method's executor */
 	batch?: SQLiteProxyBatchCallback;
 	// TODO: discuss - current implementation may not be suitable for all drivers and there's no way to override it
 	// /** Transaction must handle nested savepoints, commits & rollbacks on error itself

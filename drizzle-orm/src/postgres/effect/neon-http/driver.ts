@@ -8,9 +8,8 @@ import { EffectLogger } from '~/effect-core/index.ts';
 import { entityKind } from '~/entity.ts';
 import { PgDialect } from '~/pg-core/dialect.ts';
 import { PgEffectDatabase } from '~/pg-core/effect/db.ts';
-import type { EffectDrizzlePgConfig } from '~/pg-core/effect/utils.ts';
+import type { EffectDrizzlePostgresConfig } from '~/postgres/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
 import { wrongKind } from '../http/session.ts';
 import { postgresCodecs } from './codecs.ts';
 import {
@@ -34,7 +33,7 @@ export class EffectPostgresNeonHttpDatabase<TRelations extends AnyRelations = Em
 	/**
 	 * Runs the queries in one transaction, in a single request
 	 *
-	 * A failing query fails the batch with it's `EffectDrizzleQueryError` and rolls back the entire batch
+	 * A failing query fails the batch with its `EffectDrizzleQueryError` and rolls back the entire batch
 	 */
 	batch<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -46,9 +45,9 @@ export class EffectPostgresNeonHttpDatabase<TRelations extends AnyRelations = Em
 	// No `pipeline`: Neon's multi-statement endpoint always wraps the set in a transaction (that is `batch`)
 
 	/**
-	 * Runs the queries concurrently, each as it's own request, without a transaction
+	 * Runs the queries concurrently, each as its own request, without a transaction
 	 *
-	 * Never fails because of a failing query: each gives it's own `Result`
+	 * Never fails because of a failing query: each gives its own `Result`
 	 */
 	parallel<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -79,7 +78,7 @@ export class EffectPostgresNeonHttpDatabase<TRelations extends AnyRelations = Em
 export const make = Effect.fn('PostgresNeonHttpDrizzle.make')(
 	function*<
 		TRelations extends AnyRelations = EmptyRelations,
-	>(config: EffectDrizzlePgConfig<TRelations> = {}) {
+	>(config: EffectDrizzlePostgresConfig<TRelations> = {}) {
 		const client = yield* Client.DrizzlePostgresHttpClient;
 		if (client.kind !== 'neon') return yield* Effect.die(new Error(wrongKind('neon', client.kind)));
 		const logger = yield* EffectLogger;
@@ -87,7 +86,6 @@ export const make = Effect.fn('PostgresNeonHttpDrizzle.make')(
 		const codecs = config.codecs ?? postgresCodecs;
 		const dialect = new PgDialect({
 			codecs,
-			useJitMappers: jitCompatCheck(config.jit),
 			shapeGenerator: createShapeGenerator(codecs),
 		});
 
@@ -109,4 +107,4 @@ export const make = Effect.fn('PostgresNeonHttpDrizzle.make')(
  */
 export const makeWithDefaults = <
 	TRelations extends AnyRelations = EmptyRelations,
->(config: EffectDrizzlePgConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));
+>(config: EffectDrizzlePostgresConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));

@@ -67,7 +67,7 @@ export type PostgresBulkResult = Omit<QueryResult<never>, 'metrics' | 'debug'>;
 export type PostgresBatchOptions = PostgresBatchTransactionOptions & {
 	/**
 	 * Return the batch's telemetry from the driver as `response.metrics`: each query's metrics plus what the batch
-	 * did as a whole, such as it's network round trips and how many statements the server parsed or reused.
+	 * did as a whole, such as its network round trips and how many statements the server parsed or reused.
 	 * `true` gives milliseconds as floats, `'ms'` whole milliseconds, `'us'` whole microseconds.
 	 */
 	metrics?: boolean | 'ms' | 'us';
@@ -97,7 +97,7 @@ export type PostgresBatchTransactionOptions =
  */
 export type PostgresBatchItem = BatchItem<'pg'> | PgAsyncPreparedQuery<any> | PgAsyncBoundQuery<any>;
 
-/** What one {@link PostgresBatchItem} resolves to, the same value awaiting it on it's own would give. */
+/** What one {@link PostgresBatchItem} resolves to, the same value awaiting it on its own would give. */
 export type PostgresBatchItemResult<TItem> = TItem extends { readonly _: { readonly result: infer TResult } } ? TResult
 	: TItem extends { readonly prepared: { execute(...args: any[]): Promise<infer TResult> } } ? TResult
 	: TItem extends { execute(...args: any[]): Promise<infer TResult> } ? TResult
@@ -207,7 +207,7 @@ export class PostgresSession<
 	}
 
 	/**
-	 * Non-atomic: pipelines all queries on a single pooled connection, each in it's own autocommit
+	 * Non-atomic: pipelines all queries on a single pooled connection, each in its own autocommit
 	 *
 	 * Never throws on a query failure: resolves with one `PromiseSettledResult` per query, in input order
 	 */

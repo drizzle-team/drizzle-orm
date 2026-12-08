@@ -469,7 +469,8 @@ describe('aurora: arrayValue results decode (report #1)', () => {
 				{ arrayValue: { booleanValues: [true, false] } },
 				{ arrayValue: { doubleValues: [1.5, 0.1] } },
 				{ arrayValue: { stringValues: ['1.50'] } },
-				{ arrayValue: { stringValues: ['{"a": 1}'] } },
+				// jsonb[] elements come in jsonb's binary format: a version byte, then the text
+				{ arrayValue: { stringValues: ['\x01{"a": 1}'] } },
 				{ arrayValue: { arrayValues: [{ stringValues: ['a'] }, { stringValues: ['b'] }] } },
 			]],
 		);
@@ -519,12 +520,114 @@ describe('aurora: arrayValue results decode (report #1)', () => {
 
 	test('jsonb[] elements honor jsonBigints (the big integer stays exact inside the stringValues)', async () => {
 		const { fetchImpl } = rs([{ name: 'j', typeName: '_jsonb' }], [[{
-			arrayValue: { stringValues: ['{"x": 9007199254740993}', '{"y": [1, -1000000000000000001]}'] },
+			arrayValue: { stringValues: ['\x01{"x": 9007199254740993}', '\x01{"y": [1, -1000000000000000001]}'] },
 		}]]);
 		const r = await (await connect({ ...CFG(fetchImpl), jsonBigints: 'bigint' })).query('select …', [], {
 			mode: 'object',
 		});
 		expect(r.rows[0]).toEqual({ j: [{ x: 9007199254740993n }, { y: [1, -1000000000000000001n] }] });
+	});
+
+	test('bytea[] elements arrive as UTF-8 text of their bytes', async () => {
+		const { fetchImpl } = rs([{ name: 'b', typeName: '_bytea' }], [[{
+			arrayValue: { stringValues: ['ab', '\u00e9', '\u0000\u007f\n', ''] },
+		}]]);
+		const r = await (await connect(CFG(fetchImpl))).query('select …', [], { mode: 'object' });
+		expect(r.rows[0]).toEqual({
+			b: [Buffer.from('ab'), Buffer.from([0xc3, 0xa9]), Buffer.from([0, 0x7f, 0x0a]), Buffer.from([])],
+		});
+	});
+});
+
+describe('aurora: hosted Data API text quirks', () => {
+	test('astronomical BC years and millisecond-padded fractions are rewritten to PG text', async () => {
+		const { fetchImpl } = rs([
+			{ name: 'd', typeName: 'date' },
+			{ name: 'ts', typeName: 'timestamp' },
+			{ name: 'tz', typeName: 'timestamptz' },
+			{ name: 't', typeName: 'time' },
+			{ name: 'ats', typeName: '_timestamp' },
+		], [[
+			{ stringValue: '0000-01-01' },
+			{ stringValue: '-2019-06-01 10:00:00.500' },
+			{ stringValue: '2022-01-01 02:00:00.100' },
+			{ stringValue: '12:00:00.500' },
+			{
+				arrayValue: { stringValues: ['2022-01-01 02:00:00.123456', '2022-01-01 02:00:00', '-0001-01-01 00:00:00.120'] },
+			},
+		]]);
+		const r = await (await connect({ ...CFG(fetchImpl), temporal: 'string' })).query('select …', [], {
+			mode: 'object',
+		});
+		expect(r.rows[0]).toEqual({
+			d: '0001-01-01 BC',
+			ts: '2020-06-01 10:00:00.5 BC',
+			tz: '2022-01-01 02:00:00.1+00',
+			t: '12:00:00.5',
+			ats: ['2022-01-01 02:00:00.123456', '2022-01-01 02:00:00', '0002-01-01 00:00:00.12 BC'],
+		});
+	});
+
+	test('years past 9999 lose their + sign', async () => {
+		const { fetchImpl } = rs([
+			{ name: 'd', typeName: 'date' },
+			{ name: 'ts', typeName: 'timestamp' },
+			{ name: 'tz', typeName: 'timestamptz' },
+			{ name: 'ats', typeName: '_timestamp' },
+		], [[
+			{ stringValue: '+10000-01-01' },
+			{ stringValue: '+10000-01-01 00:00:00.500' },
+			{ stringValue: '+262142-01-01 00:00:00' },
+			{ arrayValue: { stringValues: ['+10000-01-01 00:00:00'] } },
+		]]);
+		const r = await (await connect({ ...CFG(fetchImpl), temporal: 'string' })).query('select …', [], {
+			mode: 'object',
+		});
+		expect(r.rows[0]).toEqual({
+			d: '10000-01-01',
+			ts: '10000-01-01 00:00:00.5',
+			tz: '262142-01-01 00:00:00+00',
+			ats: ['10000-01-01 00:00:00'],
+		});
+	});
+
+	test('BC years decode to Dates', async () => {
+		const { fetchImpl } = rs([{ name: 'ts', typeName: 'timestamp' }], [[{ stringValue: '-2019-06-01 10:00:00.500' }]]);
+		const r = await (await connect(CFG(fetchImpl))).query('select …', [], { mode: 'object' });
+		expect(r.rows[0]).toEqual({ ts: new Date(Date.UTC(-2019, 5, 1, 10, 0, 0, 500)) });
+	});
+
+	test('null array elements are kept', async () => {
+		const { fetchImpl } = rs([
+			{ name: 'i', typeName: '_int4' },
+			{ name: 't', typeName: '_text' },
+			{ name: 'b', typeName: '_bool' },
+			{ name: 'f', typeName: '_float8' },
+		], [[
+			{ arrayValue: { longValues: [1, null, 3] } },
+			{ arrayValue: { stringValues: ['a', null, 'NULL'] } },
+			{ arrayValue: { booleanValues: [null, true] } },
+			{ arrayValue: { doubleValues: [1.5, null] } },
+		]]);
+		const r = await (await connect(CFG(fetchImpl))).query('select …', [], { mode: 'object' });
+		expect(r.rows[0]).toEqual({ i: [1, null, 3], t: ['a', null, 'NULL'], b: [null, true], f: [1.5, null] });
+	});
+
+	test('int8 past 2^53 after a null array element stays exact', async () => {
+		const raw = '{"records":[[{"arrayValue":{"longValues":[null,9007199254740993]}}]],'
+			+ '"columnMetadata":[{"name":"a","typeName":"_int8"}]}';
+		const { fetchImpl } = mockFetch(() => ({ raw }));
+		const r = await (await connect(CFG(fetchImpl))).query('select …', [], { mode: 'object' });
+		expect(r.rows[0]).toEqual({ a: [null, 9007199254740993n] });
+	});
+
+	test('binary-format ranges throw instead of decoding corrupted text', async () => {
+		const { fetchImpl } = rs([{ name: 'r', typeName: 'int4range' }], [[{
+			stringValue: '\u0002\u0000\u0000\u0000\u0004\u0000\u0000\u0000\u0001',
+		}]]);
+		await expect((await connect(CFG(fetchImpl))).query('select …', [], { mode: 'object' })).rejects.toThrow(
+			"the Data API returns int4range values in PG's binary format",
+		);
 	});
 
 	test("a box[] shape splits on ';', never inside a box (1-D and multi-dimensional)", async () => {

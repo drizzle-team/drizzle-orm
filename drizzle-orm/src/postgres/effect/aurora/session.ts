@@ -43,7 +43,7 @@ export class EffectPostgresAuroraSession<
 	override prepareQuery<T extends PreparedQueryConfig = PreparedQueryConfig>(
 		query: Query,
 		mode: 'arrays' | 'objects' | 'raw' | 'call',
-		// The Data API has no prepared statements: every statement is a request of it's own
+		// The Data API has no prepared statements: every statement is a request of its own
 		_name: string | boolean,
 		mapper?: (rows: any[]) => any,
 		shape?: ShapeSpec,

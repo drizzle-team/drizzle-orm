@@ -5,11 +5,10 @@ import { DefaultServices } from '~/effect-core/defaults.ts';
 import { EffectLogger } from '~/effect-core/index.ts';
 import { entityKind } from '~/entity.ts';
 import { PgEffectDatabase } from '~/pg-core/effect/db.ts';
-import type { EffectDrizzlePgConfig } from '~/pg-core/effect/utils.ts';
 import type { PgTransactionConfig } from '~/pg-core/session.ts';
 import { PostgresAuroraDialect } from '~/postgres/aurora/dialect.ts';
+import type { EffectDrizzlePostgresConfig } from '~/postgres/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
 import { postgresAuroraCodecs } from './codecs.ts';
 import {
 	type EffectPostgresAuroraQueryEffectHKT,
@@ -43,13 +42,17 @@ export class EffectPostgresAuroraDatabase<TRelations extends AnyRelations = Empt
  * Use `DefaultServices` to provide the default (no-op) logger implementation.
  *
  * Driver quirks:
- * - `time` values are cut to milliseconds
- * - `timestamp` values with fractional seconds lose `BC`
- * - `null` elements of arrays are dropped (`[1, null, 3]` is returned as `[1, 3]`)
+ * - `time` `24:00:00` is returned as `00:00:00`
+ * - non-integer numbers in `json`, `jsonb` values are returned as doubles (`1.10` as `1.1`): Data API re-serializes them
+ * - string params are typed as `text`: untyped `sql` params need casts to other types
+ * - Data API rejects results holding `interval`, `point`, `line`, `"char"`, `money`, `bit`, `varbit`, `macaddr`,
+ *   `macaddr8`, `xml`, `tsvector`, `tsquery`, `box`, `circle`, `lseg`, `path`, `polygon`, `daterange`, `tsrange`,
+ *   multiranges, `timetz` values, multidimensional arrays, `NaN` / `Infinity` floats and numerics, `infinity` dates,
+ *   dates past year 262142 and `bytea[]` elements that aren't valid UTF-8 (it has no binary arrays and returns their
+ *   elements as text)
  *
  * Unsupported column types (throw on non-null values):
- * - `timetz`, `timestamptz` in `string` mode (converted to UTC, offset dropped)
- * - `bytea[]` (returned empty)
+ * - `timestamptz` in `string` mode (converted to UTC, offset dropped)
  *
  * @example
  * ```ts
@@ -64,14 +67,13 @@ export class EffectPostgresAuroraDatabase<TRelations extends AnyRelations = Empt
 export const make = Effect.fn('PostgresAuroraDrizzle.make')(
 	function*<
 		TRelations extends AnyRelations = EmptyRelations,
-	>(config: EffectDrizzlePgConfig<TRelations> = {}) {
+	>(config: EffectDrizzlePostgresConfig<TRelations> = {}) {
 		const client = yield* Client.DrizzleAuroraClient;
 		const logger = yield* EffectLogger;
 
 		const codecs = config.codecs ?? postgresAuroraCodecs;
 		const dialect = new PostgresAuroraDialect({
 			codecs,
-			useJitMappers: jitCompatCheck(config.jit),
 			shapeGenerator: createShapeGenerator(codecs),
 		});
 
@@ -93,4 +95,4 @@ export const make = Effect.fn('PostgresAuroraDrizzle.make')(
  */
 export const makeWithDefaults = <
 	TRelations extends AnyRelations = EmptyRelations,
->(config: EffectDrizzlePgConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));
+>(config: EffectDrizzlePostgresConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));

@@ -1,0 +1,13 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.1
+    environment:
+      CLICKHOUSE_PASSWORD: clickhouse
+      TZ: UTC
+    ports:
+      - "${DRIZZLE_PORT_CLICKHOUSE:-8123}:8123"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://localhost:8123/?password=clickhouse&query=SELECT%201' >/dev/null || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
