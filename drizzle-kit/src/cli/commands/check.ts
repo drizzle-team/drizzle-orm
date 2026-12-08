@@ -3,8 +3,10 @@ import { readFileSync } from 'fs';
 import { getCommutativityDialect } from '../../commutativity';
 import { detectBranchConflicts, type ParsedSnapshotInput, type SnapshotHeader } from '../../commutativity/engine';
 import type { MigrationNode, NonCommutativityReport, UnifiedBranchConflict } from '../../commutativity/types';
+import type { DeltaFormat } from '../../migrations/delta-format';
 import { readMigrations } from '../../migrations/history';
-import { deltaFormats, usesDeltaFormat } from '../../migrations/registry';
+import type { MigrationSnapshot } from '../../migrations/reconstruct';
+import { type DeltaFormatDialect, usesDeltaFormat } from '../../migrations/registry';
 import type { Dialect } from '../../utils/schemaValidator';
 import { assertSnapshotStatus, prepareOutFolder, validatorForDialect } from '../../utils/utils-node';
 import { CheckCliError, UnsupportedCommandCliError } from '../errors';
@@ -162,9 +164,7 @@ export const assertConflictOptions = (
 	}
 };
 
-const readSnapshots = (out: string, dialect: Dialect): ParsedSnapshotInput[] => {
-	if (usesDeltaFormat(dialect)) return readMigrations(out, deltaFormats[dialect]).files as ParsedSnapshotInput[];
-
+const readSnapshots = (out: string, dialect: Exclude<Dialect, DeltaFormatDialect>): ParsedSnapshotInput[] => {
 	const { snapshots } = prepareOutFolder(out);
 	const validator = validatorForDialect(dialect);
 	return snapshots.map((path) => {
@@ -179,13 +179,17 @@ const readSnapshots = (out: string, dialect: Dialect): ParsedSnapshotInput[] => 
 
 export const checkHandler = async (
 	out: string,
-	dialect: Dialect,
+	dialect: Exclude<Dialect, DeltaFormatDialect>,
 	ignoreConflicts?: boolean,
 	shouldExitOnConflict = true,
 ): Promise<CheckHandlerResult> => {
-	const { report, fix } = await checkSnapshots(readSnapshots(out, dialect), dialect);
+	const snapshots = readSnapshots(out, dialect);
+	const commutativity = getCommutativityDialect(dialect);
+	const report: NonCommutativityReport = commutativity
+		? await commutativity.detectNonCommutative(snapshots)
+		: { conflicts: [], leafNodes: [] };
 	if (report.conflicts.length > 0 && !ignoreConflicts) {
-		if (shouldExitOnConflict) throw conflictError(report, fix);
+		if (shouldExitOnConflict) throw conflictError(report);
 		const nonCommutativityMessage = generateReportDirectory(report);
 		humanLog(nonCommutativityMessage);
 		return emptyResult(nonCommutativityMessage);
@@ -212,22 +216,14 @@ export const checkHandler = async (
 	return emptyResult();
 };
 
-// The result of `checkSnapshots`. `fix` is set only for a dialect with the delta format, and only when
-// `report` has conflicts.
-export type SnapshotCheck = { report: NonCommutativityReport; fix?: ConflictFix };
-
-// Checks the branches of a migrations folder for conflicts, and plans a fix for a dialect with the delta format.
-// `inputs` are the valid snapshots of the folder, in folder-name order.
-export const checkSnapshots = async (inputs: ParsedSnapshotInput[], dialect: Dialect): Promise<SnapshotCheck> => {
-	if (usesDeltaFormat(dialect)) {
-		// The cast of `inputs` is safe, because the folder loader accepted each input.
-		const snapshots = inputs as ParsedSnapshotInput<FixableSnapshot>[];
-		const report = detectBranchConflicts(snapshots);
-		return report.conflicts.length === 0 ? { report } : { report, fix: planConflictFix(snapshots, report) };
-	}
-	const commutativity = getCommutativityDialect(dialect);
-	if (!commutativity) return { report: { conflicts: [], leafNodes: [] } };
-	return { report: await commutativity.detectNonCommutative(inputs) };
+// Reads a delta-format folder and checks its branches. It throws on a conflict, unless `canFixConflicts` is set.
+// Then `fix` lists the migrations that the fix deletes.
+export const checkDeltaMigrations = (out: string, format: DeltaFormat, canFixConflicts?: boolean) => {
+	const stored = readMigrations<MigrationSnapshot & FixableSnapshot>(out, format);
+	const report = detectBranchConflicts(stored.files);
+	const fix = report.conflicts.length > 0 ? planConflictFix(stored.files, report) : undefined;
+	if (fix && !canFixConflicts) throw conflictError(report, fix);
+	return { stored, report, fix };
 };
 
 export const conflictError = (report: NonCommutativityReport, fix?: ConflictFix) => {

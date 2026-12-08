@@ -8,14 +8,14 @@ import type { Footprint } from '../../commutativity/engine';
 import type { Delta } from '../../dialects/dialect';
 import type { SchemaSource } from '../../dialects/postgres/drizzle';
 import { baseSnapshot, type DeltaFormat, diffSnapshot } from '../../migrations/delta-format';
-import { combinedState, leafFolders, readMigrations, type State, withoutMigrations } from '../../migrations/history';
+import { combinedState, leafFolders, type State, withoutMigrations } from '../../migrations/history';
 import { originUUID } from '../../utils';
 import { mockResolver } from '../../utils/mocks';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
 import { concurrentlyResolver, resolverOf } from '../prompts';
 import { explain, explainJsonOutput, humanLog } from '../views';
-import { checkSnapshots, conflictError } from './check';
+import { checkDeltaMigrations } from './check';
 import { applyConflictFix, describeAppliedFix, describeConflictFix } from './fix-conflicts';
 import { writeResult } from './generate-common';
 import type { ExportConfig, GenerateConfig } from './utils';
@@ -30,9 +30,7 @@ export const generateMigration = async <TState extends State>(
 	const { out: outFolder } = config;
 	const json = outputFormat() === 'json';
 
-	const stored = readMigrations(outFolder, format);
-	const { report, fix } = await checkSnapshots(stored.files, format.dialect);
-	if (fix && !config.fixConflicts) throw conflictError(report, fix);
+	const { stored, fix } = checkDeltaMigrations(outFolder, format, config.fixConflicts);
 	const kept = withoutMigrations(stored, fix?.migrations ?? []);
 	const ddlPrev = combinedState(kept, format);
 	const { ddl: ddlCur, metadata, errors, warnings } = await format.loadSchema(config.filenames, config.schemaSource);

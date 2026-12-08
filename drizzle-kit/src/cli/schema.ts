@@ -10,11 +10,10 @@ import { dialects } from '../utils/schemaValidator';
 import '../@types/utils';
 import type { MigrationConfig, MigratorInitFailResponse } from 'drizzle-orm/migrator';
 import { type CheckWarning, schemaWarnings } from '../migrations/check-schema';
-import { readMigrations } from '../migrations/history';
 import { deltaFormatDialects, deltaFormats, usesDeltaFormat } from '../migrations/registry';
 import { assertUnreachable } from '../utils';
 import { assertV3OutFolder, prepareFilenames } from '../utils/utils-node';
-import { assertConflictOptions, checkHandler, checkSnapshots, conflictError } from './commands/check';
+import { assertConflictOptions, checkDeltaMigrations, checkHandler } from './commands/check';
 import type { Setup } from './commands/studio';
 import { upCockroachHandler } from './commands/up-cockroach';
 import { upToDeltaFormat } from './commands/up-delta';
@@ -114,8 +113,6 @@ export const runGenerate = async (
 	const dialect = config.dialect;
 	assertConflictOptions('generate', dialect, config);
 
-	// A dialect with the delta format skips `checkHandler`, which throws on a conflict. Its handler checks the
-	// folder itself, because it can delete the conflicting migrations and then generate.
 	if (usesDeltaFormat(dialect)) {
 		const { generateMigration } = await import('./commands/generate-delta');
 		return await generateMigration(config as Parameters<typeof generateMigration>[0], deltaFormats[dialect]);
@@ -420,7 +417,10 @@ export const migrate = command({
 
 		assertConflictOptions('migrate', dialect, { ignoreConflicts });
 		// A status only reads, so it also works on a folder with conflicts
-		if (!status) await checkHandler(out, dialect, ignoreConflicts);
+		if (!status) {
+			if (usesDeltaFormat(dialect)) checkDeltaMigrations(out, deltaFormats[dialect]);
+			else await checkHandler(out, dialect, ignoreConflicts);
+		}
 
 		if (dialect === 'postgresql') {
 			if ('driver' in credentials) {
@@ -630,12 +630,8 @@ export const runCheck = async (
 	assertConflictOptions('check', dialect, { ignoreConflicts });
 	let warnings: CheckWarning[] = [];
 	if (usesDeltaFormat(dialect)) {
-		// A delta-format dialect skips `checkHandler`, because `schemaWarnings` needs the `stored` folder that
-		// the check read.
 		const format = deltaFormats[dialect];
-		const stored = readMigrations(out, format);
-		const { report, fix } = await checkSnapshots(stored.files, dialect);
-		if (fix) throw conflictError(report, fix);
+		const { stored } = checkDeltaMigrations(out, format);
 
 		// `stored` passed the check here. A schema that differs from `stored` adds `warnings`, and `check` still
 		// succeeds.

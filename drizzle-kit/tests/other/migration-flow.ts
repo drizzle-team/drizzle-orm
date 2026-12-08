@@ -15,7 +15,7 @@ import {
 } from 'fs';
 import { tmpdir } from 'os';
 import { basename, dirname, join, relative } from 'path';
-import { checkHandler } from 'src/cli/commands/check';
+import { checkDeltaMigrations } from 'src/cli/commands/check';
 import { generateMigration } from 'src/cli/commands/generate-delta';
 import { handle as pullPostgres } from 'src/cli/commands/pull-postgres';
 import { upToDeltaFormat } from 'src/cli/commands/up-delta';
@@ -149,7 +149,7 @@ export const createMigrationBranches = <TSnapshot extends { id: string; prevIds:
 
 	const check = async (branch: string): Promise<CheckResult> => {
 		try {
-			await quietly(() => checkHandler(dirOf(branch), dialect));
+			await quietly(async () => checkDeltaMigrations(dirOf(branch), deltaFormats[dialect]));
 			return { status: 'passed' };
 		} catch (e) {
 			if (!(e instanceof CheckCliError) || e.meta?.kind !== 'conflicts') throw e;

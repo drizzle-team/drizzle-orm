@@ -5,7 +5,7 @@ import { PgRole } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate as migrateFolder } from 'drizzle-orm/pglite/migrator';
 import { join } from 'path';
-import { checkSnapshots } from 'src/cli/commands/check';
+import { checkDeltaMigrations } from 'src/cli/commands/check';
 import { generateMigration } from 'src/cli/commands/generate-delta';
 import { handle as pullHandle } from 'src/cli/commands/pull-postgres';
 import { preparePostgresDB } from 'src/cli/connections';
@@ -90,8 +90,7 @@ export const createMigrationFlow = () => {
 	// --fix-conflicts, because it omits the migrations that --fix-conflicts deletes.
 	const stateBeforeGenerate = (branch: string) =>
 		quietly(async () => {
-			const stored = readMigrations(dirOf(branch), postgresFormat);
-			const { fix } = await checkSnapshots(stored.files, 'postgresql');
+			const { stored, fix } = checkDeltaMigrations(dirOf(branch), postgresFormat, true);
 			return migrationsCombinedState(withoutMigrations(stored, fix?.migrations ?? []), postgresFormat);
 		});
 
