@@ -21,7 +21,7 @@ import type {
 	View,
 } from '../dialects/postgres/ddl';
 import { createDDL, fromEntities, interimToDDL } from '../dialects/postgres/ddl';
-import type { MigrationsFolder } from '../dialects/postgres/folder';
+import type { MigrationHistory } from '../dialects/postgres/folder';
 import type {
 	AnyDeltaPostgresSnapshot,
 	PostgresBaseSnapshot,
@@ -343,9 +343,8 @@ const upState = (it: Record<string, any>): { snapshot: PostgresSchemaState; hint
 // starts from: the state of the only leaf, or the combined state of several leaves. It throws when the branches of
 // the leaves conflict. `files` maps each migration folder name to the parsed JSON of its snapshot.json.
 export const reconstruct = async (files: Record<string, unknown>, id?: string): Promise<PostgresSchemaState> => {
-	const { assertHistory, combinedState, loadFolder, stateOf, validFiles } = await import(
-		'../dialects/postgres/folder'
-	);
+	const { assertHistory, combinedState, stateOf, validFiles } = await import('../dialects/postgres/folder');
+	const { buildMigrationHistory } = await import('../migrations/history');
 
 	// `entries` are sorted by folder name, because a merge applies the rest of its history in that order.
 	const entries = Object.keys(files).sort().map((folder) => ({ folder, path: folder, raw: files[folder] }));
@@ -358,7 +357,7 @@ export const reconstruct = async (files: Record<string, unknown>, id?: string): 
 		);
 	}
 	assertHistory(entries);
-	const migrations = loadFolder(validFiles(entries));
+	const migrations = buildMigrationHistory(validFiles(entries));
 
 	if (id !== undefined) {
 		const state = stateOf(migrations, id);
@@ -375,7 +374,7 @@ export const reconstruct = async (files: Record<string, unknown>, id?: string): 
 	return { ...schemaState(leafIds[0], prevIds, state.entities.list()), leafIds };
 };
 
-const assertNoConflicts = async ({ files }: MigrationsFolder) => {
+const assertNoConflicts = async ({ files }: MigrationHistory) => {
 	const { postgresCommutativity } = await import('../dialects/postgres/commutativity');
 	const { conflictError } = await import('../cli/commands/check');
 	const { CheckCliError } = await import('../cli/errors');

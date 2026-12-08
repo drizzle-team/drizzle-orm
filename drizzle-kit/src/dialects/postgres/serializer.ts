@@ -4,7 +4,7 @@ import type { PostgresDDL } from './ddl';
 import { interimToDDL } from './ddl';
 import { fromDrizzleSchema } from './drizzle';
 import type { PreparedPostgresSchema } from './drizzle';
-import { combinedState, type MigrationsFolder } from './folder';
+import { combinedState, type MigrationHistory } from './folder';
 
 // Converts a drizzle schema to its state. generate, export and check all call it, so they agree on what the
 // schema is. `stage` names the step that gave the errors, and `ddl` is null when `fromDrizzleSchema` fails.
@@ -17,7 +17,7 @@ export const stateOfSchema = (prepared: PreparedPostgresSchema) => {
 };
 
 export const prepareSnapshot = (
-	migrations: MigrationsFolder,
+	migrations: MigrationHistory,
 	prepared: PreparedPostgresSchema,
 ): {
 	ddlPrev: PostgresDDL;

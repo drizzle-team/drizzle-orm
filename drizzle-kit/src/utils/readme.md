@@ -30,7 +30,7 @@ An index is keyed by schema and name, without its table: `DROP INDEX` and `ALTER
 
 ### How a state is reconstructed
 
-`src/dialects/postgres/reconstruct.ts` holds the code that applies deltas: `applyDeltas` applies a list of deltas to a state, `reconstruct` gives the state after a snapshot, and `startingState` gives the state that the deltas of a new snapshot start from. For a merge snapshot that state is the combined state.
+`src/migrations/reconstruct.ts` holds the code that applies deltas: `applyDeltas` applies a list of deltas to a state, `reconstruct` gives the state after a snapshot, and `startingState` gives the state that the deltas of a new snapshot start from. For a merge snapshot that state is the combined state.
 
 `src/dialects/postgres/folder.ts` reads the snapshot files of a migrations folder one time, runs the history rules and the status check, and gives the loaded folder: the snapshots by id in folder-name order, their files, and the ids of the leaves. `generate`, `check`, `pull` and the programmatic `reconstruct` use it. Its functions `stateOf` and `combinedState` call `reconstruct` and `startingState`, and they turn a failure into the `malformed` error that names the migration.
 

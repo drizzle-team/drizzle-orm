@@ -19,7 +19,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import type { Hint } from 'src/cli/hints';
 import { expect, test } from 'vitest';
-import { type Fork, forkFlow, rename, step } from './folder-flow';
+import { type Fork, forkFlow, rename, step } from './migration-flow';
 import type { PostgresSchema } from './mocks';
 
 // Verifies `check` and `generate` on a migration folder that holds the merged migrations of two or more branches.

@@ -8,15 +8,15 @@ import { expect, onTestFinished, test } from 'vitest';
 import { ORIGIN } from '../other/check-fixtures';
 import {
 	columnRow,
-	createFolderFlow,
 	createFormat8Flow,
+	createMigrationFlow,
 	forkFlow,
 	malformedEnvelope,
 	reconstructFix,
 	rename,
 	schemaState,
 	step,
-} from './folder-flow';
+} from './migration-flow';
 
 // Verifies the main flows of the latest snapshot format through the real `generate`, `check`, `up` and `pull` commands.
 // A linear history writes a base snapshot and then diff snapshots, and each snapshot stores the deltas and the
@@ -25,7 +25,7 @@ import {
 // reconstruct stops `generate` with an error that names the migration folder. `migrate` and `pull` use PGlite.
 
 test('generate stores one footprint for each statement of a migration, and a custom migration stores none', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const v1 = { users: pgTable('users', { id: integer() }) };
 	const v2 = {
 		users: pgTable('users', { id: integer().notNull(), email: varchar() }, (t) => [
@@ -98,7 +98,7 @@ test('the same default on two branches passes check, and two different defaults 
 // The edit sets the type of users.id to bigint in the base snapshot. No check compares a reconstructed state
 // with the state at the time of writing, so `generate` treats the edited state as the state of the database.
 test('after a hand edit of a base snapshot, check passes and generate writes SQL for the difference', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const v1 = { users: pgTable('users', { id: integer(), email: varchar() }) };
 	const { folder: first } = await flow.generate('main', v1);
 	const base = flow.snapshot('main', first);
@@ -122,7 +122,7 @@ test('after a hand edit of a base snapshot, check passes and generate writes SQL
 const renameUsersTo = (name: string) => ({ op: 'rename', key: 'tables\0["public","users"]', set: { name } }) as const;
 
 test('a leaf that does not reconstruct passes check and stops generate, and the error names the migration folder', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const accounts = pgTable('accounts', { id: integer() });
 	const v1 = { users: pgTable('users', { id: integer() }), accounts };
 	const v2 = { users: pgTable('users', { id: integer(), email: varchar() }), accounts };
@@ -143,7 +143,7 @@ test('a leaf that does not reconstruct passes check and stops generate, and the 
 });
 
 test('check with a schema path warns that the schema was not compared when a leaf does not reconstruct', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const accounts = pgTable('accounts', { id: integer() });
 	const v1 = { users: pgTable('users', { id: integer() }), accounts };
 	const v2 = { users: pgTable('users', { id: integer(), email: varchar() }), accounts };
@@ -160,7 +160,7 @@ test('check with a schema path warns that the schema was not compared when a lea
 });
 
 test('generate stores one drop delta for a dropped table and for each of its columns, constraints and indexes', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const users = pgTable('users', { id: integer().notNull(), email: varchar() }, (t) => [
 		primaryKey({ name: 'users_pk', columns: [t.id] }),
 		unique('users_email_unique').on(t.email),
@@ -186,7 +186,7 @@ test('generate stores one drop delta for a dropped table and for each of its col
 // The drop delta of the column `name` removes only that column, because a drop follows no edge. The index
 // `users_contact_idx` stays in the state, and its own delta gives it the column list without `name`.
 test('after a column drop, an index of that column stays in the state with its other columns', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const v1 = {
 		users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }, (t) => [
 			index('users_contact_idx').on(t.email, t.name),
@@ -270,7 +270,7 @@ test('a custom migration on two leaves lists both leaves as parents and stores n
 });
 
 test('linear history writes a base snapshot and then diff snapshots', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const v1 = { users: pgTable('users', { id: integer(), email: varchar() }) };
 	const v2 = {
 		users: pgTable('users', { id: integer().notNull(), email: varchar(), name: text() }, (t) => [
@@ -425,7 +425,7 @@ test('commands ask to run up on format 8 snapshots, and up converts them', async
 // drizzle-kit 1.0.0-rc.5 wrote the `format-9-linear` folder, with `concurrently` in the rows and the deltas of its
 // indexes. `v4` is its schema after the last migration, without `.concurrently()`, and with one more column.
 test('commands ask to run up on format 9 snapshots, and up converts them', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', join(__dirname, 'old-snapshots', 'format-9-linear'));
 	const folders = flow.folders('main');
 	const v4 = {
@@ -460,7 +460,7 @@ test('commands ask to run up on format 9 snapshots, and up converts them', async
 });
 
 test('pull into an empty folder writes a base snapshot that generate continues', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const client = await freshPGlite();
 	onTestFinished(() => client.close());
 	await client.exec('CREATE TABLE "users" ("id" integer);');

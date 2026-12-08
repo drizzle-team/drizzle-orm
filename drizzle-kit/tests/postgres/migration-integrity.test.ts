@@ -7,7 +7,7 @@ import { errorToEnvelope } from 'src/cli/errors';
 import { prepareOutFolder } from 'src/utils/utils-node';
 import { expect, onTestFinished, test } from 'vitest';
 import { ORIGIN, writeSnapshot } from '../other/check-fixtures';
-import { createFolderFlow, forkFlow, schemaState, step, tempDir } from './folder-flow';
+import { createMigrationFlow, forkFlow, schemaState, step, tempDir } from './migration-flow';
 
 // Verifies how the postgres commands handle a damaged migrations folder. A deleted middle or first migration,
 // a second base snapshot, a folder that sorts before its parent and a snapshot file that does not parse each
@@ -20,7 +20,7 @@ const v2 = { users: pgTable('users', { id: integer(), email: varchar() }) };
 const v3 = { users: pgTable('users', { id: integer(), email: varchar(), age: integer() }) };
 
 test('deleting a middle migration stops every command with the missing parent and the fix', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 	await flow.generate('main', v2);
 	await flow.generate('main', v3);
@@ -53,7 +53,7 @@ test('deleting a middle migration stops every command with the missing parent an
 });
 
 test('deleting the first migration stops every command because the base is missing', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 	await flow.generate('main', v2);
 	flow.deleteFolder('main', '20260101120001_main');
@@ -68,7 +68,7 @@ test('deleting the first migration stops every command because the base is missi
 
 // Branches a and b start from an empty folder, so the first generate on each branch writes a base snapshot.
 test('a second base snapshot stops check, generate and pull, and the error names both migration folders', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.branch('a');
 	flow.branch('b');
 	await flow.generate('a', v1);
@@ -97,7 +97,7 @@ test('a second base snapshot stops check, generate and pull, and the error names
 });
 
 test('a folder that sorts before its parent stops every command and names both folders', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 	await flow.generate('main', v2);
 	flow.renameFolder('main', '20260101120002_main', '20260101115959_main');
@@ -121,7 +121,7 @@ test('a folder that sorts before its parent stops every command and names both f
 const conflictMarkers = '<<<<<<< HEAD\n{ "id": "a" }\n=======\n{ "id": "b" }\n>>>>>>> feature\n';
 
 test('a snapshot file that does not parse stops every command and names that file', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 	await flow.generate('main', v2);
 	await flow.generate('main', v3);
@@ -143,7 +143,7 @@ test('a snapshot file that does not parse stops every command and names that fil
 });
 
 test('a base snapshot file that does not parse stops check and names that file', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 	await flow.generate('main', v2);
 	flow.overwriteSnapshot('main', '20260101120001_main', conflictMarkers);
@@ -154,7 +154,7 @@ test('a base snapshot file that does not parse stops check and names that file',
 });
 
 test('deleting the newest migration leaves generate working', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 	await flow.generate('main', v2);
 	await flow.generate('main', v3);
@@ -172,7 +172,7 @@ test('deleting the newest migration leaves generate working', async () => {
 });
 
 test('deleting a migration and every later one leaves generate working', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 	await flow.generate('main', v2);
 	await flow.generate('main', v3);
@@ -191,7 +191,7 @@ test('deleting a migration and every later one leaves generate working', async (
 });
 
 test('generate names the folder after its newest parent when the clock is behind', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 
 	const behind = await flow.generate('main', v2, { at: new Date(Date.UTC(2025, 11, 31, 23, 0, 0)) });

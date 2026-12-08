@@ -8,6 +8,7 @@ import type { MysqlSnapshot } from '../../dialects/mysql/snapshot';
 import type { PostgresSnapshot } from '../../dialects/postgres/snapshot';
 import type { SingleStoreSnapshot } from '../../dialects/singlestore/snapshot';
 import type { SqliteSnapshot } from '../../dialects/sqlite/snapshot';
+import type { DeltaSnapshot } from '../../migrations/delta-format';
 import { BREAKPOINT } from '../../utils';
 import { prepareMigrationMetadata } from '../../utils/words';
 import { outputFormat } from '../context';
@@ -15,7 +16,14 @@ import type { Driver } from '../validations/common';
 import { humanLog } from '../views';
 
 type WriteResultConfigBase = {
-	snapshot: SqliteSnapshot | PostgresSnapshot | MysqlSnapshot | MssqlSnapshot | CockroachSnapshot | SingleStoreSnapshot;
+	snapshot:
+		| SqliteSnapshot
+		| PostgresSnapshot
+		| MysqlSnapshot
+		| MssqlSnapshot
+		| CockroachSnapshot
+		| SingleStoreSnapshot
+		| DeltaSnapshot<unknown, string, string>;
 	sqlStatements: string[];
 	// Set when the migration has statements that can't run inside a transaction block, such as postgres CONCURRENTLY.
 	// Its file then starts with this line, and the migrator runs its statements without a transaction.

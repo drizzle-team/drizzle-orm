@@ -11,7 +11,7 @@ import { runWithCliContext } from '../../src/cli/context';
 import { HintsHandler } from '../../src/cli/hints';
 import { formatMissingHintsText } from '../../src/cli/missing-hints-report';
 import { fromExports, SchemaSource } from '../../src/dialects/postgres/drizzle';
-import { createFolderFlow } from './folder-flow';
+import { createMigrationFlow } from './migration-flow';
 import { diff, prepareTestDatabase, push, type TestDatabase } from './mocks';
 
 const v1 = { users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }) };
@@ -23,7 +23,7 @@ const v2 = {
 };
 
 test('without a terminal, generate stops with a concurrently missing hint for each new index and writes nothing', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 
 	const result = await flow.tryGenerate('main', v2);
@@ -39,7 +39,7 @@ test('without a terminal, generate stops with a concurrently missing hint for ea
 });
 
 test('a true hint writes the statement with CONCURRENTLY, and the migration starts with the no-transaction line', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 
 	const second = await flow.generate('main', v2, {
@@ -59,7 +59,7 @@ test('a true hint writes the statement with CONCURRENTLY, and the migration star
 });
 
 test('only false hints write the migration without the no-transaction line', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 
 	const second = await flow.generate('main', v2, {
@@ -78,7 +78,7 @@ test('only false hints write the migration without the no-transaction line', asy
 });
 
 test('the indexes of a table created in the same migration take no hint, and the migration keeps its transaction', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 
 	const first = await flow.generate('main', v2);
 
@@ -92,7 +92,7 @@ test('the indexes of a table created in the same migration take no hint, and the
 });
 
 test('a new table and a new index on an existing table: only the existing table index takes a hint', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const v1 = { users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }) };
 	await flow.generate('main', v1);
 	const v3 = {
@@ -124,7 +124,7 @@ test('a new table and a new index on an existing table: only the existing table 
 });
 
 test('a dropped index and a recreated index take one hint each, and a recreated index drops before it creates', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 	await flow.generate('main', v2, {
 		hints: [
@@ -166,7 +166,7 @@ test('a dropped index and a recreated index take one hint each, and a recreated 
 });
 
 test('after a migration with CONCURRENTLY, the next generate has no changes', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 	await flow.generate('main', v2, {
 		hints: [
@@ -180,7 +180,7 @@ test('after a migration with CONCURRENTLY, the next generate has no changes', as
 });
 
 test('generate --explain in json asks for the concurrently hints first, then shows the decision on each index statement', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 
 	const missing = await flow.tryGenerate('main', v2, { explain: true });
@@ -211,7 +211,7 @@ test('generate --explain in json asks for the concurrently hints first, then sho
 });
 
 test('generate --explain in text shows a recreated index with CONCURRENTLY', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v2, {});
 	const unique = {
 		users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }, (t) => [
@@ -238,7 +238,7 @@ test('generate --explain in text shows a recreated index with CONCURRENTLY', asy
 
 // TODO: decide whether an explicit hint for an index of a new table should be honored. Ignored for now
 test('a concurrently hint for an index of a table created in the same migration is ignored', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 
 	const first = await flow.generate('main', v2, {
 		hints: [
@@ -261,7 +261,7 @@ test('generate: a new index on a renamed table in a renamed schema takes its hin
 			index('members_email_idx').on(t.email),
 		]),
 	};
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', from);
 
 	// Until the renames are decided the table counts as a new one, whose indexes take no hint
@@ -760,7 +760,7 @@ test('generate: the indexes of a dropped column and of a dropped table take no h
 		]),
 	};
 	const withoutEmail = { users: pgTable('users', { id: integer(), name: varchar() }) };
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', withEmail);
 
 	const second = await flow.generate('main', withoutEmail);
@@ -825,7 +825,7 @@ test('an index with a changed where: generate takes a recreate hint, while push 
 			index('users_email_idx').on(t.email).where(sql`email <> ''`),
 		]),
 	};
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', from);
 
 	const generated = await flow.tryGenerate('main', to);
@@ -863,7 +863,7 @@ test('an index that moves to a table created with it takes one hint, for its dro
 		users: pgTable('users', { id: integer(), email: varchar() }),
 		accounts: pgTable('accounts', { id: integer(), email: varchar() }, (t) => [index('email_idx').on(t.email)]),
 	};
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', from);
 
 	const generated = await flow.tryGenerate('main', to);
@@ -910,7 +910,7 @@ test('generate: the index of a recreated column takes a create hint', async () =
 			upper: varchar().generatedAlwaysAs(sql`upper(${from.users.name})`),
 		}, (t) => [index('users_upper_idx').on(t.upper)]),
 	};
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', from);
 
 	const generated = await flow.tryGenerate('main', to);
@@ -931,7 +931,7 @@ test('generate and push in text report a recreated index as one decision, with b
 			uniqueIndex('users_name_idx').on(t.name),
 		]),
 	};
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v2);
 	const client = await borrowPGlite();
 	await client.exec(`

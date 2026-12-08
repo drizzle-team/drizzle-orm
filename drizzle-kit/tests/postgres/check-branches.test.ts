@@ -1,7 +1,7 @@
 import { index, integer, pgEnum, pgPolicy, pgRole, pgTable, primaryKey, text, varchar } from 'drizzle-orm/pg-core';
 import { stripVTControlCharacters } from 'util';
 import { expect, test } from 'vitest';
-import { type CheckResult, createFolderFlow, forkFlow, rename, step } from './folder-flow';
+import { type CheckResult, createMigrationFlow, forkFlow, rename, step } from './migration-flow';
 
 // Verifies that `check` reports a conflict when the merged branches of a migration folder change the same
 // object: a column, a primary key, an enum, a role, a policy, a foreign key, or a name that a table and an index
@@ -17,7 +17,7 @@ const reportOf = (result: CheckResult) =>
 		: [];
 
 test('a column that one branch adds and later drops conflicts with the same column on the other branch', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const users = { users: pgTable('users', { id: integer() }) };
 
 	await flow.generate('main', users);
@@ -177,7 +177,7 @@ test('overlapping branches fail and the report names both conflicting snapshots'
 });
 
 test('with three leaves every pair of branches is compared', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const users = pgTable('users', { id: integer() });
 	const likes = pgTable('likes', { id: integer() });
 

@@ -691,11 +691,11 @@ Each warning is `{ kind, message }`. `message` is plain text for a person. `kind
 | --- | --- | --- |
 | `schema_changed` | The folder has one leaf or no migration, and the schema differs from its state. `generate` would write a migration. | Run `generate --explain` to see the difference, then `generate`. |
 | `merge_needed` | The folder has several leaves, and the schema differs from their combined state. `generate` would write a merge migration. This is how a team learns after a git merge that `generate` must run before `migrate`. | Run `generate --explain` to see the difference, then `generate`. |
-| `not_compared` | `check` could not compare: no file matches the schema path, the schema fails to load, the schema has errors, a leaf of the folder does not reconstruct, or the comparison itself fails. The result of `check` for the folder stays the same. | Fix what `message` names. `generate` would fail in the same way. |
+| `not_compared` | `check` could not compare: the schema fails to load, the schema has errors, a leaf of the folder does not reconstruct, or the comparison itself fails. The result of `check` for the folder stays the same. | Fix what `message` names. `generate` would fail in the same way. |
 
 The difference can go in either direction. If the schema lacks something that the migrations hold, `generate` writes a migration that drops it, so read the `--explain` output first.
 
-`warnings` is absent when there is nothing to report and when `check` has no schema path. The comparison loads the schema files, as `generate` does, and writes nothing. In text mode, `check` prints the messages in place of the success line.
+If no file matches the schema path, `check` fails with `schema_files_not_found_error`, as `generate` does. `warnings` is absent when there is nothing to report and when `check` has no schema path. The comparison loads the schema files, as `generate` does, and writes nothing. In text mode, `check` prints the messages in place of the success line.
 
 ### `check` integrity errors
 

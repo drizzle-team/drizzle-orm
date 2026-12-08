@@ -3,20 +3,13 @@ import { postgresCommutativity } from '../dialects/postgres/commutativity';
 import { sqliteCommutativity } from '../dialects/sqlite/commutativity';
 import type { Dialect } from '../utils/schemaValidator';
 
-export const commutativityDialects = {
+const byDialect: Partial<
+	Record<Dialect, typeof postgresCommutativity | typeof mysqlCommutativity | typeof sqliteCommutativity>
+> = {
 	postgresql: postgresCommutativity,
 	mysql: mysqlCommutativity,
 	sqlite: sqliteCommutativity,
 	turso: sqliteCommutativity,
-} as const;
-
-export const getCommutativityDialect = (dialect: Dialect) => {
-	if (
-		dialect === 'postgresql'
-		|| dialect === 'mysql'
-		|| dialect === 'sqlite'
-		|| dialect === 'turso'
-	) {
-		return commutativityDialects[dialect];
-	}
 };
+
+export const getCommutativityDialect = (dialect: Dialect) => byDialect[dialect];
