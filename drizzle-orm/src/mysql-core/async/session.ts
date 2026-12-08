@@ -30,7 +30,7 @@ export interface MySqlAsyncRuntimeHKT extends MySqlRuntimeHKT {
 }
 
 export interface MySqlAsyncPreparedQuery<T extends MySqlPreparedQueryConfig> {
-	/** Runs the query with values for it's placeholders and returns a Promise of the result */
+	/** Runs the query with values for its placeholders and returns a Promise of the result */
 	execute(placeholderValues?: Record<string, unknown>): Promise<T['execute']>;
 }
 

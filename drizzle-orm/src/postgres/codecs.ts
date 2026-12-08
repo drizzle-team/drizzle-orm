@@ -14,6 +14,8 @@ import {
 	parsePointTuple,
 	parsePointXY,
 	type PgCodecs,
+	pgTimestampTextFromJson,
+	pgTimestamptzTextFromJson,
 } from '~/pg-core/codecs.ts';
 
 const jsonStringify = (value: any) => JSON.stringify(value);
@@ -25,8 +27,14 @@ export const postgresCodecs: PgCodecs = {
 		normalizeInJson: byteaFromPgHex,
 		normalizeArrayInJson: arrayCompatNormalize(byteaFromPgHex),
 	},
-	'timestamp:string': { castInJson: castToText, castArrayInJson: castToTextArr },
-	'timestamptz:string': { castInJson: castToText, castArrayInJson: castToTextArr },
+	'timestamp:string': {
+		normalizeInJson: pgTimestampTextFromJson,
+		normalizeArrayInJson: arrayCompatNormalize(pgTimestampTextFromJson),
+	},
+	'timestamptz:string': {
+		normalizeInJson: pgTimestamptzTextFromJson,
+		normalizeArrayInJson: arrayCompatNormalize(pgTimestamptzTextFromJson),
+	},
 	point: {
 		normalizeInJson: parsePointXY,
 		normalizeArrayInJson: arrayCompatNormalize(parsePointXY),
@@ -61,14 +69,10 @@ export const postgresCodecs: PgCodecs = {
 	'geography(point)': { normalizeParamArray: makeGeometryArray },
 	'geography(point):tuple': { normalizeParamArray: makeGeometryArray },
 	halfvec: {
-		castInJson: castToText,
-		castArrayInJson: castToTextArr,
 		normalizeInJson: parsePgVector,
 		normalizeArrayInJson: arrayCompatNormalize(parsePgVector),
 	},
 	vector: {
-		castInJson: castToText,
-		castArrayInJson: castToTextArr,
 		normalizeInJson: parsePgVector,
 		normalizeArrayInJson: arrayCompatNormalize(parsePgVector),
 	},

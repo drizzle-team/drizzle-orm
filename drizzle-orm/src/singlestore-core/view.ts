@@ -1,14 +1,13 @@
 import type { BuildColumns, ColumnBuilderBase } from '~/column-builder.ts';
 import { entityKind, is } from '~/entity.ts';
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
-import type { AddAliasToSelection } from '~/query-builders/select.types.ts';
+import type { MapSelectionToAlias } from '~/query-builders/select.types.ts';
 import { SelectionProxyHandler } from '~/selection-proxy.ts';
-import type { SQL } from '~/sql/sql.ts';
+import type { ColumnsSelection, SQL } from '~/sql/sql.ts';
 import { getTableColumns } from '~/utils.ts';
 import type { UpdateViewConfig, ViewConfig } from '~/view.ts';
 import type { SingleStoreColumn } from './columns/index.ts';
 import { QueryBuilder } from './query-builders/query-builder.ts';
-import type { SelectedFields } from './query-builders/select.types.ts';
 import { singlestoreTable } from './table.ts';
 import { SingleStoreViewBase } from './view-base.ts';
 import { SingleStoreViewConfig } from './view-common.ts';
@@ -76,7 +75,7 @@ export class ViewBuilder<
 > extends ViewBuilderCore<{ name: TName }, TSchema> {
 	static override readonly [entityKind]: string = 'SingleStoreViewBuilder';
 
-	as<TSelectedFields extends SelectedFields>(
+	as<TSelectedFields extends ColumnsSelection>(
 		qb: TypedQueryBuilder<TSelectedFields> | ((qb: QueryBuilder) => TypedQueryBuilder<TSelectedFields>),
 	): SingleStoreViewWithSelection<
 		{
@@ -84,7 +83,7 @@ export class ViewBuilder<
 			schema: TSchema;
 			existing: false;
 			isAlias: false;
-			selectedFields: AddAliasToSelection<TSelectedFields, TName, 'singlestore'>;
+			selectedFields: MapSelectionToAlias<TSelectedFields, TName, 'singlestore'>;
 		}
 	> {
 		if (typeof qb === 'function') {
@@ -114,7 +113,7 @@ export class ViewBuilder<
 				schema: TSchema;
 				existing: false;
 				isAlias: false;
-				selectedFields: AddAliasToSelection<TSelectedFields, TName, 'singlestore'>;
+				selectedFields: MapSelectionToAlias<TSelectedFields, TName, 'singlestore'>;
 			}
 		>;
 	}
@@ -225,7 +224,7 @@ export class SingleStoreView<T extends ViewConfig = ViewConfig> extends SingleSt
 		config: {
 			name: T['name'];
 			schema: T['schema'];
-			selectedFields: SelectedFields;
+			selectedFields: ColumnsSelection;
 			query: SQL | undefined;
 		};
 	}) {

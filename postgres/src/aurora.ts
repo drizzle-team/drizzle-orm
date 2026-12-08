@@ -6,8 +6,10 @@
 // mapper for decode — it converts each typed `Field` back to its PG text and feeds a synthetic wire
 // DataRow to the shared row mappers (mapper.ts), so results decode identically to the socket driver (int8→BigInt,
 // numeric→string, temporal→Date, bytea→Buffer, …). We force resultSetOptions longReturnType/decimalReturnType
-// = STRING so int8/numeric arrive as exact text; emulators (local-data-api) ignore that and send a bare JSON
-// number, so a body carrying one is parsed with integers past 2^53 kept as their exact digits.
+// = STRING so int8/numeric arrive as exact text; arrays (and emulators like local-data-api, which ignore the
+// option) still send bare JSON numbers, so a body carrying one is parsed with integers past 2^53 kept as their
+// exact digits. Where the Data API's own formatting differs from PG's text output (BC years, fractional seconds,
+// jsonb[]/bytea[] elements), the field is rewritten to PG's text before decoding.
 //
 // Params: the CALLER owns the SQL and its `:name`/`:pN` placeholders — we never rewrite it. Use `bind()`:
 //   db.query('insert into t (a,b) values (:p1, :uid)', [ bind.bigint(10), bind.uuid(id, 'uid') ])
@@ -18,8 +20,7 @@
 // Interactive transactions work (begin/transaction) via a threaded transactionId. No streaming/cursors
 // (1 MiB response cap), no COPY/LISTEN — Data API limitations. Array params: the Data API rejects native
 // arrayValue parameters, so a raw JS array is sent as a PG '{…}' literal string. Array RESULTS arrive as
-// typed arrayValue lists that cannot carry NULL elements — the Data API drops them, so a decoded array
-// silently loses its NULLs (a limitation of the wire format, not recoverable client-side).
+// typed arrayValue lists, NULL elements as JSON nulls.
 import { addBrand } from './brand.ts';
 import { buildDecoders } from './decode.ts';
 import { type CodegenCol, INSTANT_OIDS, tagArrayCol } from './decode.ts';
@@ -225,12 +226,13 @@ interface ColumnMetadata {
 	typeName: string;
 }
 // longValue(s) are strings when parseBody had to keep digits a JS number would round.
+// Data API sends `null` array elements as JSON `null`s
 interface ArrayValue {
-	stringValues?: string[];
-	longValues?: (number | string)[];
-	doubleValues?: number[];
-	booleanValues?: boolean[];
-	arrayValues?: ArrayValue[];
+	stringValues?: (string | null)[];
+	longValues?: (number | string | null)[];
+	doubleValues?: (number | null)[];
+	booleanValues?: (boolean | null)[];
+	arrayValues?: (ArrayValue | null)[];
 }
 interface Field {
 	isNull?: boolean;
@@ -244,11 +246,51 @@ interface Field {
 
 // The Data API sends timestamptz/timetz converted to UTC with the offset stripped. Put '+00' back so the
 // text matches what the server sends every other entry (temporal:'string' output, raw/buffer modes).
-const UTC_TYPENAMES = new Set(['timestamptz', 'timetz', '_timestamptz', '_timetz']);
 const HAS_OFFSET = /[+-]\d\d(?::?\d\d){0,2}( BC)?$/;
 const withUtc = (s: string): string =>
 	// leaves 'infinity' & co alone; PG puts the offset before ' BC'
 	HAS_OFFSET.test(s) || !/^\d/.test(s) ? s : s.endsWith(' BC') ? s.slice(0, -3) + '+00 BC' : s + '+00';
+// The Data API pads fractional seconds to milliseconds ('12:00:00.500'); PG trims trailing zeros.
+const trimFraction = (s: string): string => s.replace(/\.(\d*?)0+$/, (_, d: string) => (d ? '.' + d : ''));
+// The Data API writes years in astronomical numbering ('0000' is 1 BC, '-0001' is 2 BC); PG suffixes ' BC'. Years
+// past 9999 get a '+' sign ('+10000-01-01'), which PG doesn't write.
+const bcFromAstronomical = (s: string): string => {
+	if (s.charCodeAt(0) === 0x2b) return s.slice(1);
+	if (s.charCodeAt(0) !== 0x2d && !s.startsWith('0000')) return s;
+	const year = Number.parseInt(s, 10);
+	return String(1 - year).padStart(4, '0') + s.slice(s.indexOf('-', 1)) + ' BC';
+};
+const pgTimestamp = (s: string): string => bcFromAstronomical(trimFraction(s));
+// jsonb[] elements arrive in jsonb's binary format: the text behind a format version byte (1).
+const jsonbFromBinary = (s: string): string => s.slice(1);
+// No binary array type: bytea[] elements arrive as their bytes decoded as UTF-8 (results holding bytes that aren't
+// valid UTF-8 are rejected by the Data API), re-encoded here to PG's hex text.
+const byteaHexFromUtf8 = (s: string): string => '\\x' + Buffer.from(s, 'utf8').toString('hex');
+const binaryRange = (typeName: string) => (): never => {
+	throw new Error(
+		`@drizzle-team/postgres/aurora: the Data API returns ${typeName} values in PG's binary format decoded as text, which loses bytes — cast the column to text`,
+	);
+};
+
+/** Rewrites of the Data API's text of a column type (scalars, and elements of its arrays) to PG's text output */
+const TEXT_FIXES: Record<string, (s: string) => string> = {
+	date: bcFromAstronomical,
+	timestamp: pgTimestamp,
+	timestamptz: (s) => withUtc(pgTimestamp(s)),
+	time: trimFraction,
+	timetz: withUtc,
+	int4range: binaryRange('int4range'),
+	int8range: binaryRange('int8range'),
+	numrange: binaryRange('numrange'),
+};
+const ELEMENT_TEXT_FIXES: Record<string, (s: string) => string> = {
+	jsonb: jsonbFromBinary,
+	bytea: byteaHexFromUtf8,
+};
+const textFixFor = (typeName: string): ((s: string) => string) | undefined =>
+	typeName.charCodeAt(0) === 0x5f
+		? ELEMENT_TEXT_FIXES[typeName.slice(1)] ?? TEXT_FIXES[typeName.slice(1)]
+		: TEXT_FIXES[typeName];
 
 // Quote an element exactly when PG's array_out would, so arrays with no element decoder (inet[], enum[],
 // …) come back as the same raw literal the wire driver returns: empty, NULL, or containing a delimiter,
@@ -260,30 +302,30 @@ const quoteEl = (
 ): string => (NEEDS_QUOTE[delim].test(s) ? '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"' : s);
 // An arrayValue -> its PG '{…}' literal, for the oid-based array decoders. Nested arrayValues are the
 // dimensions of a multi-dimensional array. box is the one built-in type whose array delimiter isn't ','.
-function arrayToLiteral(a: ArrayValue, utc: boolean, delim: ',' | ';'): string {
+function arrayToLiteral(a: ArrayValue, fix: ((s: string) => string) | undefined, delim: ',' | ';'): string {
 	const els = a.arrayValues
-		? a.arrayValues.map((x) => arrayToLiteral(x, utc, delim))
+		? a.arrayValues.map((x) => (x === null ? 'NULL' : arrayToLiteral(x, fix, delim)))
 		: a.stringValues
-		? a.stringValues.map((s) => quoteEl(utc ? withUtc(s) : s, delim))
+		? a.stringValues.map((s) => (s === null ? 'NULL' : quoteEl(fix ? fix(s) : s, delim)))
 		: a.longValues
-		? a.longValues.map(String)
+		? a.longValues.map((v) => (v === null ? 'NULL' : String(v)))
 		: a.doubleValues
-		? a.doubleValues.map(String)
+		? a.doubleValues.map((v) => (v === null ? 'NULL' : String(v)))
 		: a.booleanValues
-		? a.booleanValues.map((b) => (b ? 't' : 'f'))
+		? a.booleanValues.map((b) => (b === null ? 'NULL' : b ? 't' : 'f'))
 		: [];
 	return '{' + els.join(delim) + '}';
 }
 
 // A Field -> its PG text (so the SAME compiled mapper the wire driver uses can decode it); null = SQL NULL.
-function fieldToText(f: Field, utc: boolean, delim: ',' | ';'): string | null {
+function fieldToText(f: Field, fix: ((s: string) => string) | undefined, delim: ',' | ';'): string | null {
 	if (f.isNull) return null;
-	if (f.stringValue !== undefined) return utc ? withUtc(f.stringValue) : f.stringValue;
+	if (f.stringValue !== undefined) return fix ? fix(f.stringValue) : f.stringValue;
 	if (f.longValue !== undefined) return String(f.longValue);
 	if (f.doubleValue !== undefined) return String(f.doubleValue);
 	if (f.booleanValue !== undefined) return f.booleanValue ? 't' : 'f';
 	if (f.blobValue !== undefined) return '\\x' + Buffer.from(f.blobValue, 'base64').toString('hex');
-	if (f.arrayValue !== undefined) return arrayToLiteral(f.arrayValue, utc, delim);
+	if (f.arrayValue !== undefined) return arrayToLiteral(f.arrayValue, fix, delim);
 	return null;
 }
 
@@ -292,7 +334,7 @@ function fieldToText(f: Field, utc: boolean, delim: ',' | ';'): string | null {
 // keyed on the field names, not jsonDecoder's any-16-digit-run check — a full-precision doubleValue has
 // one of those in nearly every row. Inside a JSON string every '"' is escaped, so `"longValue":` can only
 // match a real key.
-const LONG_BIG = /"longValues?"\s*:\s*(?:\[[-\d,\s]*?)?-?\d{16}/;
+const LONG_BIG = /"longValues?"\s*:\s*(?:\[(?:[-\d,\s]|null)*?)?-?\d{16}/;
 function parseBody(b: Buffer): unknown {
 	const s = b.toString('utf8');
 	return LONG_BIG.test(s) ? parseJsonBuffer(b, 0, b.length, 'string') : JSON.parse(s);
@@ -526,12 +568,12 @@ export class AuroraClient {
 			);
 		}
 		const ncols = cols.length;
-		const utc = meta.map((m) => UTC_TYPENAMES.has(m.typeName));
+		const fixes = meta.map((m) => textFixFor(m.typeName));
 		const delim = meta.map((m) => (m.typeName === '_box' ? ';' as const : ',' as const));
 		const arena = new RowArena();
 		const rows = r.records.map((rec) => {
 			arena.begin();
-			for (let i = 0; i < rec.length; i++) arena.push(fieldToText(rec[i]!, utc[i]!, delim[i]!));
+			for (let i = 0; i < rec.length; i++) arena.push(fieldToText(rec[i]!, fixes[i], delim[i]!));
 			const b = arena.end(ncols);
 			if (mapper) return mapper(b);
 			if (mode === 'buffer') return parseDataRow(b).map((cell) => (cell == null ? null : Buffer.from(cell)));

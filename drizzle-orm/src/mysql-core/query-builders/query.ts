@@ -84,7 +84,7 @@ export class RelationalQueryBuilder<
 }
 
 export interface MySqlRelationalQueryHKTBase {
-	/** How the builder's runtime wraps it's results */
+	/** How the builder's runtime wraps its results */
 	runtime: MySqlRuntimeHKT;
 	result: unknown;
 	_type: unknown;

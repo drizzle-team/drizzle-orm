@@ -26,7 +26,7 @@ import { drizzle as drizzlePostgresJsDsql } from 'drizzle-orm/postgres-js/dsql';
 import type { Sql } from 'postgres';
 import { test as base } from 'vitest';
 import { relations } from '../pg/relations';
-import { dsqlUrl } from './connection';
+import { dsqlCredentials, dsqlUrl } from './connection';
 import { retryOcc } from './occ';
 
 export type PostgresSchema = Record<
@@ -95,7 +95,7 @@ const dsqlDatabase = () => {
 };
 
 export const prepareNodePgDsql = async () => {
-	const client = new AuroraDSQLClient({ connectionString: dsqlUrl() });
+	const client = new AuroraDSQLClient({ connectionString: dsqlUrl(), ...dsqlCredentials() });
 	await client.connect();
 
 	await resetSchemas(async (sql) => retryOcc(async () => (await client.query(sql)).rows));
@@ -113,7 +113,7 @@ export const prepareNodePgDsql = async () => {
 };
 
 export const preparePostgresJsDsql = async () => {
-	const client: Sql = auroraDSQLPostgres(dsqlUrl(), { max: 1, onnotice: () => {} }) as Sql;
+	const client: Sql = auroraDSQLPostgres(dsqlUrl(), { max: 1, onnotice: () => {}, ...dsqlCredentials() }) as Sql;
 
 	await resetSchemas(async (sql) => retryOcc(async () => await client.unsafe(sql) as any[]));
 

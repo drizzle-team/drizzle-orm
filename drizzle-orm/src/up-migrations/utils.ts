@@ -36,7 +36,7 @@ export const GET_VERSION_FOR = {
 } as const;
 
 export interface MigrationRunner {
-	/** Runs a statement, ignoring it's result */
+	/** Runs a statement, ignoring its result */
 	execute(query: SQL): unknown;
 	/**
 	 * Gives the rows of a query as objects. `columns` are the selected columns in order, for drivers that query rows as
