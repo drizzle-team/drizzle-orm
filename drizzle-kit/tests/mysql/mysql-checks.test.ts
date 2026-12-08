@@ -452,3 +452,56 @@ test('rename table and change check expression', async () => {
 
 	await expect(db.query('INSERT INTO `invoices2` (`amount`) VALUES (0);', [])).rejects.toThrowError(/amount_check/);
 });
+
+test('rename table with a check that has the table name in a string literal', async () => {
+	const schema1 = {
+		invoices: mysqlTable('invoices', {
+			name: varchar('name', { length: 100 }),
+		}, (table) => [
+			check('name_check', sql`${table.name} <> 'it\\'s \`invoices\`.'`),
+		]),
+	};
+	const schema2 = {
+		invoices: mysqlTable('invoices2', {
+			name: varchar('name', { length: 100 }),
+		}, (table) => [
+			check('name_check', sql`${table.name} <> 'it\\'s \`invoices\`.'`),
+		]),
+	};
+
+	const { sqlStatements: st } = await diff(schema1, schema2, ['invoices->invoices2']);
+
+	expect(st).toStrictEqual(['RENAME TABLE `invoices` TO `invoices2`;']);
+
+	await push({ db, to: schema1 });
+	for (const it of st) await db.query(it, []);
+
+	await expect(db.query("INSERT INTO `invoices2` (`name`) VALUES ('it\\'s `invoices`.');", [])).rejects
+		.toThrowError(/name_check/);
+});
+
+test('rename table and change the table name in a string literal of a check', async () => {
+	const schema1 = {
+		invoices: mysqlTable('invoices', {
+			name: varchar('name', { length: 100 }),
+		}, (table) => [
+			check('name_check', sql`${table.name} <> 'literal \`invoices\`.'`),
+		]),
+	};
+	const schema2 = {
+		invoices: mysqlTable('invoices2', {
+			name: varchar('name', { length: 100 }),
+		}, (table) => [
+			check('name_check', sql`${table.name} <> 'literal \`invoices2\`.'`),
+		]),
+	};
+
+	const { sqlStatements: st } = await diff(schema1, schema2, ['invoices->invoices2']);
+
+	await push({ db, to: schema1 });
+	for (const it of st) await db.query(it, []);
+
+	await db.query("INSERT INTO `invoices2` (`name`) VALUES ('literal `invoices`.');", []);
+	await expect(db.query("INSERT INTO `invoices2` (`name`) VALUES ('literal `invoices2`.');", [])).rejects
+		.toThrowError(/name_check/);
+});

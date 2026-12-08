@@ -48,10 +48,15 @@ export const ddlDiff = async (
 			where: { name: renamed.from.name },
 		});
 
-		// A check from the schema file names its columns with the table name
+		// A check from the schema file names its columns with the table name. String literals and quoted names are
+		// matched whole, so a quote inside a name does not start a literal and the text of a literal does not change.
+		const from = `\`${renamed.from.name}\`.`;
+		const to = `\`${renamed.to.name}\`.`;
 		for (const check of ddl1.checks.list({ table: renamed.to.name })) {
 			ddl1.checks.update({
-				set: { value: check.value.replaceAll(`\`${renamed.from.name}\`.`, `\`${renamed.to.name}\`.`) },
+				set: {
+					value: check.value.replace(/'(?:[^'\\]|\\.|'')*'|`(?:[^`]|``)*`\.?/gs, (it) => it === from ? to : it),
+				},
 				where: { table: check.table, name: check.name },
 			});
 		}
