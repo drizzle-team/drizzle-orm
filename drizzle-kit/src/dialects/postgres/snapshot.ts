@@ -549,10 +549,13 @@ export type PostgresSnapshotV9 =
 	| (Omit<PostgresBaseSnapshot, 'version'> & { version: '9' })
 	| (Omit<PostgresDiffSnapshot, 'version'> & { version: '9' });
 
-export type PostgresBaseSnapshotV9 = Omit<PostgresBaseSnapshot, 'version'> & { version: '9' };
+// Format 10 has the shape of the latest format. Format 11 changed only the strings that `upToV11` repairs.
+export type PostgresSnapshotV10 =
+	| (Omit<PostgresBaseSnapshot, 'version'> & { version: '10' })
+	| (Omit<PostgresDiffSnapshot, 'version'> & { version: '10' });
 
 // A snapshot of format 9 or later, which is a base or a diff snapshot. A new format adds its older format here.
-export type AnyDeltaPostgresSnapshot = PostgresSnapshotV9 | PostgresSnapshot;
+export type AnyDeltaPostgresSnapshot = PostgresSnapshotV9 | PostgresSnapshotV10 | PostgresSnapshot;
 
 // The full state that the programmatic API returns and takes. It has the id and the parents of a snapshot,
 // and a migrations folder never holds it.

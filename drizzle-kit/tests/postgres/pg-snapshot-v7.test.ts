@@ -18,6 +18,8 @@ import * as s08 from './snapshots/schema08';
 import * as s08new from './snapshots/schema08new';
 import * as s09 from './snapshots/schema09';
 import * as s09new from './snapshots/schema09new';
+import * as s10 from './snapshots/schema10';
+import * as s10new from './snapshots/schema10new';
 
 // @vitest-environment-options {"max-concurrency":1}
 let _: TestDatabase;
@@ -170,4 +172,15 @@ test('s08. the first diff after the upgrade keeps checks and index `where` with 
 test('s09. array defaults of text, boolean, uuid, enum and other types', async () => {
 	const res = await diffSnapshotV7(db, s09new, s09);
 	expect(res.all).toStrictEqual([]);
+});
+
+// https://github.com/drizzle-team/drizzle-orm/issues/6589
+// Generate removes the space after the first comma of every type, as in `geography(Point,4326)`, so the first diff
+// after the upgrade must not alter a column of a custom type with a space after a comma.
+test('s10. the first diff after the upgrade keeps custom types with a space after a comma', async () => {
+	const { snapshot } = upToV8(await serializePg(s10, 'camelCase'));
+
+	const { sqlStatements: st } = await diff(fromEntities(snapshot.ddl), s10new, []);
+
+	expect(st).toStrictEqual([]);
 });

@@ -9,12 +9,11 @@ import { createDDL, fromEntities, interimToDDL } from '../dialects/postgres/ddl'
 import type {
 	AnyDeltaPostgresSnapshot,
 	PostgresBaseSnapshot,
-	PostgresBaseSnapshotV9,
 	PostgresSchemaState,
 	PostgresSnapshot,
 	PostgresSnapshotV8,
 } from '../dialects/postgres/snapshot';
-import { isDeltaSnapshot, isSnapshotV8, latestVersion, upToV10, upToV8 } from '../dialects/postgres/versions';
+import { isDeltaSnapshot, isSnapshotV8, latestVersion, upToV11, upToV8 } from '../dialects/postgres/versions';
 import type { MigrationHistory } from '../migrations/history';
 import { originUUID } from '../utils';
 import type { DB } from '../utils';
@@ -270,7 +269,7 @@ export const startStudioServer = async (
 // Converts one full state of any format to a schema state. `drizzle-kit up` converts a whole migrations folder,
 // and this function takes the same steps for one state as `drizzle-kit up` takes for a base snapshot: `upToV8`,
 // and then the steps from format 9 on. A base snapshot keeps its full state in format 9, so a state of format 8
-// holds the rows of a format 9 base snapshot and goes on to `upToV10` as one.
+// holds the rows of a format 9 base snapshot and goes on to `upToV11` as one.
 const upState = (it: Record<string, any>): { snapshot: PostgresSchemaState; hints: string[] } => {
 	if (it.type === 'diff') {
 		throw new Error(
@@ -287,16 +286,16 @@ const upState = (it: Record<string, any>): { snapshot: PostgresSchemaState; hint
 	}
 	// A state has no `type` and no `footprints`, so the base snapshot gets them. `schemaState` drops them again.
 	// create `base` snapshot to ba able to `up` to the latest
-	const base: PostgresBaseSnapshotV9 | PostgresBaseSnapshot = {
+	const base: Extract<AnyDeltaPostgresSnapshot, { type: 'base' }> = {
 		type: 'base',
-		version: snapshot.version === '8' ? '9' : String(snapshot.version) as '10',
+		version: snapshot.version === '8' ? '9' : String(snapshot.version) as '10' | '11',
 		dialect: 'postgres',
 		id: snapshot.id,
 		prevIds: snapshot.prevIds,
 		ddl: snapshot.ddl,
 		footprints: [],
 	};
-	const [latest] = upToV10([base]) as PostgresBaseSnapshot[];
+	const [latest] = upToV11([base]) as PostgresBaseSnapshot[];
 	return { snapshot: schemaState(latest.id, latest.prevIds, latest.ddl), hints };
 };
 

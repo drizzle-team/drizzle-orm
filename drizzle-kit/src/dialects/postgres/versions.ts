@@ -25,34 +25,33 @@ import type {
 	PgSchemaV6,
 	PgSchemaV7,
 	PostgresSnapshot,
+	PostgresSnapshotV10,
 	PostgresSnapshotV8,
-	PostgresSnapshotV9,
 	TableV5,
 } from '../../dialects/postgres/snapshot';
 import { getOrNull } from '../../dialects/utils';
 import { type ArrayValue, parseArray } from '../../utils/parse-pgarray';
 
-// The snapshot format that drizzle-kit writes and reads. A new format bumps it and adds its step to
-// `upToLatest` in versions.ts, which converts every older snapshot of format 9 or later.
-export const latestVersion = '10';
+// The snapshot format that drizzle-kit writes and reads. A new format bumps it and adds its step after
+// `upToV11`, which converts every older snapshot of format 9 or later.
+export const latestVersion = '11';
 
-// Tells whether a file of format 9 or later has the lists that `upToV10` reads: `prevIds`, and `ddl` of a base
+// Tells whether a file of format 9 or later has the lists that `upToV11` reads: `prevIds`, and `ddl` of a base
 // snapshot or `deltas` of a diff snapshot. The caller checks the version.
 export const isDeltaSnapshot = (it: Record<string, any>): it is AnyDeltaPostgresSnapshot =>
 	Array.isArray(it.prevIds) && Array.isArray(it.type === 'diff' ? it.deltas : it.ddl);
 
-// Converts base and diff snapshots to format 10 and returns the converted copies, in the order of `snapshots`. The
-// given snapshots stay as they are. Format 10 has no `concurrently` in the rows of indexes, because drizzle-orm has
-// no `.concurrently()` on indexes anymore. A diff snapshot has it in the create deltas of indexes, and in the alter
-// deltas of an index that got or lost `.concurrently()`. Such an alter changed no SQL, so it is dropped when
-// `concurrently` was its only field. The footprints stay as they are, because they describe the SQL of the migration
-export const upToV10 = (snapshots: (PostgresSnapshotV9 | PostgresSnapshot)[]): PostgresSnapshot[] => {
+// Converts format 9 snapshots to format 10. Format 10 has no `concurrently` in the rows of indexes, because
+// drizzle-orm has no `.concurrently()` on indexes anymore. A diff snapshot has it in the create deltas of indexes,
+// and in the alter deltas of an index that got or lost `.concurrently()`. Such an alter changed no SQL, so it is
+// dropped when `concurrently` was its only field.
+const upToV10 = (snapshots: AnyDeltaPostgresSnapshot[]): (PostgresSnapshotV10 | PostgresSnapshot)[] => {
 	const withoutConcurrently = <T extends object>(row: T): T => {
 		const { concurrently: _, ...rest } = row as T & { concurrently?: unknown };
 		return rest as T;
 	};
 
-	return snapshots.map((snapshot): PostgresSnapshot => {
+	return snapshots.map((snapshot): PostgresSnapshotV10 | PostgresSnapshot => {
 		if (snapshot.version !== '9') return snapshot;
 
 		if (snapshot.type === 'base') {
@@ -77,6 +76,41 @@ export const upToV10 = (snapshots: (PostgresSnapshotV9 | PostgresSnapshot)[]): P
 		};
 	});
 };
+
+// Generate removes the space after the first comma of a type, as in `geography(Point, 4326)`. So a type that it
+// wrote has no space after its first comma, and this rule keeps it as it is.
+const upgradeType = (type: string) => trimTimestampPrecisionSpace(type.replace(/^([^,]*), /, '$1,'));
+
+// Gives a row, or the `set` of an alter delta, with the strings that the current drizzle-orm writes. drizzle-orm
+// 0.x joins the options of an index `with` by `,`, and the current drizzle-orm by `, `. A `"table".` prefix in a
+// check or an index `where` stays, because the current drizzle-orm keeps it in raw SQL.
+const upgradeStrings = <T extends Record<string, any>>(entityType: string, fields: T): T => {
+	if (entityType === 'columns' && typeof fields.type === 'string') return { ...fields, type: upgradeType(fields.type) };
+	if (entityType !== 'indexes' || typeof fields.with !== 'string') return fields;
+	return { ...fields, with: fields.with.replace(/,(?! )/g, ', ') };
+};
+
+// Converts base and diff snapshots to format 11 and returns the converted copies, in the order of `snapshots`.
+// The given snapshots stay as they are. `up` of drizzle-kit 1.0.0-rc.6 and older kept some strings of drizzle-orm
+// 0.x snapshots, so the first generate altered or recreated their entities. Format 11 gives the rows and the
+// create and alter deltas the strings of `upgradeStrings`. The footprints stay as they are, because they describe
+// the SQL of the migration.
+export const upToV11 = (snapshots: AnyDeltaPostgresSnapshot[]): PostgresSnapshot[] =>
+	upToV10(snapshots).map((snapshot): PostgresSnapshot => {
+		if (snapshot.version !== '10') return snapshot;
+		if (snapshot.type === 'base') {
+			return { ...snapshot, version: '11', ddl: snapshot.ddl.map((row) => upgradeStrings(row.entityType, row)) };
+		}
+		return {
+			...snapshot,
+			version: '11',
+			deltas: snapshot.deltas.map((it): Delta => {
+				if (it.op === 'create') return { ...it, row: upgradeStrings(it.row.entityType, it.row) };
+				if (it.op !== 'alter') return it;
+				return { ...it, set: upgradeStrings(parseEntityKey(it.key)[0], it.set) };
+			}),
+		};
+	});
 
 // Tells whether a format 8 file has the two lists that the conversion to format 9 reads: `ddl` and `prevIds`.
 // A missing `renames` counts as empty, and the caller checks the version. A schema state of the programmatic
@@ -179,9 +213,7 @@ export const upToV8 = (
 
 			const [baseType, dimensions] = extractBaseTypeAndDimensions(column.type);
 
-			let fixedType = baseType.startsWith('numeric(')
-				? baseType.replace(', ', ',')
-				: trimTimestampPrecisionSpace(baseType);
+			const fixedType = upgradeType(baseType);
 
 			ddl.columns.push({
 				schema,

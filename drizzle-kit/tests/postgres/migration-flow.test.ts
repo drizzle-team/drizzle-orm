@@ -447,7 +447,7 @@ test('commands ask to run up on format 9 snapshots, and up converts them', async
 
 	expect(await flow.up('main')).toHaveLength(3);
 
-	expect(folders.map((it) => flow.snapshot('main', it).version)).toStrictEqual(['10', '10', '10']);
+	expect(folders.map((it) => flow.snapshot('main', it).version)).toStrictEqual(folders.map(() => latestVersion));
 	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
 	const { folder } = await flow.generate('main', v4);
 	expect(flow.snapshot('main', folder)).toMatchObject({

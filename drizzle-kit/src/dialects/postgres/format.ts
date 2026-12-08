@@ -10,7 +10,7 @@ import { DuplicateEntityError, fromEntities, type PostgresDDL, type PostgresEnti
 import { defaultNameForPK } from './grammar';
 import { type AnyDeltaPostgresSnapshot, type PostgresSnapshotV8, validateSnapshot } from './snapshot';
 import type { JsonStatement } from './statements';
-import { isDeltaSnapshot, isSnapshotV8, latestVersion, upToV10, upToV8 } from './versions';
+import { isDeltaSnapshot, isSnapshotV8, latestVersion, upToV11, upToV8 } from './versions';
 
 // Gives the rows of a format 8 file with the primary key names that the database has. Postgres keeps the name
 // <table>_pkey when a table is renamed, and drizzle-kit 0.x wrote no SQL for the key. A converted 0.x file names
@@ -25,7 +25,7 @@ export const withStateKeyNames = (rows: PostgresEntity[], state: PostgresDDL): P
 
 export const convertToLatest = async (
 	files: { folder: string; snapshot: PostgresSnapshotV8 | AnyDeltaPostgresSnapshot }[],
-) => upToV10(await convertMigrations(files, { ...postgresFormat, version: '9' }));
+) => upToV11(await convertMigrations(files, { ...postgresFormat, version: '9' }));
 
 export const postgresFormat: DeltaFormat<PostgresDDL, JsonStatement> = {
 	dialect: 'postgresql',
@@ -52,7 +52,7 @@ export const postgresFormat: DeltaFormat<PostgresDDL, JsonStatement> = {
 		return { ...state, errors: errors.map(postgresSchemaError), warnings: warnings.map(postgresSchemaWarning) };
 	},
 	// Every file goes to format 8 (`upToV8`), the folder goes to format 9 (`convertMigrations`), and every snapshot
-	// goes to the latest format (`upToV10`).
+	// goes to the latest format (`upToV11`).
 	up: {
 		oldVersion: '8',
 		// `validate` gives `nonLatest` for an older file without a check of its shape, so the shape is checked here.

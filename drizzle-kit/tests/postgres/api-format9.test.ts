@@ -196,7 +196,7 @@ test('up converts a format 9 state of drizzle-kit 1.0.0-rc.5 and drops concurren
 
 	expect(hints).toStrictEqual([]);
 	if (snapshot.type !== 'base') throw new Error('The first snapshot of a folder must be a base snapshot.');
-	expect(snapshot).toMatchObject({ version: '10', dialect: 'postgres', id: rc5.id, prevIds: [ORIGIN] });
+	expect(snapshot).toMatchObject({ version: latestVersion, dialect: 'postgres', id: rc5.id, prevIds: [ORIGIN] });
 	expect(normalizeDDL(snapshot.ddl)).toStrictEqual(normalizeDDL(state.ddl));
 });
 

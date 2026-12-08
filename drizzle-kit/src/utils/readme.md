@@ -8,11 +8,11 @@ Postgres, mysql, sqlite and turso have a branch check. The other dialects have n
 
 ## Postgres: compare the footprints of two branches
 
-Postgres snapshots use format 9. The first snapshot is a base snapshot with the full state, and a folder holds one base snapshot. Every later snapshot is a diff snapshot with the deltas of its own migration: one `create`, `drop`, `alter` or `rename` for each changed entity. A delta names its entity by key. Except for a base snapshot from the programmatic API, every snapshot also stores a footprint for each statement of its migration in `footprints`, as `generate`, `pull` or `up` computed them. A base snapshot from the programmatic API stores an empty list, because every branch shares the base and the check never compares its footprints. A footprint names the kind and the target of its statement and the nodes that the statement writes, reads and shares a write of.
+Postgres snapshots use format 11. The first snapshot is a base snapshot with the full state, and a folder holds one base snapshot. Every later snapshot is a diff snapshot with the deltas of its own migration: one `create`, `drop`, `alter` or `rename` for each changed entity. A delta names its entity by key. Except for a base snapshot from the programmatic API, every snapshot also stores a footprint for each statement of its migration in `footprints`, as `generate`, `pull` or `up` computed them. A base snapshot from the programmatic API stores an empty list, because every branch shares the base and the check never compares its footprints. A footprint names the kind and the target of its statement and the nodes that the statement writes, reads and shares a write of.
 
 drizzle-kit reconstructs the state with the installed version, so the result depends on three things in that version: the edges with their conditions (`edges` in `src/dialects/postgres/ddl.ts`), the key functions (`identity` in the same file), and the engine code that follows the edges (`update` in `src/dialects/dialect.ts`). A later change to one of them can give another state for an existing folder. This is a drift. drizzle-kit does not detect a drift. After a drift, the next `generate` writes SQL for the difference.
 
-The format number changes only when the stored shape of a snapshot changes: its fields and their types. A change to the edges, the key functions, the engine code or the code that applies deltas is no new format, and existing folders are not converted.
+The format number changes when `up` must rewrite the stored snapshots. This happens when the stored shape changes: format 10 removed `concurrently` from indexes. It also happens when stored strings must change so that the next `generate` finds no difference: format 11 rewrote some column types and index `with` options. A change to the edges, the key functions, the engine code or the code that applies deltas is no new format, and existing folders are not converted.
 
 `generate` reconstructs every leaf before it writes, and `up` reconstructs when it converts an older folder. `check` and `migrate` reconstruct no state: they read the shape of the snapshots, the parent links and the stored footprints. `check` with a schema path reconstructs a state to compare it with the schema, and a failed reconstruct there is a warning.
 
@@ -52,11 +52,11 @@ Example: `p1` is the base, and two git branches each add one migration on top of
 
 ```jsonc
 // 20260101120001_init/snapshot.json
-{ "type": "base", "version": "9", "dialect": "postgres", "id": "p1",
+{ "type": "base", "version": "11", "dialect": "postgres", "id": "p1",
   "prevIds": ["00000000-0000-0000-0000-000000000000"], "ddl": [], "footprints": [] }
 
 // 20260101120002_a/snapshot.json (branch a)
-{ "type": "diff", "version": "9", "dialect": "postgres", "id": "a1", "prevIds": ["p1"],
+{ "type": "diff", "version": "11", "dialect": "postgres", "id": "a1", "prevIds": ["p1"],
   "deltas": [
     { "op": "create", "row": { "schema": "public", "name": "users", "isRlsEnabled": false, "entityType": "tables" } },
     { "op": "create", "row": { "schema": "public", "table": "users", "name": "email", "type": "varchar", "typeSchema": null,

@@ -58,7 +58,7 @@ For a full end-to-end example including `missing_hints` handling, see [SDK.md](.
 
 ```typescript
 type SchemaState = {
-  version: '9';
+  version: '11';
   dialect: 'postgres';
   id: string;
   prevIds: string[];
@@ -69,7 +69,7 @@ type SchemaState = {
 
 `leafIds` lists the parents of the next migration, with the newest folder name first. `reconstruct(files)` sets it. If you copy or save a state from `reconstruct(files)`, keep `leafIds`, because `generateMigration` needs it to merge several leaves.
 
-A schema state is not a snapshot. It has no `type` field, and a migrations folder never holds one. It is plain JSON, so a tool can save it with `JSON.stringify` and pass the parsed file back later. `Entity` is described in [Postgres snapshot format 9](#postgres-snapshot-format-9).
+A schema state is not a snapshot. It has no `type` field, and a migrations folder never holds one. It is plain JSON, so a tool can save it with `JSON.stringify` and pass the parsed file back later. `Entity` is described in [Postgres snapshot format 11](#postgres-snapshot-format-11).
 
 - `generateDrizzleJson(imports, prevId?, schemaFilters?)` returns the state of the schema in `imports`. `prevId` becomes the only entry of `prevIds`. Without `prevId`, or with an empty string, `prevIds` holds only the origin id `00000000-0000-0000-0000-000000000000`.
 - `generateMigration(prev, cur, options?)` returns `{ sqlStatements, snapshot, hints }`. `sqlStatements` turn `prev` into `cur`. Each argument is a schema state, or a full state in format 5, 6, 7 or 8, which it converts in memory, and `prev` can be omitted for the first migration. It computes the SQL only from the rows of each state, so the two states do not have to name each other. It throws on a diff snapshot, because a diff snapshot holds only the changes of one migration. `snapshot` is the snapshot that the migrations folder stores for the migration: a base snapshot with an empty `footprints` list when `prev` is omitted or has the origin id, otherwise a diff snapshot. The parents of the diff snapshot are the `leafIds` of `prev`, or only the `id` of `prev` if it has no `leafIds`. With several leaves, the diff snapshot is a merge snapshot. If `sqlStatements` is empty, store no migration, unless the user writes its SQL by hand. `cur` is required. To drop every entity, pass the result of `generateDrizzleJson({})`. `hints` lists the hints that the run applied. `options` takes `hints`, `interactive` (prompt as the CLI does when stdin is a terminal) and `createSchemaIfNotExists`.
@@ -441,11 +441,11 @@ The migrations table records how far such a migration got. When a statement fail
 
 ### Snapshot formats per dialect
 
-Only postgres uses snapshot format 9. The other dialects store the full schema state in every snapshot.
+Only postgres stores base and diff snapshots, in snapshot format 11. The other dialects store the full schema state in every snapshot.
 
 | dialect | `version` | content |
 | --- | --- | --- |
-| `postgresql` | `"9"` | base and diff snapshots, described below |
+| `postgresql` | `"11"` | base and diff snapshots, described below |
 | `mysql` | `"6"` | full state |
 | `sqlite`, `turso` | `"7"` | full state |
 | `mssql` | `"2"` | full state |
@@ -454,32 +454,39 @@ Only postgres uses snapshot format 9. The other dialects store the full schema s
 
 A full-state snapshot has the shape `{ version, dialect, id, prevIds, ddl, renames }`. `ddl` holds every entity of the schema after the migration. `renames` lists the renames of that migration as `"<old name>-><new name>"` strings.
 
-### Postgres snapshot format 9
+### Postgres snapshot format 11
 
 ```typescript
 type Entity = { entityType: string; [field: string]: unknown };
 
 type BaseSnapshot = {
   type: 'base';
-  version: '9';
+  version: '11';
   dialect: 'postgres';
   id: string;
   prevIds: ['00000000-0000-0000-0000-000000000000'];
-  statements: Statement[];
+  footprints: Footprint[];
   ddl: Entity[];
 };
 
 type DiffSnapshot = {
   type: 'diff';
-  version: '9';
+  version: '11';
   dialect: 'postgres';
   id: string;
   prevIds: string[]; // at least one parent
-  statements: Statement[];
+  footprints: Footprint[];
   deltas: Delta[];
 };
 
-type Statement = { type: string; [field: string]: unknown };
+type Footprint = {
+  statementType: string;
+  statementTarget: [kind: string, firstName: string, ...restNames: string[]];
+  writes: string[];
+  reads?: string[];
+  sharedWrites?: string[];
+  sqlHash?: string;
+};
 
 type Delta =
   | { op: 'create'; row: Entity }
@@ -493,7 +500,7 @@ type Delta =
 
 A snapshot with another `type` is malformed. A base snapshot that lists a parent is malformed too.
 
-Format 9 snapshots have no `renames` field. `generate` on an unchanged schema writes no folder.
+Base and diff snapshots have no `renames` field. `generate` on an unchanged schema writes no folder.
 
 Except for a base snapshot from the programmatic API, every snapshot stores one **footprint** for each statement of its own migration in `footprints`, in the order of the SQL in `migration.sql`. A statement is one schema change, for example a column rename or a new index. Its footprint says what the statement writes and reads in the schema, so that `check` can compare two branches:
 
@@ -509,7 +516,7 @@ Except for a base snapshot from the programmatic API, every snapshot stores one 
 
 - `statementType` names the kind of the statement, such as `create_table`, `add_column` or `rename_column`.
 - `statementTarget` names the object of the statement, from the outer name to the inner name. Its first item is the kind of the object: `schema`, `table`, `column`, `index`, `enum`, `sequence`, `view` or `role`. At least one name follows the kind. A constraint, a policy and a privilege name their table.
-- `writes`, `reads` and the optional `sharedWrites` list the nodes that the statement writes, reads and shares a write of. A node is an opaque string.
+- `writes` lists the nodes that the statement writes. The optional `reads` and `sharedWrites` list the nodes that it reads and shares a write of. A node is an opaque string.
 - `sqlHash` is a hash of the SQL of the statement. Only a statement whose SQL is idempotent has it.
 
 `footprints` is required. A snapshot is malformed if it has no `footprints`, or if one of its footprints has a missing field, a field of the wrong type or an unknown field.
@@ -517,7 +524,7 @@ Except for a base snapshot from the programmatic API, every snapshot stores one 
 - A base snapshot that the CLI writes stores the footprints of the create statements of its state. This applies to the first `generate`, to `pull` and to `up`. A base snapshot from the programmatic API stores an empty list. Every branch of a folder shares the base snapshot, so `check` never compares its footprints.
 - A diff snapshot stores the footprints of its migration. A merge snapshot stores only the footprints of its own change.
 - The snapshot of a custom migration stores an empty list, so drizzle-kit does not see SQL that was written by hand.
-- `drizzle-kit up` computes the footprints of every snapshot that it converts.
+- `drizzle-kit up` computes the footprints of every snapshot of format 8 or older that it converts. A snapshot of format 9 or 10 keeps its stored footprints.
 
 `check` compares the stored footprints of the snapshots of two branches. Two footprints conflict when one writes a node that the other writes, reads or shares a write of, or when one shares a write of a node that the other reads. Two footprints with the same `sqlHash` are the same change on both branches, so they do not conflict with each other. `check` takes its conflicts only from the stored footprints, so its result for an old migration does not change with a newer drizzle-kit.
 
@@ -591,7 +598,7 @@ Example: a base, a column add, a column rename with a `NOT NULL` change, and a m
 // 20260101120001_init/snapshot.json
 {
   "type": "base",
-  "version": "9",
+  "version": "11",
   "dialect": "postgres",
   "id": "d3339e19-89f8-4fe9-a7ee-bee3db901d0d",
   "prevIds": ["00000000-0000-0000-0000-000000000000"],
@@ -607,7 +614,7 @@ Example: a base, a column add, a column rename with a `NOT NULL` change, and a m
 // 20260101120002_email/snapshot.json
 {
   "type": "diff",
-  "version": "9",
+  "version": "11",
   "dialect": "postgres",
   "id": "2b39a1e8-3f89-4842-916d-6998b0ac6304",
   "prevIds": ["d3339e19-89f8-4fe9-a7ee-bee3db901d0d"],
@@ -622,7 +629,7 @@ Example: a base, a column add, a column rename with a `NOT NULL` change, and a m
 // 20260101120003_rename/snapshot.json
 {
   "type": "diff",
-  "version": "9",
+  "version": "11",
   "dialect": "postgres",
   "id": "d4eab725-04f4-4581-bc0a-8982608fa2b3",
   "prevIds": ["2b39a1e8-3f89-4842-916d-6998b0ac6304"],
@@ -639,7 +646,7 @@ Example: a base, a column add, a column rename with a `NOT NULL` change, and a m
 // 20260101120006_age/snapshot.json, after the branch folders 20260101120004_likes and 20260101120005_posts
 {
   "type": "diff",
-  "version": "9",
+  "version": "11",
   "dialect": "postgres",
   "id": "31c40787-97df-4bc4-b064-bf418893d2f3",
   "prevIds": ["75e723a1-d6f4-4516-9340-82f9696797fc", "71a65ad8-0ae7-48e8-9fff-ad4343d8a315"],
@@ -652,7 +659,7 @@ Example: a base, a column add, a column rename with a `NOT NULL` change, and a m
 }
 ```
 
-Format 8, the postgres format before format 9, stored the full state in every snapshot: `{ version: "8", dialect: "postgres", id, prevIds, ddl, renames }`.
+Format 8, the last postgres format with the full state in every snapshot, has the shape `{ version: "8", dialect: "postgres", id, prevIds, ddl, renames }`. Format 9 is the first format with base and diff snapshots. Formats 9 and 10 have the shape of format 11, and only some fields of their entities differ. See [`up`](#up).
 
 ## `check`
 
@@ -818,7 +825,7 @@ Key semantics:
 
 For postgres, `check` compares every pair of leaves. A leaf's branch is the set of snapshots in its history that are missing from the other leaf's history. `check` reads the stored `footprints` of each snapshot in a branch, and compares every footprint of one branch with every footprint of the other. A change and its later reversal on the same branch still count, and `statementDescription` ends with the folder that the statement comes from. A merge snapshot adds only the footprints of its own change. Two equal statements on two branches are one change, and no conflict, when their SQL is idempotent: for example `SET NOT NULL` on one column in both branches. Two different changes of one object conflict, and so do two equal statements whose SQL fails on a second run, such as a new column. A `DISABLE ROW LEVEL SECURITY` on one branch also conflicts with a new policy for the same table on the other branch. This SQL runs in either order, but postgres does not enforce a policy on a table without row level security. For `mysql`, `sqlite` and `turso`, `check` compares the full state at each fork parent with the full state of each leaf below it. The other dialects have no branch check.
 
-If `check` passes and the folder has several leaves, the next `generate` writes a merge migration, unless the combined state of the leaves already equals the schema. For postgresql, `check` returns a warning when the merge migration is needed. See [Postgres snapshot format 9](#postgres-snapshot-format-9) for what a postgres merge stores.
+If `check` passes and the folder has several leaves, the next `generate` writes a merge migration, unless the combined state of the leaves already equals the schema. For postgresql, `check` returns a warning when the merge migration is needed. See [Postgres snapshot format 11](#postgres-snapshot-format-11) for what a postgres merge stores.
 
 For postgresql, `generate --fix-conflicts` resolves conflicts. It deletes the folders in `fix.migrations` and generates one new migration from the schema. If the remaining history has several leaves, that migration merges them. The fix deletes nothing while `generate` still returns `missing_hints`. It also deletes nothing in explain mode, where the result lists the folders that it would delete in `fix`. Every database that ran a deleted migration must be reset.
 
@@ -885,16 +892,17 @@ On a connect, introspect, or `--init` migrate failure, `pull` emits a `status: "
 1. For `postgresql`, `mysql`, `sqlite`, `turso` and `singlestore`: if the folder has `meta/_journal.json`, `up` moves every migration into its own `<out>/<YYYYMMDDHHMMSS>_<name>/` folder with `migration.sql` and `snapshot.json`, and it deletes the `meta` folder. The time is the UTC time of the journal entry, and `<name>` is the tag without its `<NNNN>_` prefix.
 2. `up` rewrites every `snapshot.json` that is older than the current format of its dialect.
 
-For postgres, step 2 converts formats 4 to 8 to format 9:
+For postgres, step 2 converts formats 4 to 8 to format 9, and then every snapshot of format 9 or 10 to format 11:
 
 - A snapshot with no parent becomes a base snapshot with the full state.
 - Every other snapshot becomes a diff snapshot. Its deltas are computed from its parent's state, or from its combined state for a merge. The renames that the old snapshot recorded become the rename decisions, so each one becomes one `rename` delta. Format 8 records them in `renames`, and formats 5 to 7 record them in `_meta`.
 - The diff keeps the parent's name for a constraint with a generated name. If the old file stores another name for that constraint, `up` adds a `drop` and a `create` of the constraint at the end of the deltas, so that the reconstructed state has the name from the old file. drizzle-kit 0.x dropped such a constraint and added it under the new name, so these deltas match its SQL.
 - A primary key whose name is not explicit and is the Postgres default `<table>_pkey` keeps the name from the parent's state. Postgres keeps that name when the table is renamed, and drizzle-kit 0.x wrote no SQL for the key, but files converted from 0.x name the key after the new table. `up` ignores the name of such a key when it compares a reconstructed state with the old file.
 - A merge keeps all its parents, and the parent with the newest folder name moves to the first place in `prevIds`.
+- A snapshot of format 9 or 10 keeps its type, its parents, its deltas and its footprints. Format 10 removes `concurrently` from the rows and the create deltas of indexes, and it drops an alter delta whose only field is `concurrently`. Format 11 writes column types and index `with` options as the current drizzle-orm writes them, in the rows and in the create and alter deltas: no space before the precision of a timestamp type, no space after the first comma of a type, as in `geography(Point,4326)`, and `, ` between the `with` options.
 - Snapshot ids stay the same, and `migration.sql` files do not change.
 
-For postgres, `up` does both steps in memory first. It converts every snapshot, reconstructs the state of every converted snapshot from the new snapshots, and compares it with the state in the old file. Only then it moves and writes files. If one step fails, `up` moves no file and writes no file, so the folder stays as it was. `up` writes no backup, because git keeps the old files. A folder that holds only format 9 snapshots stays as it is. `up` does not validate such a folder, and `check` does.
+For postgres, `up` does both steps in memory first. It converts every snapshot. For each snapshot of format 8 or older, it reconstructs the state from the new snapshots and compares it with the state in the old file. Only then it moves and writes files. If one step fails, `up` moves no file and writes no file, so the folder stays as it was. `up` writes no backup, because git keeps the old files. A folder that holds only format 11 snapshots stays as it is. `up` does not validate such a folder, and `check` does.
 
 ### `up` success
 
@@ -920,11 +928,11 @@ A postgres conversion that fails returns `command_output_error` with `command: "
 | `history` | `snapshot` and `parentId`: the id of the missing parent | A migration was deleted in the middle of the history: the snapshot at `snapshot` follows a parent that is not in the folder. Restore the missing migration from git. If that is not possible, delete the migration of `snapshot` and every later migration, run `up`, and generate them again. |
 | `history` | `entry`: the tag of the journal entry, and `sql`: the path where `up` expects the SQL file | A journal entry in `meta/_journal.json` has no SQL file. Restore the file from git and run `up` again. |
 | `history` | `snapshot` and `baseSnapshot`: the two first migrations, the one with the newer folder name in `snapshot` | Two migrations follow no other migration, because two git branches each started from an empty folder. A folder must have one first migration. Delete one of the two migrations together with every migration that follows it, run `up` again, and then run `generate`. |
-| `history` | `snapshot`: the merge that cannot be reconstructed | An old merge joins branches that gave one name to two different entities, for example one branch renamed a schema to a name that the other branch created. Format 9 does not support such a merge. Delete the merge migration, every later migration, and the migrations of one of its branches after the fork point. After that, run `up` again, and then run `generate`. A database that ran a deleted migration must be reset. |
-| `history` | `snapshot`: the merge that cannot be reconstructed | An old merge joins branches that each created an entity with the same key and other values, for example a column with one name and two types. Format 9 does not support such a merge. A merge whose branches created equal entities converts. The fix is the same: delete the merge migration, every later migration, and the migrations of one of its branches after the fork point. After that, run `up` again, and then run `generate`. A database that ran a deleted migration must be reset. |
+| `history` | `snapshot`: the merge that cannot be reconstructed | An old merge joins branches that gave one name to two different entities, for example one branch renamed a schema to a name that the other branch created. Format 11 does not support such a merge. Delete the merge migration, every later migration, and the migrations of one of its branches after the fork point. After that, run `up` again, and then run `generate`. A database that ran a deleted migration must be reset. |
+| `history` | `snapshot`: the merge that cannot be reconstructed | An old merge joins branches that each created an entity with the same key and other values, for example a column with one name and two types. Format 11 does not support such a merge. A merge whose branches created equal entities converts. The fix is the same: delete the merge migration, every later migration, and the migrations of one of its branches after the fork point. After that, run `up` again, and then run `generate`. A database that ran a deleted migration must be reset. |
 | `history` | none | Another step of the conversion failed. The message of `--output text` names the reason. |
-| `malformed` | none | A format 9 `snapshot.json` does not pass the format 9 validator while the folder also has a snapshot to convert, or a format 8 file has no `ddl` or `prevIds` array. Restore it from git and run `up` again. A broken snapshot of format 4 to 7 gives `internal_error` instead. If every snapshot is already format 9, `up` does not validate them and returns `upgraded: []`. |
-| `invalid_snapshot` | none | The converted snapshot does not pass the format 9 validator, or its deltas do not apply to the state of its parents. This is a bug in drizzle-kit. Keep the old files and report the issue. |
+| `malformed` | none | A format 11 `snapshot.json` does not pass the format 11 validator while the folder also has a snapshot to convert. Or a format 9 or 10 file has no `prevIds` array, or no `ddl` array in a base snapshot or `deltas` array in a diff snapshot. Or a format 8 file has no `ddl` or `prevIds` array. Restore it from git and run `up` again. A broken snapshot of format 4 to 7 gives `internal_error` instead. If every snapshot is already format 11, `up` does not validate them and returns `upgraded: []`. |
+| `invalid_snapshot` | none | The converted snapshot does not pass the format 11 validator, or its deltas do not apply to the state of its parents. A format 9 or 10 file that has the lists above but is broken in another way gives this kind, for example a file without `footprints`. Restore it from git and run `up` again. If the file was not broken, this is a bug in drizzle-kit. Keep the old files and report the issue. |
 | `state_mismatch` | `entity`: the first entity that differs, as `<entity type> <schema>.<table>.<name>` | The reconstructed state of the converted snapshot differs from the state in the old file. This is a bug in drizzle-kit. Keep the old files and report the issue. |
 
 ```json
