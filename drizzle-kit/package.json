@@ -54,6 +54,7 @@
 		"test:cockroach": "vitest run ./cockroach",
 		"test:mssql": "vitest run ./mssql",
 		"test:singlestore": "vitest run ./singlestore",
+		"test:clickhouse": "vitest run ./clickhouse",
 		"skills:revision:check": "tsx scripts/check-skills-revision.ts"
 	},
 	"peerDependencies": {
@@ -70,6 +71,7 @@
 	},
 	"devDependencies": {
 		"@aws-sdk/client-rds-data": "^3.556.0",
+		"@clickhouse/client": "^1.23.1",
 		"@aws/aurora-dsql-node-postgres-connector": "^0.1.9",
 		"@aws/aurora-dsql-postgresjs-connector": "^0.3.1",
 		"@cloudflare/workers-types": "^4.20230518.0",

@@ -1,8 +1,19 @@
 import type { IntrospectStage, IntrospectStatus } from '../../cli/views';
 import { type DB, groupBy } from '../../utils';
+import { escapeForSqlDefault } from '../grammar';
 import type { EntityFilter } from '../pull-utils';
 import { batchQuery, filterMigrationsSchema } from '../utils';
-import type { ForeignKey, Index, InterimSchema, PrimaryKey } from './ddl';
+import type {
+	CheckConstraint,
+	ForeignKey,
+	Index,
+	InterimColumn,
+	InterimSchema,
+	PrimaryKey,
+	Table,
+	View,
+	ViewColumn,
+} from './ddl';
 import { parseDefaultValue } from './grammar';
 
 // ! Important note about column names in SELECT queries:
@@ -13,11 +24,7 @@ export const fromDatabaseForDrizzle = async (
 	db: DB,
 	schema: string,
 	filter: EntityFilter = () => true,
-	progressCallback: (
-		stage: IntrospectStage,
-		count: number,
-		status: IntrospectStatus,
-	) => void = () => {},
+	progressCallback: ProgressCallback = () => {},
 	migrations: {
 		table: string;
 		schema: string;
@@ -41,107 +48,387 @@ export const fromDatabaseForDrizzle = async (
 	return res;
 };
 
-export const fromDatabase = async (
+type ProgressCallback = (stage: IntrospectStage, count: number, status: IntrospectStatus) => void;
+type QueryCallback = (id: string, rows: Record<string, unknown>[], error: Error | null) => void;
+
+const sqlString = (value: string) => `'${escapeForSqlDefault(value)}'`;
+const sqlList = (values: Iterable<string>) => [...values].map(sqlString).join(',');
+const sqlIdentifier = (value: string) => `\`${value.replaceAll('`', '``')}\``;
+// The batches go by name. Names are compared and ordered as bytes: the collation of INFORMATION_SCHEMA can ignore
+// case and accents, and names it takes for equal, such as `Users` and `users`, would end one batch and be skipped by
+// the next.
+// `IN ()` is a syntax error, so a query with an empty list of names is not run
+const ifAny = <T>(namesSQL: string, query: () => Promise<T[]>): Promise<T[]> =>
+	namesSQL ? query() : Promise.resolve([]);
+// passes the rows of a query, or its error, to `queryCallback` under `id`
+const traced = <T>(id: string, queryCallback: QueryCallback, query: Promise<T[]>): Promise<T[]> =>
+	query.then((rows) => {
+		queryCallback(id, rows as Record<string, unknown>[], null);
+		return rows;
+	}, (err) => {
+		queryCallback(id, [], err);
+		throw err;
+	});
+
+/**
+ * The most rows each query reads at once, 100 000 by default. A host can lower them to keep each result small.
+ * Primary keys are read together with the indexes, in batches of `indexes`: `pks` is kept for callers that pass it.
+ */
+export type BatchSizes = {
+	tables?: number;
+	views?: number;
+	columns?: number;
+	indexes?: number;
+	pks?: number;
+	fks?: number;
+};
+
+// A table or view, as `introspectCatalog` lists it
+export type RelationListItem = { name: string; kind: 'table' | 'view' };
+
+/**
+ * The cheap part of introspection: the tables and views of the schema, without their details, and the default
+ * character set and collation of the schema. `relations` is the input of `introspectDetails`, which fetches
+ * columns, indexes, constraints and views. `filter` drops tables and views here already, so their details are never
+ * fetched.
+ */
+export const introspectCatalog = async (
 	db: DB,
 	schema: string,
-	filter: EntityFilter,
-	progressCallback: (
-		stage: IntrospectStage,
-		count: number,
-		status: IntrospectStatus,
-	) => void = () => {},
-	queryCallback: (
-		id: string,
-		rows: Record<string, unknown>[],
-		error: Error | null,
-	) => void = () => {},
-): Promise<InterimSchema> => {
-	const res: InterimSchema = {
-		tables: [],
-		columns: [],
-		pks: [],
-		fks: [],
-		checks: [],
-		indexes: [],
-		views: [],
-		viewColumns: [],
-	};
-
-	// TABLES
-
+	filter: EntityFilter = () => true,
+	progressCallback: ProgressCallback = () => {},
+	queryCallback: QueryCallback = () => {},
+	batchSizes: BatchSizes = {},
+) => {
 	// TODO revise: perfomance_schema contains 'users' table
+	// Tables and views in one query. Only base tables with a CREATE_TIME are listed. Views of MariaDB have no
+	// CREATE_TIME, so the batches go by name.
 	progressCallback('tables', 0, 'fetching');
-	const tablesAndViews = await batchQuery<
-		{ TABLE_NAME: string; TABLE_TYPE: 'BASE TABLE' | 'VIEW'; CREATE_TIME: string }
-	>(
-		db,
-		({ limit, cursor }) => `
+	const relationsQuery = traced(
+		'tables',
+		queryCallback,
+		batchQuery<
+			{ TABLE_NAME: string; TABLE_TYPE: string; CREATE_TIME: Date | string | null }
+		>(
+			db,
+			({ limit, cursor }) => `
 			SELECT
 				TABLE_NAME, 
 				TABLE_TYPE,
 				CREATE_TIME
 			FROM INFORMATION_SCHEMA.TABLES
-			WHERE TABLE_SCHEMA = '${schema}'
-				AND CREATE_TIME IS NOT NULL
-				${
-			cursor
-				? `AND (CREATE_TIME > '${cursor.CREATE_TIME}' OR (CREATE_TIME = '${cursor.CREATE_TIME}' AND lower(TABLE_NAME) > '${cursor.TABLE_NAME}'))`
-				: ''
-		}
-			ORDER BY CREATE_TIME, lower(TABLE_NAME)
+			WHERE TABLE_SCHEMA = ${sqlString(schema)}
+				AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')
+				${cursor ? `AND CAST(TABLE_NAME AS BINARY) > ${sqlString(cursor.TABLE_NAME)}` : ''}
+			ORDER BY CAST(TABLE_NAME AS BINARY)
 			LIMIT ${limit}
 		`,
-		(count) => {
-			progressCallback('tables', count, 'fetching');
-		},
-	).then((rows) => {
-		queryCallback('tables', rows, null);
-		return rows.filter((it) => {
-			return filter({ type: 'table', schema: false, name: it.TABLE_NAME });
-		});
-	}).catch((err) => {
-		queryCallback('tables', [], err);
-		throw err;
-	});
+			(count) => {
+				progressCallback('tables', count, 'fetching');
+			},
+			batchSizes.tables,
+		),
+	).then((rows) => rows.filter((it) => filter({ type: 'table', schema: false, name: it.TABLE_NAME })));
 
-	const tableNames = new Set(
-		tablesAndViews
-			.filter((it) => it.TABLE_TYPE === 'BASE TABLE')
-			.map((it) => it.TABLE_NAME),
+	const defaultsQuery = traced(
+		'schema',
+		queryCallback,
+		db.query<{ DEFAULT_CHARACTER_SET_NAME: string; DEFAULT_COLLATION_NAME: string }>(`
+		SELECT
+			DEFAULT_CHARACTER_SET_NAME,
+			DEFAULT_COLLATION_NAME
+		FROM INFORMATION_SCHEMA.SCHEMATA
+		WHERE SCHEMA_NAME = ${sqlString(schema)};
+	`),
 	);
-	for (const table of tableNames) {
-		res.tables.push({
-			entityType: 'tables',
-			name: table,
-		});
-	}
-	progressCallback('tables', res.tables.length, 'done');
+
+	const [relationRows, [schemaDefaults]] = await Promise.all([relationsQuery, defaultsQuery]);
+
+	// tables keep the order they had: by CREATE_TIME, then by name
+	const time = (value: Date | string) => value instanceof Date ? value.getTime() : Date.parse(value);
+	const tables: Table[] = relationRows
+		.filter((it) => it.TABLE_TYPE === 'BASE TABLE' && it.CREATE_TIME !== null)
+		.map((it) => ({ name: it.TABLE_NAME, time: time(it.CREATE_TIME!), lower: it.TABLE_NAME.toLowerCase() }))
+		.sort((a, b) => a.time - b.time || (a.lower < b.lower ? -1 : a.lower > b.lower ? 1 : 0))
+		.map((it) => ({ entityType: 'tables', name: it.name }));
+	progressCallback('tables', tables.length, 'done');
+
+	const relations: RelationListItem[] = [
+		...tables.map((it) => ({ name: it.name, kind: 'table' as const })),
+		...relationRows.filter((it) => it.TABLE_TYPE === 'VIEW').map((it) => ({
+			name: it.TABLE_NAME,
+			kind: 'view' as const,
+		})),
+	];
+
+	return {
+		schema,
+		tables,
+		relations,
+		defaultCharSet: schemaDefaults?.DEFAULT_CHARACTER_SET_NAME ?? null,
+		defaultCollation: schemaDefaults?.DEFAULT_COLLATION_NAME ?? null,
+	};
+};
+
+export type IntrospectCatalog = Awaited<ReturnType<typeof introspectCatalog>>;
+
+/**
+ * Columns, indexes and constraints of the given tables, and the given views.
+ * `relations` is `catalog.relations` or a part of it.
+ * Names are compared in SQL with the collation of INFORMATION_SCHEMA, which can ignore case, so the rows are matched
+ * to the names exactly once more here.
+ */
+export const introspectDetails = async (
+	db: DB,
+	catalog: IntrospectCatalog,
+	relations: RelationListItem[],
+	progressCallback: ProgressCallback = () => {},
+	queryCallback: QueryCallback = () => {},
+	options: {
+		// also the foreign keys of other tables in the catalog that point at the given ones, in `referencingFks`
+		referencingFks?: boolean;
+		batchSizes?: BatchSizes;
+	} = {},
+) => {
+	const batchSizes = options.batchSizes ?? {};
+	const { schema } = catalog;
+	const schemaSQL = sqlString(schema);
+
+	const tableNames = new Set(relations.filter((it) => it.kind === 'table').map((it) => it.name));
+	const viewNames = new Set(relations.filter((it) => it.kind === 'view').map((it) => it.name));
+	const columnSources = relations.map((it) => it.name);
+	const tableNamesSQL = sqlList(tableNames);
+	const viewNamesSQL = sqlList(viewNames);
+	const columnSourcesSQL = sqlList(columnSources);
+
+	// indexes and primary keys: MySQL names every primary key PRIMARY, and lists its columns here like an index's
+	progressCallback('indexes', 0, 'fetching');
+	const indexesQuery = ifAny(tableNamesSQL, () =>
+		traced(
+			'indexes',
+			queryCallback,
+			batchQuery<{
+				TABLE_NAME: string;
+				INDEX_NAME: string;
+				COLUMN_NAME: string;
+				NON_UNIQUE: number;
+				EXPRESSION: string | null | undefined; // MariaDB doesn't have this column, so we use * in query and handle it in code
+				SEQ_IN_INDEX: number;
+			}>(
+				db,
+				({ limit, cursor }) => `
+				SELECT
+					*
+				FROM INFORMATION_SCHEMA.STATISTICS
+				WHERE INFORMATION_SCHEMA.STATISTICS.TABLE_SCHEMA = ${schemaSQL}
+					AND INFORMATION_SCHEMA.STATISTICS.TABLE_NAME IN (${tableNamesSQL})
+					${
+					cursor
+						? `AND (CAST(TABLE_NAME AS BINARY) > ${sqlString(cursor.TABLE_NAME)} OR (CAST(TABLE_NAME AS BINARY) = ${
+							sqlString(cursor.TABLE_NAME)
+						}
+							AND (CAST(INDEX_NAME AS BINARY) > ${sqlString(cursor.INDEX_NAME)} OR (CAST(INDEX_NAME AS BINARY) = ${
+							sqlString(cursor.INDEX_NAME)
+						}
+							AND SEQ_IN_INDEX > ${Number(cursor.SEQ_IN_INDEX)}))))`
+						: ''
+				}
+				ORDER BY CAST(TABLE_NAME AS BINARY), CAST(INDEX_NAME AS BINARY), SEQ_IN_INDEX
+				LIMIT ${limit}
+			`,
+				(count) => {
+					progressCallback('indexes', count, 'fetching');
+				},
+				batchSizes.indexes,
+			),
+		)).then((rows) => rows.filter((it) => tableNames.has(it.TABLE_NAME)));
+
+	progressCallback('columns', 0, 'fetching');
+	const columnsQuery = ifAny(columnSourcesSQL, () =>
+		traced(
+			'columns',
+			queryCallback,
+			batchQuery<{
+				TABLE_NAME: string;
+				COLUMN_NAME: string;
+				IS_NULLABLE: string;
+				COLUMN_TYPE: string;
+				DATA_TYPE: string;
+				COLUMN_DEFAULT: string | null;
+				COLLATION_NAME: string;
+				CHARACTER_SET_NAME: string;
+				GENERATION_EXPRESSION: string;
+				EXTRA: string;
+				ORDINAL_POSITION: number;
+			}>(
+				db,
+				({ limit, cursor }) => `
+			SELECT
+				TABLE_NAME,
+				COLUMN_NAME,
+				IS_NULLABLE,
+				COLUMN_TYPE,
+				DATA_TYPE,
+				COLUMN_DEFAULT,
+				COLLATION_NAME,
+				CHARACTER_SET_NAME,
+				GENERATION_EXPRESSION,
+				EXTRA,
+				ORDINAL_POSITION
+			FROM INFORMATION_SCHEMA.COLUMNS
+			WHERE TABLE_SCHEMA = ${schemaSQL}
+				AND TABLE_NAME IN (${columnSourcesSQL})
+				${
+					cursor
+						? `AND (CAST(TABLE_NAME AS BINARY) > ${sqlString(cursor.TABLE_NAME)} OR (CAST(TABLE_NAME AS BINARY) = ${
+							sqlString(cursor.TABLE_NAME)
+						} AND ORDINAL_POSITION > ${Number(cursor.ORDINAL_POSITION)}))`
+						: ''
+				}
+			ORDER BY CAST(TABLE_NAME AS BINARY), ORDINAL_POSITION
+			LIMIT ${limit}
+		`,
+				(count) => {
+					progressCallback('columns', count, 'fetching');
+				},
+				batchSizes.columns,
+			),
+		));
+
+	// With `referencingFks`, the foreign keys of other tables that point at the given ones come in the same query
+	const fksWhere = options.referencingFks
+		? `(kcu.TABLE_NAME IN (${tableNamesSQL})
+			OR (kcu.REFERENCED_TABLE_SCHEMA = ${schemaSQL} AND kcu.REFERENCED_TABLE_NAME IN (${tableNamesSQL})))`
+		: `kcu.TABLE_NAME IN (${tableNamesSQL})`;
+	progressCallback('fks', 0, 'fetching');
+	const fksQuery = ifAny(tableNamesSQL, () =>
+		traced(
+			'fks',
+			queryCallback,
+			batchQuery<{
+				TABLE_SCHEMA: string;
+				TABLE_NAME: string;
+				CONSTRAINT_NAME: string;
+				ORDINAL_POSITION: number;
+				COLUMN_NAME: string;
+				REFERENCED_TABLE_SCHEMA: string;
+				REFERENCED_TABLE_NAME: string;
+				REFERENCED_COLUMN_NAME: string;
+				UPDATE_RULE: string;
+				DELETE_RULE: string;
+			}>(
+				db,
+				({ limit, cursor }) => `
+			SELECT
+				kcu.TABLE_SCHEMA,
+				kcu.TABLE_NAME,
+				kcu.CONSTRAINT_NAME,
+				kcu.ORDINAL_POSITION,
+				kcu.COLUMN_NAME,
+				kcu.REFERENCED_TABLE_SCHEMA,
+				kcu.REFERENCED_TABLE_NAME,
+				kcu.REFERENCED_COLUMN_NAME,
+				rc.UPDATE_RULE,
+				rc.DELETE_RULE
+			FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+			LEFT JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc ON kcu.CONSTRAINT_NAME = rc.CONSTRAINT_NAME AND kcu.CONSTRAINT_SCHEMA = rc.CONSTRAINT_SCHEMA
+			WHERE kcu.TABLE_SCHEMA = ${schemaSQL}
+				AND ${fksWhere}
+				AND kcu.CONSTRAINT_NAME != 'PRIMARY'
+				AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+				${
+					cursor
+						? `AND (CAST(kcu.TABLE_NAME AS BINARY) > ${
+							sqlString(cursor.TABLE_NAME)
+						} OR (CAST(kcu.TABLE_NAME AS BINARY) = ${sqlString(cursor.TABLE_NAME)}
+							AND (CAST(kcu.CONSTRAINT_NAME AS BINARY) > ${
+							sqlString(cursor.CONSTRAINT_NAME)
+						} OR (CAST(kcu.CONSTRAINT_NAME AS BINARY) = ${
+							sqlString(cursor.CONSTRAINT_NAME)
+						} AND kcu.ORDINAL_POSITION > ${Number(cursor.ORDINAL_POSITION)}))))`
+						: ''
+				}
+			-- the columns of a key in their order
+			ORDER BY CAST(kcu.TABLE_NAME AS BINARY), CAST(kcu.CONSTRAINT_NAME AS BINARY), kcu.ORDINAL_POSITION
+			LIMIT ${limit}
+		`,
+				(count) => {
+					progressCallback('fks', count, 'fetching');
+				},
+				batchSizes.fks,
+			),
+		));
+
+	progressCallback('checks', 0, 'fetching');
+	const checksQuery = ifAny(tableNamesSQL, () =>
+		traced(
+			'checks',
+			queryCallback,
+			// Check names are unique per schema in MySQL, but per table in MariaDB, which names a check of a column after
+			// the column. MariaDB has CHECK_CONSTRAINTS.TABLE_NAME and MySQL does not, so `cc.*` reads it where there is
+			// one and the rows of checks of other tables with the same name are dropped below.
+			db.query<{
+				TC_TABLE_NAME: string;
+				TC_CONSTRAINT_NAME: string;
+				TABLE_NAME: string | undefined;
+				CHECK_CLAUSE: string;
+			}>(`
+			SELECT
+				tc.TABLE_NAME AS TC_TABLE_NAME,
+				tc.CONSTRAINT_NAME AS TC_CONSTRAINT_NAME,
+				cc.*
+			FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+			JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc
+				ON tc.CONSTRAINT_SCHEMA = cc.CONSTRAINT_SCHEMA
+				AND tc.CONSTRAINT_NAME = cc.CONSTRAINT_NAME
+			WHERE tc.CONSTRAINT_SCHEMA = ${schemaSQL}
+				AND tc.TABLE_NAME IN (${tableNamesSQL})
+				AND tc.CONSTRAINT_TYPE = 'CHECK';
+		`),
+		));
+
+	progressCallback('views', 0, 'fetching');
+	const viewsQuery = ifAny(viewNamesSQL, () =>
+		traced(
+			'views',
+			queryCallback,
+			batchQuery<{
+				TABLE_NAME: string;
+				VIEW_DEFINITION: string;
+				CHECK_OPTION: string | null;
+				SECURITY_TYPE: string;
+			}>(
+				db,
+				({ limit, cursor }) =>
+					`SELECT
+					TABLE_NAME,
+					VIEW_DEFINITION,
+					CHECK_OPTION,
+					SECURITY_TYPE
+				FROM INFORMATION_SCHEMA.VIEWS
+				WHERE TABLE_SCHEMA = ${schemaSQL}
+					AND TABLE_NAME IN (${viewNamesSQL})
+					${cursor ? `AND CAST(TABLE_NAME AS BINARY) > ${sqlString(cursor.TABLE_NAME)}` : ''}
+				ORDER BY CAST(TABLE_NAME AS BINARY)
+				LIMIT ${limit}`,
+				(count) => {
+					progressCallback('views', count, 'fetching');
+				},
+				batchSizes.views,
+			),
+		)).then((rows) => rows.filter((it) => viewNames.has(it.TABLE_NAME)));
+
+	const [indexRows, columnsList, fksList, checksList, viewsList] = await Promise.all([
+		indexesQuery,
+		columnsQuery,
+		fksQuery,
+		checksQuery,
+		viewsQuery,
+	]);
 
 	// INDEXES
 
-	progressCallback('indexes', 0, 'fetching');
-	const idxs = await db.query<{
-		TABLE_NAME: string;
-		INDEX_NAME: string;
-		COLUMN_NAME: string;
-		NON_UNIQUE: number;
-		EXPRESSION: string | null | undefined; // MariaDB doesn't have this column, so we use * in query and handle it in code
-	}>(`
-		SELECT
-			*
-		FROM INFORMATION_SCHEMA.STATISTICS
-		WHERE INFORMATION_SCHEMA.STATISTICS.TABLE_SCHEMA = '${schema}' 
-			AND INFORMATION_SCHEMA.STATISTICS.INDEX_NAME != 'PRIMARY'
-		ORDER BY SEQ_IN_INDEX ASC;
-	`).then((rows) => {
-		const filtered = rows.filter((it) => tableNames.has(it.TABLE_NAME));
-		queryCallback('indexes', filtered, null);
-		return filtered;
-	}).catch((err) => {
-		queryCallback('indexes', [], err);
-		throw err;
-	});
-
+	const idxs = indexRows.filter((it) => it.INDEX_NAME !== 'PRIMARY');
 	const uniqueIndexRowsByColumn = groupBy(
 		idxs.filter((it) => it.NON_UNIQUE === 0),
 		(it) => JSON.stringify([it.TABLE_NAME, it.COLUMN_NAME]),
@@ -181,77 +468,13 @@ export const fromDatabase = async (
 		return acc;
 	}, {} as Record<string, Index>);
 
-	for (const index of Object.values(groupedIndexes)) {
-		res.indexes.push(index);
-	}
-	progressCallback('indexes', res.indexes.length, 'done');
+	const indexes: Index[] = Object.values(groupedIndexes);
+	progressCallback('indexes', indexes.length, 'done');
 
 	// COLUMNS
 
-	const tableNamesSQL = tablesAndViews.map((t) => `'${t.TABLE_NAME}'`).join(',');
-	progressCallback('columns', 0, 'fetching');
-	const columns = tableNamesSQL
-		? await batchQuery<{
-			TABLE_NAME: string;
-			COLUMN_NAME: string;
-			IS_NULLABLE: string;
-			COLUMN_TYPE: string;
-			DATA_TYPE: string;
-			COLUMN_DEFAULT: string | null;
-			COLLATION_NAME: string;
-			CHARACTER_SET_NAME: string;
-			GENERATION_EXPRESSION: string;
-			EXTRA: string;
-			ORDINAL_POSITION: number;
-		}>(
-			db,
-			({ limit, cursor }) => `
-			SELECT
-				TABLE_NAME,
-				COLUMN_NAME,
-				IS_NULLABLE,
-				COLUMN_TYPE,
-				DATA_TYPE,
-				COLUMN_DEFAULT,
-				COLLATION_NAME,
-				CHARACTER_SET_NAME,
-				GENERATION_EXPRESSION,
-				EXTRA,
-				ORDINAL_POSITION
-			FROM INFORMATION_SCHEMA.COLUMNS
-			WHERE TABLE_SCHEMA = '${schema}'
-				AND TABLE_NAME IN (${tableNamesSQL})
-				${
-				cursor
-					? `AND (TABLE_NAME > '${cursor.TABLE_NAME}' OR (TABLE_NAME = '${cursor.TABLE_NAME}' AND ORDINAL_POSITION > ${cursor.ORDINAL_POSITION}))`
-					: ''
-			}
-			ORDER BY TABLE_NAME, ORDINAL_POSITION
-			LIMIT ${limit}
-		`,
-			(count) => {
-				progressCallback('columns', count, 'fetching');
-			},
-		).then((rows) => {
-			queryCallback('columns', rows, null);
-			return rows;
-		}).catch((err) => {
-			queryCallback('columns', [], err);
-			throw err;
-		})
-		: [];
-
-	const defaultCharSetAndCollation = await db.query<
-		{ DEFAULT_CHARACTER_SET_NAME: string; DEFAULT_COLLATION_NAME: string }
-	>(`
-		SELECT
-			DEFAULT_CHARACTER_SET_NAME,
-			DEFAULT_COLLATION_NAME
-		FROM INFORMATION_SCHEMA.SCHEMATA
-		WHERE SCHEMA_NAME = '${schema}';
-		`);
-
-	for (const column of columns) {
+	const columns: InterimColumn[] = [];
+	for (const column of columnsList) {
 		if (!tableNames.has(column.TABLE_NAME)) continue;
 
 		const table = column.TABLE_NAME;
@@ -290,16 +513,14 @@ export const fromDatabase = async (
 
 		const def = parseDefaultValue(changedType, columnDefault);
 
-		const { DEFAULT_CHARACTER_SET_NAME: defDbCharSet, DEFAULT_COLLATION_NAME: defDbCollation } =
-			defaultCharSetAndCollation[0];
 		let charSet: string | null = dbCharSet;
 		let collation: string | null = dbCollation;
-		if (defDbCharSet === dbCharSet && defDbCollation === dbCollation) {
+		if (catalog.defaultCharSet === dbCharSet && catalog.defaultCollation === dbCollation) {
 			charSet = null;
 			collation = null;
 		}
 
-		res.columns.push({
+		columns.push({
 			entityType: 'columns',
 			table: table,
 			name: name,
@@ -324,40 +545,15 @@ export const fromDatabase = async (
 			uniqueName: null,
 		});
 	}
-	progressCallback('columns', res.columns.length, 'done');
+	progressCallback('columns', columns.length, 'done');
 
 	// PRIMARY KEYS
 
-	// progressCallback('pks', 0, 'fetching');
-	const pks = await db.query<{
-		CONSTRAINT_NAME: string;
-		TABLE_NAME: string;
-		COLUMN_NAME: string;
-		ORDINAL_POSITION: number;
-	}>(`
-		SELECT
-			CONSTRAINT_NAME,
-			TABLE_NAME,
-			COLUMN_NAME,
-			ORDINAL_POSITION
-		FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS t
-		LEFT JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k USING(CONSTRAINT_NAME, TABLE_SCHEMA, TABLE_NAME)
-		WHERE t.CONSTRAINT_TYPE='PRIMARY KEY'
-			AND t.TABLE_SCHEMA = '${schema}'
-		ORDER BY ORDINAL_POSITION
-	`).then((rows) => {
-		queryCallback('pks', rows, null);
-		return rows;
-	}).catch((err) => {
-		queryCallback('pks', [], err);
-		throw err;
-	});
-
-	const tableToPKs = pks.filter((it) => tableNames.has(it.TABLE_NAME)).reduce<Record<string, PrimaryKey>>(
+	// the rows come in the order of the columns in the key
+	const tableToPKs = indexRows.filter((it) => it.INDEX_NAME === 'PRIMARY').reduce<Record<string, PrimaryKey>>(
 		(acc, it) => {
 			const table: string = it.TABLE_NAME;
 			const column: string = it.COLUMN_NAME;
-			// const position: string = it.ORDINAL_POSITION;
 
 			if (table in acc) {
 				acc[table].columns.push(column);
@@ -365,7 +561,7 @@ export const fromDatabase = async (
 				acc[table] = {
 					entityType: 'pks',
 					table,
-					name: it.CONSTRAINT_NAME,
+					name: it.INDEX_NAME,
 					columns: [column],
 				};
 			}
@@ -373,167 +569,101 @@ export const fromDatabase = async (
 		},
 		{} as Record<string, PrimaryKey>,
 	);
-
-	for (const pk of Object.values(tableToPKs)) {
-		res.pks.push(pk);
-	}
-	// progressCallback('pks', res.pks.length, 'done');
+	const pks: PrimaryKey[] = Object.values(tableToPKs);
 
 	// FOREIGN KEYS
 
-	progressCallback('fks', 0, 'fetching');
-	const fks = await db.query<{
-		TABLE_SCHEMA: string;
-		TABLE_NAME: string;
-		CONSTRAINT_NAME: string;
-		COLUMN_NAME: string;
-		REFERENCED_TABLE_SCHEMA: string;
-		REFERENCED_TABLE_NAME: string;
-		REFERENCED_COLUMN_NAME: string;
-		UPDATE_RULE: string;
-		DELETE_RULE: string;
-	}>(`
-		SELECT
-			kcu.TABLE_SCHEMA,
-			kcu.TABLE_NAME,
-			kcu.CONSTRAINT_NAME,
-			kcu.COLUMN_NAME,
-			kcu.REFERENCED_TABLE_SCHEMA,
-			kcu.REFERENCED_TABLE_NAME,
-			kcu.REFERENCED_COLUMN_NAME,
-			rc.UPDATE_RULE,
-			rc.DELETE_RULE
-		FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-		LEFT JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc ON kcu.CONSTRAINT_NAME = rc.CONSTRAINT_NAME AND kcu.CONSTRAINT_SCHEMA = rc.CONSTRAINT_SCHEMA
-		WHERE kcu.TABLE_SCHEMA = '${schema}' 
-			AND kcu.CONSTRAINT_NAME != 'PRIMARY' 
-			AND kcu.REFERENCED_TABLE_NAME IS NOT NULL;
-	`).then((rows) => {
-		queryCallback('fks', rows, null);
-		return rows;
-	}).catch((err) => {
-		queryCallback('fks', [], err);
-		throw err;
-	});
+	// a foreign key of a given table goes to `fks`, even when it points at another given table or at its own table.
+	// Others are in `referencingFks` when their table is in the catalog and they point at a given table.
+	const catalogTableNames = new Set(catalog.tables.map((it) => it.name));
+	const isOwn = (it: (typeof fksList)[number]) => tableNames.has(it.TABLE_NAME);
+	const isReferencing = (it: (typeof fksList)[number]) =>
+		!!options.referencingFks
+		&& catalogTableNames.has(it.TABLE_NAME)
+		&& it.REFERENCED_TABLE_SCHEMA === schema
+		&& tableNames.has(it.REFERENCED_TABLE_NAME);
 
-	const filteredFKs = fks.filter((it) => tableNames.has(it.TABLE_NAME));
-	const groupedFKs = filteredFKs.reduce<Record<string, ForeignKey>>(
-		(acc, it) => {
-			const name = it.CONSTRAINT_NAME;
-			const table: string = it.TABLE_NAME;
-			const column: string = it.COLUMN_NAME;
-			const refTable: string = it.REFERENCED_TABLE_NAME;
-			const refColumn: string = it.REFERENCED_COLUMN_NAME;
-			const updateRule: string = it.UPDATE_RULE;
-			const deleteRule: string = it.DELETE_RULE;
+	const groupFKs = (rows: typeof fksList) =>
+		Object.values(rows.reduce<Record<string, ForeignKey>>(
+			(acc, it) => {
+				const name = it.CONSTRAINT_NAME;
+				const table: string = it.TABLE_NAME;
+				const column: string = it.COLUMN_NAME;
+				const refTable: string = it.REFERENCED_TABLE_NAME;
+				const refColumn: string = it.REFERENCED_COLUMN_NAME;
+				const updateRule: string = it.UPDATE_RULE;
+				const deleteRule: string = it.DELETE_RULE;
 
-			const key = `${table}:${name}`;
+				const key = `${table}:${name}`;
 
-			if (key in acc) {
-				const entry = acc[key];
-				entry.columns.push(column);
-				entry.columnsTo.push(refColumn);
-			} else {
-				acc[key] = {
-					entityType: 'fks',
-					name,
-					table,
-					tableTo: refTable,
-					columns: [column],
-					columnsTo: [refColumn],
-					onDelete: deleteRule?.toUpperCase() as ForeignKey['onUpdate'] ?? 'NO ACTION',
-					onUpdate: updateRule?.toUpperCase() as ForeignKey['onUpdate'] ?? 'NO ACTION',
-					nameExplicit: true,
-				} satisfies ForeignKey;
-			}
-			return acc;
-		},
-		{} as Record<string, ForeignKey>,
-	);
+				if (key in acc) {
+					const entry = acc[key];
+					entry.columns.push(column);
+					entry.columnsTo.push(refColumn);
+				} else {
+					acc[key] = {
+						entityType: 'fks',
+						name,
+						table,
+						tableTo: refTable,
+						columns: [column],
+						columnsTo: [refColumn],
+						onDelete: deleteRule?.toUpperCase() as ForeignKey['onUpdate'] ?? 'NO ACTION',
+						onUpdate: updateRule?.toUpperCase() as ForeignKey['onUpdate'] ?? 'NO ACTION',
+						nameExplicit: true,
+					} satisfies ForeignKey;
+				}
+				return acc;
+			},
+			{} as Record<string, ForeignKey>,
+		));
 
-	for (const fk of Object.values(groupedFKs)) {
-		res.fks.push(fk);
-	}
-	progressCallback('fks', res.fks.length, 'done');
+	const fks = groupFKs(fksList.filter(isOwn));
+	const referencingFks = groupFKs(fksList.filter((it) => !isOwn(it) && isReferencing(it)));
+	progressCallback('fks', fks.length, 'done');
 
 	// CHECKS
 
-	progressCallback('checks', 0, 'fetching');
-	const checks = await db.query<{
-		TABLE_NAME: string;
-		CONSTRAINT_NAME: string;
-		CHECK_CLAUSE: string;
-	}>(`
-		SELECT
-			tc.TABLE_NAME, 
-			tc.CONSTRAINT_NAME, 
-			cc.CHECK_CLAUSE
-		FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-		JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc
-			ON tc.CONSTRAINT_SCHEMA = cc.CONSTRAINT_SCHEMA
-			AND tc.CONSTRAINT_NAME = cc.CONSTRAINT_NAME
-		WHERE tc.CONSTRAINT_SCHEMA = '${schema}'
-			AND tc.CONSTRAINT_TYPE = 'CHECK';
-	`).then((rows) => {
-		queryCallback('checks', rows, null);
-		return rows;
-	}).catch((err) => {
-		queryCallback('checks', [], err);
-		throw err;
-	});
-
-	for (const check of checks.filter((it) => tableNames.has(it.TABLE_NAME))) {
-		const table = check.TABLE_NAME;
-		const name = check.CONSTRAINT_NAME;
-		// information_schema escapes quotes and backslashes of the clause one more time
-		const value = check.CHECK_CLAUSE.replace(/\\(.)/gs, '$1');
-
-		res.checks.push({
+	const checks: CheckConstraint[] = checksList
+		.filter((it) => tableNames.has(it.TC_TABLE_NAME))
+		.filter((it) => it.TABLE_NAME === undefined || it.TABLE_NAME === it.TC_TABLE_NAME)
+		.map((check) => ({
 			entityType: 'checks',
-			table,
-			name,
-			value,
-		});
-	}
-	progressCallback('checks', res.checks.length, 'done');
+			table: check.TC_TABLE_NAME,
+			name: check.TC_CONSTRAINT_NAME,
+			// information_schema escapes quotes and backslashes of the clause one more time
+			value: check.CHECK_CLAUSE.replace(/\\(.)/gs, '$1'),
+		}));
+	progressCallback('checks', checks.length, 'done');
 
 	// VIEWS
 
-	progressCallback('views', 0, 'fetching');
-	const views = await batchQuery<{
-		TABLE_NAME: string;
-		VIEW_DEFINITION: string;
-		CHECK_OPTION: string | null;
-		SECURITY_TYPE: string;
-	}>(
-		db,
-		({ limit, cursor }) =>
-			`SELECT
-				TABLE_NAME,
-				VIEW_DEFINITION,
-				CHECK_OPTION,
-				SECURITY_TYPE
-			FROM INFORMATION_SCHEMA.VIEWS
-			WHERE TABLE_SCHEMA = '${schema}'
-				${cursor ? `AND TABLE_NAME > '${cursor.TABLE_NAME}'` : ''}
-			ORDER BY TABLE_NAME
-			LIMIT ${limit}`,
-		(count) => {
-			progressCallback('views', count, 'fetching');
-		},
-	).then((rows) => {
-		queryCallback('views', rows, null);
-		return rows.filter((it) => {
-			return filter({ type: 'table', schema: false, name: it.TABLE_NAME });
-		});
-	}).catch((err) => {
-		queryCallback('views', [], err);
-		throw err;
-	});
+	const columnsByTable = groupBy(columnsList, (it) => it.TABLE_NAME);
+	// A view dropped after the VIEWS query fails its SHOW CREATE VIEW. It is left out, as if it was gone before:
+	// on-demand callers report it as not found. Any other error is thrown.
+	const createStatements = await Promise.all(
+		viewsList.map((view) =>
+			db.query(`SHOW CREATE VIEW ${sqlIdentifier(schema)}.${sqlIdentifier(view.TABLE_NAME)};`).then(
+				([it]) => it as Record<string, string>,
+				async (err) => {
+					const [stillThere] = await db.query(
+						`SELECT 1 FROM INFORMATION_SCHEMA.VIEWS
+						WHERE TABLE_SCHEMA = ${schemaSQL} AND CAST(TABLE_NAME AS BINARY) = CAST(${
+							sqlString(view.TABLE_NAME)
+						} AS BINARY);`,
+					);
+					if (stillThere) throw err;
+					return null;
+				},
+			)
+		),
+	);
 
-	const columnsByTable = groupBy(columns, (it) => it.TABLE_NAME);
-
-	for await (const view of views) {
+	const views: View[] = [];
+	const viewColumns: ViewColumn[] = [];
+	for (const [i, view] of viewsList.entries()) {
+		const createStatement = createStatements[i];
+		if (!createStatement) continue;
 		const name = view.TABLE_NAME;
 		const definition = view.VIEW_DEFINITION;
 		const checkOption = view.CHECK_OPTION;
@@ -544,16 +674,13 @@ export const fromDatabase = async (
 
 		const sqlSecurity = view.SECURITY_TYPE.toLowerCase() as 'definer' | 'invoker';
 
-		const [createSqlStatement] = await db.query(`SHOW CREATE VIEW  \`${schema}\`.\`${name}\`;`);
-		const algorithmMatch = createSqlStatement['Create View'].match(/ALGORITHM=([^ ]+)/);
-		const algorithm = algorithmMatch ? algorithmMatch[1].toLowerCase() : null;
+		const algorithmMatch = createStatement['Create View']!.match(/ALGORITHM=([^ ]+)/);
+		const algorithm = algorithmMatch ? algorithmMatch[1]!.toLowerCase() : null;
 
-		const viewColumns = columnsByTable.get(name) ?? [];
-
-		for (const column of viewColumns) {
+		for (const column of columnsByTable.get(name) ?? []) {
 			const columnType = column['COLUMN_TYPE'].replace('decimal(10,0)', 'decimal');
 
-			res.viewColumns.push({
+			viewColumns.push({
 				view: name,
 				name: column['COLUMN_NAME'],
 				notNull: column['IS_NULLABLE'] === 'NO',
@@ -561,16 +688,36 @@ export const fromDatabase = async (
 			});
 		}
 
-		res.views.push({
+		views.push({
 			entityType: 'views',
 			name,
 			definition,
-			algorithm: algorithm,
+			algorithm: algorithm as View['algorithm'],
 			sqlSecurity,
 			withCheckOption: withCheckOption as 'local' | 'cascaded' | null,
 		});
 	}
-	progressCallback('views', res.views.length, 'done');
+	progressCallback('views', views.length, 'done');
 
-	return res;
+	return { columns, indexes, pks, fks, referencingFks, checks, views, viewColumns };
+};
+
+export const fromDatabase = async (
+	db: DB,
+	schema: string,
+	filter: EntityFilter,
+	progressCallback: ProgressCallback = () => {},
+	queryCallback: QueryCallback = () => {},
+	batchSizes: BatchSizes = {},
+): Promise<InterimSchema> => {
+	const catalog = await introspectCatalog(db, schema, filter, progressCallback, queryCallback, batchSizes);
+	const { columns, indexes, pks, fks, checks, views, viewColumns } = await introspectDetails(
+		db,
+		catalog,
+		catalog.relations,
+		progressCallback,
+		queryCallback,
+		{ batchSizes },
+	);
+	return { tables: catalog.tables, columns, pks, fks, checks, indexes, views, viewColumns };
 };

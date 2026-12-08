@@ -90,7 +90,7 @@ describe.skipIf(!READY)('DrizzleAuroraClient over the Data API', () => {
 			yield* client.batchExecute(`insert into ${TBL} values (:p1, :p2)`, [[20, 'a'], [21, 'b']]);
 			return yield* client.batch([
 				client.query(`insert into ${TBL} values (30, 'x')`),
-				client.query(`insert into ${TBL} values (20, 'duplicate')`),
+				client.unsafe(`insert into ${TBL} values (20, 'duplicate')`),
 			]);
 		})));
 		expect(Exit.isFailure(exit)).toBe(true);

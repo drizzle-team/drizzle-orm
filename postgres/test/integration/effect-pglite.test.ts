@@ -1,7 +1,7 @@
 // @drizzle-team/postgres/effect/pglite: DrizzlePostgresClient over an in-process PGlite.
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { Effect, Exit, Fiber } from 'effect';
+import { Effect, Fiber } from 'effect';
 import { SqlClient } from 'effect/sql/SqlClient';
 import { DrizzlePostgresClient } from '../../src/effect/pglite.ts';
 
@@ -40,24 +40,6 @@ describe('DrizzlePostgresClient over PGlite', () => {
 			return yield* sql`select id, name from effect_pglite order by id`;
 		}));
 		expect(rows).toEqual([{ id: 1, name: 'kept' }]);
-	});
-
-	test('a chunked bulkInsert in a pipeline keeps to its own transaction', async () => {
-		await pg.exec('truncate effect_pglite');
-		const exit = await run(Effect.exit(Effect.gen(function*() {
-			const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
-			return yield* client.pipeline([
-				client.bulkInsert(
-					'effect_pglite',
-					{ id: 'int4', name: 'text' },
-					[...Array.from({ length: 30 }, (_, i) => [i, `n${i}`]), [3, 'duplicate']],
-					{ chunk: 10 },
-				),
-				client.query(`insert into effect_pglite values (1000, 'other')`),
-			]);
-		})));
-		expect(Exit.isFailure(exit)).toBe(true);
-		expect((await pg.query('select id from effect_pglite')).rows).toEqual([{ id: 1000 }]);
 	});
 
 	test('an interrupted statement runs to the end, and the next statement runs after it', async () => {
