@@ -8,10 +8,10 @@ import { CheckCliError, type DrizzleCliErrorMeta } from '../cli/errors';
 import type { DDL, Row } from '../dialects/dialect';
 import { originUUID } from '../utils';
 import type { Dialect } from '../utils/schemaValidator';
-import { assertSnapshotStatus, prepareOutFolder, validatorForDialect } from '../utils/utils-node';
+import { assertSnapshotStatus, prepareOutFolder, type ValidationResult } from '../utils/utils-node';
 import { KeyCollisionError, type MigrationSnapshot, reconstruct, startingState } from './reconstruct';
 
-type State = Pick<DDL, 'entities' | 'key' | '_'>;
+export type State = Pick<DDL, 'entities' | 'key' | '_'>;
 
 // A snapshot.json as it is read, before any check. `raw` is undefined when the file is not JSON. `path`
 // names the snapshot in errors, and the programmatic API passes the folder name there.
@@ -30,11 +30,13 @@ export type MigrationHistory<TSnapshot> = {
 	leafIds: string[];
 };
 
-// What the history rules need to know about a dialect. `dialect` picks the snapshot validator, `snapshotDialect`
-// is the `dialect` field of a snapshot, and `fromEntities` builds a state from the rows of a base snapshot.
+// What the history rules need to know about a dialect. `snapshotDialect` and `version` are the `dialect` and
+// `version` fields of a snapshot, and `fromEntities` builds a state from the rows of a base snapshot.
 export type MigrationDialect<TState extends State> = {
 	dialect: Dialect;
 	snapshotDialect: string;
+	version: string;
+	validate: (snapshot: object) => ValidationResult;
 	fromEntities: (entities: Row[]) => TState;
 };
 
@@ -116,9 +118,8 @@ export const assertHistory = (entries: MigrationEntry[], description: MigrationD
 // snapshot of the dialect.
 export const validFiles = <TSnapshot>(
 	entries: MigrationEntry[],
-	{ dialect }: MigrationDialect<State>,
+	{ validate }: MigrationDialect<State>,
 ): MigrationFile<TSnapshot>[] => {
-	const validate = validatorForDialect(dialect);
 	return entries.map(({ folder, path, raw }) => {
 		assertSnapshotStatus(path, typeof raw === 'object' && raw !== null ? validate(raw).status : 'malformed');
 		return { folder, path, snapshot: raw as TSnapshot };

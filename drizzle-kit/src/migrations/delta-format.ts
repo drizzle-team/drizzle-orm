@@ -1,11 +1,13 @@
 // The snapshot types of the delta format: a base snapshot with the full state and a diff snapshot with deltas.
-// The file also holds the footprint check, `deltaFormatValidators`, which builds the snapshot validators of a
-// dialect, and `stateDifference`, which compares two states.
+// The file also holds the footprint check, `deltaFormatValidator`, which gives the status of a snapshot of a
+// dialect, the snapshot builders `baseSnapshot` and `diffSnapshot`, and `stateDifference`, which compares two
+// states.
 
 import type { Footprint } from '../commutativity/engine';
 import { normalizeDDL } from '../dialects/ddl-canonical';
 import { type DDL, type Def, type Delta, parseEntityKey, type Row } from '../dialects/dialect';
 import { array, validator } from '../dialects/simpleValidator';
+import type { ValidationResult } from '../utils/utils-node';
 
 // The shape of a snapshot of the delta format. `version` and `dialect` are literal types of a dialect, and the
 // entity rows come from its DDL.
@@ -51,14 +53,13 @@ export const isFootprint = (it: any): it is Footprint =>
 // Checks the `footprints` field of both snapshot types: one footprint for each statement of the migration.
 const footprints = array(isFootprint);
 
-// Builds the validators of the delta-format snapshots of a dialect: one for each snapshot type, and
-// `snapshotValidator`, which picks one of them by `type`. A row and a delta must match the entity definitions
-// of `ddl`.
-export const deltaFormatValidators = <TRow extends Row, TVersion extends string, TDialect extends string>(
-	version: TVersion,
-	dialect: TDialect,
+// Builds the status check of the delta-format snapshots of a dialect. A file of another `version` is older or
+// unsupported, and a row and a delta must match the entity definitions of `ddl`.
+export const deltaFormatValidator = <TRow extends Row>(
+	version: string,
+	dialect: string,
 	ddl: { _: { defs: Record<string, Def> }; entities: { validate: (row: unknown) => row is TRow } },
-) => {
+): (snapshot: object) => ValidationResult => {
 	const definitions = ddl._.defs;
 	const isEntity = (row: unknown): row is TRow => ddl.entities.validate(row);
 	const isDelta = (it: any): it is Delta => {
@@ -71,34 +72,41 @@ export const deltaFormatValidators = <TRow extends Row, TVersion extends string,
 		return typeof it.set === 'object' && it.set !== null
 			&& Object.keys(it.set).every((field) => Object.hasOwn(definitions[type], field));
 	};
-
-	const baseValidator = validator({
-		type: ['base'],
+	const header = {
 		version: [version],
 		dialect: [dialect],
-		id: 'string',
+		id: 'string' as const,
 		prevIds: array((it) => typeof it === 'string'),
-		ddl: array(isEntity),
-		footprints,
-	});
-
-	const diffValidator = validator({
-		type: ['diff'],
-		version: [version],
-		dialect: [dialect],
-		id: 'string',
-		prevIds: array((it) => typeof it === 'string'),
-		deltas: array(isDelta),
-		footprints,
-	});
-
-	const snapshotValidator = {
-		parse: (it: unknown) =>
-			(it as { type?: unknown } | null)?.type === 'diff' ? diffValidator.parse(it) : baseValidator.parse(it),
 	};
+	const baseValidator = validator({ type: ['base'], ...header, ddl: array(isEntity), footprints });
+	const diffValidator = validator({ type: ['diff'], ...header, deltas: array(isDelta), footprints });
 
-	return { baseValidator, diffValidator, snapshotValidator };
+	return (snapshot) => {
+		const current = 'version' in snapshot ? Number(snapshot.version) : undefined;
+		if (!current || current > Number(version)) return { status: 'unsupported' };
+		if (current < Number(version)) return { status: 'nonLatest' };
+		const { parse } = 'type' in snapshot && snapshot.type === 'diff' ? diffValidator : baseValidator;
+		const { errors } = parse(snapshot);
+		return errors ? { status: 'malformed', errors } : { status: 'valid' };
+	};
 };
+
+type Header = { version: string; dialect: string; id: string };
+
+// The key order of the builders is the order of the fields in a stored snapshot.json.
+export const baseSnapshot = <TRow>(
+	{ version, dialect, id }: Header,
+	prevIds: string[],
+	footprints: Footprint[],
+	ddl: TRow[],
+): BaseSnapshot<TRow, string, string> => ({ type: 'base', version, dialect, id, prevIds, footprints, ddl });
+
+export const diffSnapshot = (
+	{ version, dialect, id }: Header,
+	prevIds: string[],
+	footprints: Footprint[],
+	deltas: Delta[],
+): DiffSnapshot<string, string> => ({ type: 'diff', version, dialect, id, prevIds, footprints, deltas });
 
 const entityName = (json: string) => {
 	const row = JSON.parse(json);

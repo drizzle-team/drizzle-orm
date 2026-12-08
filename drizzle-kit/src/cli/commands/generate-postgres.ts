@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/migrator.utils';
 import type { Footprint } from '../../commutativity/engine';
-import type { DDL, Delta } from '../../dialects/dialect';
+import type { Delta } from '../../dialects/dialect';
 import type { FamilyStatement as Statement } from '../../dialects/postgres-family/commutativity-rules';
 import { footprintsOf } from '../../dialects/postgres/commutativity';
 import type { PostgresDDL } from '../../dialects/postgres/ddl';
@@ -12,13 +12,14 @@ import type { SchemaSource } from '../../dialects/postgres/drizzle';
 import { postgresMigrationDialect } from '../../dialects/postgres/folder';
 import { prepareSnapshot, stateOfSchema } from '../../dialects/postgres/serializer';
 import type { PostgresSnapshot } from '../../dialects/postgres/snapshot';
-import { latestVersion } from '../../dialects/postgres/versions';
 import type { SchemaMetadata } from '../../dialects/utils';
+import { baseSnapshot, diffSnapshot } from '../../migrations/delta-format';
 import {
 	leafFolders,
 	type MigrationDialect,
 	type MigrationHistory,
 	readMigrations,
+	type State,
 	withoutMigrations,
 } from '../../migrations/history';
 import type { MigrationSnapshot } from '../../migrations/reconstruct';
@@ -34,12 +35,11 @@ import { writeResult } from './generate-common';
 import type { ExportConfig, GenerateConfig } from './utils';
 
 // What `generateMigration` needs from a dialect with the delta format.
-export type GenerateDialect<TState extends Pick<DDL, 'entities' | 'key' | '_'>, TSnapshot extends MigrationSnapshot> =
+export type GenerateDialect<TState extends State, TSnapshot extends MigrationSnapshot> =
 	& MigrationDialect<TState>
 	& {
 		dialect: 'postgresql' | 'cockroach';
 		snapshotDialect: 'postgres' | 'cockroach';
-		version: string;
 		// Gives the combined state of the leaves of `migrations` and the state of the schema. It exits when the
 		// schema has errors.
 		prepareSnapshot: (
@@ -64,10 +64,7 @@ export type GenerateDialect<TState extends Pick<DDL, 'entities' | 'key' | '_'>, 
 
 // Generates the next migration of a delta-format folder. It checks the folder for conflicts first, because
 // with `fixConflicts` it deletes the conflicting migrations and generates from the rest.
-export const generateMigration = async <
-	TState extends Pick<DDL, 'entities' | 'key' | '_'>,
-	TSnapshot extends MigrationSnapshot,
->(
+export const generateMigration = async <TState extends State, TSnapshot extends MigrationSnapshot>(
 	config: GenerateConfig<SchemaSource>,
 	dialect: GenerateDialect<TState, TSnapshot>,
 ) => {
@@ -86,10 +83,8 @@ export const generateMigration = async <
 	// the order of the SQL.
 	const snapshotOf = (state: TState, deltas: Delta[], footprints: Footprint[]) => {
 		const header = { version: dialect.version, dialect: dialect.snapshotDialect, id: randomUUID() };
-		if (prevIds.length === 0) {
-			return { type: 'base' as const, ...header, prevIds: [originUUID], footprints, ddl: state.entities.list() };
-		}
-		return { type: 'diff' as const, ...header, prevIds, footprints, deltas };
+		if (prevIds.length === 0) return baseSnapshot(header, [originUUID], footprints, state.entities.list());
+		return diffSnapshot(header, prevIds, footprints, deltas);
 	};
 
 	// Deletes the migrations of the conflict fix and lists them for the response. It runs after the new
@@ -172,7 +167,6 @@ export type GenerateHandler = (config: GenerateConfig<SchemaSource>) => ReturnTy
 export const handle: GenerateHandler = (config) =>
 	generateMigration<PostgresDDL, PostgresSnapshot>(config, {
 		...postgresMigrationDialect,
-		version: latestVersion,
 		prepareSnapshot: async (migrations, config) => prepareSnapshot(migrations, await config.schemaSource.load()),
 		diff: (ddlPrev, ddlCur, hints, metadata) =>
 			ddlDiff(

@@ -11,8 +11,6 @@ import {
 import { snapshotValidator as cockroachValidator } from '../dialects/cockroach/snapshot';
 import { snapshotValidator as mssqlValidatorSnapshot } from '../dialects/mssql/snapshot';
 import { snapshotValidator as mysqlSnapshotValidator } from '../dialects/mysql/snapshot';
-import { snapshotValidator as pgSnapshotValidator } from '../dialects/postgres/snapshot';
-import { latestVersion as pgLatestVersion } from '../dialects/postgres/versions';
 import { snapshotValidator as singlestoreSnapshotValidator } from '../dialects/singlestore/snapshot';
 import { snapshotValidator as sqliteStapshotValidator } from '../dialects/sqlite/snapshot';
 import { assertUnreachable } from '.';
@@ -148,7 +146,7 @@ export const findLeafSnapshotIds = (snapshots: string[]): string[] => {
 	return leafIds.length > 0 ? leafIds : [Array.from(allIds).pop()!];
 };
 
-type ValidationResult =
+export type ValidationResult =
 	| { status: 'valid' | 'unsupported' | 'nonLatest' }
 	| { status: 'malformed'; errors: string[] };
 
@@ -162,18 +160,6 @@ const assertVersion = (
 	if (version < current) return 'nonLatest';
 
 	return null;
-};
-
-const postgresValidator = (snapshot: object): ValidationResult => {
-	const versionError = assertVersion(snapshot, Number(pgLatestVersion));
-	if (versionError) return { status: versionError };
-
-	const res = pgSnapshotValidator.parse(snapshot);
-	if (!res.success) {
-		return { status: 'malformed', errors: res.errors ?? [] };
-	}
-
-	return { status: 'valid' };
 };
 
 const cockroachSnapshotValidator = (snapshot: object): ValidationResult => {
@@ -256,12 +242,12 @@ export const assertSnapshotStatus = (snapshot: string, status: ValidationResult[
 	}
 };
 
+type FullStateDialect = Exclude<Dialect, 'postgresql'>;
+
 export const validatorForDialect = (
-	dialect: Dialect,
+	dialect: FullStateDialect,
 ): (snapshot: object) => ValidationResult => {
 	switch (dialect) {
-		case 'postgresql':
-			return postgresValidator;
 		case 'sqlite':
 			return sqliteValidator;
 		case 'turso':
@@ -281,7 +267,7 @@ export const validatorForDialect = (
 	}
 };
 
-export const validateWithReport = (snapshots: string[], dialect: Dialect) => {
+export const validateWithReport = (snapshots: string[], dialect: FullStateDialect) => {
 	// ✅ check if drizzle-kit can handle snapshot version
 	// ✅ check if snapshot is of the last version
 	// ✅ check if id of the snapshot is valid

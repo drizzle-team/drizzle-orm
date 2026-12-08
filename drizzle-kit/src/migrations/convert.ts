@@ -7,10 +7,9 @@ import type { Resolver } from '../dialects/common';
 import { type DDL, type Delta, delta, findRow, parseEntityKey, type Row } from '../dialects/dialect';
 import { originUUID } from '../utils';
 import { mockResolver } from '../utils/mocks';
-import type { DeltaSnapshot } from './delta-format';
+import { baseSnapshot, type DeltaSnapshot, diffSnapshot } from './delta-format';
+import type { State } from './history';
 import { applyDeltas, KeyCollisionError, type MigrationSnapshot, stateWalk } from './reconstruct';
-
-type State = Pick<DDL, 'entities' | 'key' | '_'>;
 
 type NamedEntity = { name: string; table?: string; schema?: string };
 
@@ -87,14 +86,9 @@ export type OldSnapshot<TRow> =
 const isDeltaFormat = (snapshot: OldSnapshot<unknown>): snapshot is MigrationSnapshot & { version: string } =>
 	snapshot.type !== undefined;
 
-export type ConversionDialect<
-	TVersion extends string,
-	TDialect extends string,
-	TEntities extends Record<string, Row>,
-	TGrouped,
-> = {
-	version: TVersion;
-	dialect: TDialect;
+export type ConversionDialect<TEntities extends Record<string, Row>, TGrouped> = {
+	version: string;
+	dialect: string;
 	fromEntities: (entities: TEntities[keyof TEntities][]) => DDL<TEntities>;
 	// Gives the rows of an old snapshot with the generated names that `state` holds, when the two can differ.
 	// Without it, the conversion writes the rows as they are.
@@ -120,17 +114,12 @@ export class UnsupportedMergeError extends Error {
 // Converts the snapshots of a migrations folder to the delta format. `files` must be in folder-name order.
 // Every converted snapshot is built from the states of the snapshots that come before it, so a merge starts
 // from the combined state of its parents.
-export const convertMigrations = async <
-	TVersion extends string,
-	TDialect extends string,
-	TEntities extends Record<string, Row>,
-	TGrouped,
->(
+export const convertMigrations = async <TEntities extends Record<string, Row>, TGrouped>(
 	files: { folder: string; snapshot: OldSnapshot<TEntities[keyof TEntities]> }[],
-	description: ConversionDialect<TVersion, TDialect, TEntities, TGrouped>,
-): Promise<(DeltaSnapshot<TEntities[keyof TEntities], TVersion, TDialect> | MigrationSnapshot)[]> => {
+	description: ConversionDialect<TEntities, TGrouped>,
+): Promise<(DeltaSnapshot<TEntities[keyof TEntities], string, string> | MigrationSnapshot)[]> => {
 	type TState = DDL<TEntities>;
-	type TSnapshot = DeltaSnapshot<TEntities[keyof TEntities], TVersion, TDialect>;
+	type TSnapshot = DeltaSnapshot<TEntities[keyof TEntities], string, string>;
 	const storedRows = (rows: TEntities[keyof TEntities][], state: TState) =>
 		description.normalizeRows?.(rows, state) ?? rows;
 	// Builds the footprints of a converted snapshot from its starting state and its deltas. The rename deltas
@@ -168,18 +157,13 @@ export const convertMigrations = async <
 			walk.next(snapshot);
 			continue;
 		}
-		const header = { version: description.version, dialect: description.dialect, id: snapshot.id } as const;
+		const header = { version: description.version, dialect: description.dialect, id: snapshot.id };
 		const prevIds = prevIdsOf(snapshot);
 		if (prevIds.length === 0) {
 			const state = description.fromEntities(snapshot.ddl);
 			const creates: Delta[] = state.entities.list().map((row) => ({ op: 'create', row }));
-			const base: TSnapshot = {
-				type: 'base',
-				...header,
-				prevIds: [originUUID],
-				footprints: await footprintsOfDeltas(description.fromEntities([]), creates),
-				ddl: state.entities.list(),
-			};
+			const footprints = await footprintsOfDeltas(description.fromEntities([]), creates);
+			const base = baseSnapshot(header, [originUUID], footprints, state.entities.list());
 			converted.set(snapshot.id, base);
 			walk.next(base);
 			continue;
@@ -200,13 +184,7 @@ export const convertMigrations = async <
 		// The diff keeps the names of the starting state. The extra deltas restore the names that the file
 		// stores, because the two can differ after a table rename or in a merge.
 		deltas.push(...delta(to, description.fromEntities(storedRows(snapshot.ddl, to))));
-		const diff: TSnapshot = {
-			type: 'diff',
-			...header,
-			prevIds,
-			footprints: await footprintsOfDeltas(start, deltas),
-			deltas,
-		};
+		const diff = diffSnapshot(header, prevIds, await footprintsOfDeltas(start, deltas), deltas);
 		converted.set(snapshot.id, diff);
 		walk.finish(diff, start);
 	}

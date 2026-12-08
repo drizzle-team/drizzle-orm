@@ -19,7 +19,7 @@ import { cpSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { CommandOutputCliError, errorToEnvelope } from 'src/cli/errors';
 import { normalizeDDL } from 'src/dialects/ddl-canonical';
-import { type PostgresSnapshotV8, snapshotValidator } from 'src/dialects/postgres/snapshot';
+import { type PostgresSnapshotV8, validateSnapshot } from 'src/dialects/postgres/snapshot';
 import { latestVersion } from 'src/dialects/postgres/versions';
 import { expect, test } from 'vitest';
 import { ORIGIN, writeSnapshot } from '../other/check-fixtures';
@@ -108,7 +108,7 @@ test('up converts a linear format 8 history', async () => {
 	]);
 	expect(snapshots.map((it) => it.prevIds)).toStrictEqual([[ORIGIN], [snapshots[0].id], [snapshots[1].id]]);
 	for (const it of snapshots) {
-		expect(snapshotValidator.parse(it).success).toBe(true);
+		expect(validateSnapshot(it).status).toBe('valid');
 		expect(it).not.toHaveProperty('renames');
 	}
 	expectOriginalStates(flow, original);
@@ -511,7 +511,7 @@ const expectConverted = (
 		originals.map((_, idx) => (idx === 0 ? [ORIGIN] : [originals[idx - 1].id])),
 	);
 	for (const [idx, folder] of folders.entries()) {
-		expect(snapshotValidator.parse(snapshots[idx]).success).toBe(true);
+		expect(validateSnapshot(snapshots[idx]).status).toBe('valid');
 		expect(flow.state('main', folder)).toStrictEqual(states[idx]);
 	}
 };

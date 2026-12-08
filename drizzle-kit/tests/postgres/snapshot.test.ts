@@ -1,7 +1,7 @@
 import { normalizeDDL } from 'src/dialects/ddl-canonical';
 import { type Delta, delta } from 'src/dialects/dialect';
 import { createDDL, fromEntities } from 'src/dialects/postgres/ddl';
-import { type PostgresBaseSnapshot, type PostgresSnapshot, snapshotValidator } from 'src/dialects/postgres/snapshot';
+import { type PostgresBaseSnapshot, type PostgresSnapshot, validateSnapshot } from 'src/dialects/postgres/snapshot';
 import { latestVersion } from 'src/dialects/postgres/versions';
 import { reconstruct, startingState } from 'src/migrations/reconstruct';
 import { originUUID } from 'src/utils';
@@ -9,7 +9,7 @@ import { describe, expect, test } from 'vitest';
 import { columnRow } from './migration-flow';
 
 // Verifies `reconstruct` and `startingState` on snapshot histories that the tests build in memory, and
-// `snapshotValidator` on base and diff snapshots. `reconstruct` applies the deltas of each diff snapshot from the
+// `validateSnapshot` on base and diff snapshots. `reconstruct` applies the deltas of each diff snapshot from the
 // base, and a merge applies the history of its other parents on top of its first parent, in folder-name order.
 // The tests also cover the delta rules of a merge, a missing parent, and the time to reconstruct 1000
 // snapshots. The validator must reject malformed deltas, footprints and entity rows.
@@ -288,8 +288,8 @@ describe('reconstruct', () => {
 	});
 });
 
-describe('snapshotValidator', () => {
-	const valid = (it: unknown) => snapshotValidator.parse(it).success;
+describe('validateSnapshot', () => {
+	const valid = (it: object) => validateSnapshot(it).status === 'valid';
 	const users = ddlOf('users', ['id']);
 
 	test('accepts base and diff snapshots', () => {

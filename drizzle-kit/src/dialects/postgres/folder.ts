@@ -1,10 +1,13 @@
 import * as history from '../../migrations/history';
 import { fromEntities } from './ddl';
-import type { PostgresSnapshot } from './snapshot';
+import { type PostgresSnapshot, validateSnapshot } from './snapshot';
+import { latestVersion } from './versions';
 
 export const postgresMigrationDialect = {
 	dialect: 'postgresql',
 	snapshotDialect: 'postgres',
+	version: latestVersion,
+	validate: validateSnapshot,
 	fromEntities,
 } as const satisfies history.MigrationDialect<ReturnType<typeof fromEntities>>;
 
