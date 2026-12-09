@@ -33,16 +33,16 @@ import { migrate as migrateOrmRc6 } from 'ormRc6/aws-data-api/pg/migrator';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import { tests } from '../common';
-import { awsDataApiConfig, awsDataApiTest as test, hostedDataApiConfig, realDataApi } from '../instrumentation';
+import { awsDataApiTest as test, hostedDataApiConfig } from '../instrumentation';
+import { tests as migratorTests } from '../migrator';
 import { usersMigratorTable } from '../schema';
 import { assertSnapshotIsolatesTransaction } from '../snapshot';
 import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from '../unsupported-types';
 import { dataApiRejectedColumns, dataApiReplacements, dataApiTemporalBoundsData } from './all-types';
-import { tests as migratorTests } from './migrator';
 import { dataApiNoLongerUnsupported } from './unsupported';
 
 // Local only: the suite runs on a hosted Aurora cluster and throws without its credentials
-hostedDataApiConfig();
+const credentials = hostedDataApiConfig();
 
 const skips = [
 	// Data API dialect uses `:N` placeholders with type casts instead of `$N`, redefined below
@@ -89,9 +89,25 @@ describe('aws-data-api/pg', () => {
 	migratorTests(test, {
 		migrate,
 		migrateV0: (client, config, database) =>
-			migrateOrm045(drizzleOrm045({ client, database: database!, resourceArn, secretArn }), config),
+			migrateOrm045(
+				drizzleOrm045({
+					client,
+					database: database!,
+					resourceArn: credentials.resourceArn,
+					secretArn: credentials.secretArn,
+				}),
+				config,
+			),
 		migrateV1: (client, config, database) =>
-			migrateOrmRc6(drizzleOrmRc6({ client, database: database!, resourceArn, secretArn }), config),
+			migrateOrmRc6(
+				drizzleOrmRc6({
+					client,
+					database: database!,
+					resourceArn: credentials.resourceArn,
+					secretArn: credentials.secretArn,
+				}),
+				config,
+			),
 	});
 	allTypesWithReplacementsTests(test, {
 		// Data API converts `timestamptz` to UTC dropping the session's offset

@@ -679,52 +679,6 @@ export const prepareAwsDataApi = async (db: string) => {
 	return { client: hostedDataApi().client, ...await prepareHostedDataApiDatabase(db), database: db };
 };
 
-/**
- * Setup queries on a real cluster, through the Data API: the cluster may not be reachable otherwise. Each statement
- * commits on its own, so `create database` works. Only for setup and `push`, whose statements have no params
- */
-const realDataApiQuery = (database: string) => {
-	requireEnv('AWS_DATA_API_RESOURCE_ARN');
-	requireEnv('AWS_DATA_API_SECRET_ARN');
-
-	const { resourceArn, secretArn, ...rdsConfig } = awsDataApiConfig;
-	const client = new RDSDataClient(rdsConfig);
-
-	return async (sql: string, params: any[] = []) => {
-		if (params.length > 0) throw new Error('Setup queries on the real Data API take no params');
-		const res = await client.send(
-			new ExecuteStatementCommand({ resourceArn, secretArn, database, sql, formatRecordsAs: 'JSON' }),
-		);
-		return res.formattedRecords ? JSON.parse(res.formattedRecords) : [];
-	};
-};
-
-/** {@link recreateDatabases} on a real cluster, from its `postgres` database */
-export const recreateRealDataApiDatabases = async (dbs: string[]) => {
-	const query = realDataApiQuery('postgres');
-	for (const db of dbs) {
-		await query(`drop database if exists ${db} with (force)`);
-		await query(`create database ${db}`);
-	}
-};
-
-/** {@link prepareDataApiDatabase} on a real cluster. No `endpoint`: the SDK uses the region's */
-const prepareRealDataApiDatabase = async (db: string) => {
-	const query = realDataApiQuery(db);
-
-	const batch = async (statements: string[]) => {
-		const results = [];
-		for (const statement of statements) results.push(await query(statement));
-		return [results] as any;
-	};
-
-	await query('drop schema if exists public, "mySchema" cascade');
-	await query('create schema public');
-	await query('create schema "mySchema"');
-
-	return { endpoint: undefined, query, batch };
-};
-
 /** A second independent connection to the same database for transaction snapsot tests */
 export interface SnapshotPeer {
 	query: (sql: string) => Promise<any[]>;

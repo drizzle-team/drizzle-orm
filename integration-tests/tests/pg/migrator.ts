@@ -3,7 +3,7 @@ import { execSync } from 'child_process';
 import { createHash } from 'crypto';
 import { Hint } from 'drizzle-kit/cli';
 import { sql } from 'drizzle-orm';
-import { type MigrationConfig, readMigrationFiles } from 'drizzle-orm/migrator';
+import type { MigrationConfig } from 'drizzle-orm/migrator';
 import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/migrator.utils';
 import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { describe, expect, vi } from 'vitest';
@@ -555,10 +555,10 @@ export function tests(
 
 					// double check
 					await expect(migrate(db, migrationConfig)).rejects.toThrow(
-						'we found 1 migrations (ids: 2) in the database that do not match any local migration',
+						'While upgrading your database migrations table we found 1 migrations ([id: 2, created_at: 1735776000999]) in the database that do not match any local migration. A row matches the local migration with the same hash, or the only unused local migration in the same second. This means that some migrations were applied to the database but are missing from the local environment',
 					);
 					await expect(migrate(db, migrationConfig)).rejects.toThrow(
-						'we found 1 migrations (ids: 2) in the database that do not match any local migration',
+						'While upgrading your database migrations table we found 1 migrations ([id: 2, created_at: 1735776000999]) in the database that do not match any local migration. A row matches the local migration with the same hash, or the only unused local migration in the same second. This means that some migrations were applied to the database but are missing from the local environment',
 					);
 
 					// Still the v0 table, with the same rows

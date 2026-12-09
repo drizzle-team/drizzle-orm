@@ -32,12 +32,12 @@ import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import { assertAllTypesBounds, boundsRelations, boundsSchema } from '../all-types';
 import { tests } from '../common';
-import { auroraClientConfig, hostedDataApiConfig, postgresAuroraTest as test, realDataApi } from '../instrumentation';
+import { auroraClientConfig, hostedDataApiConfig, postgresAuroraTest as test } from '../instrumentation';
+import { tests as migratorTests } from '../migrator';
 import { usersMigratorTable } from '../schema';
 import { assertSnapshotIsolatesTransaction } from '../snapshot';
 import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from '../unsupported-types';
 import { dataApiRejectedColumns, dataApiReplacements, dataApiTemporalBoundsData } from './all-types';
-import { tests as migratorTests } from './migrator';
 import { dataApiNoLongerUnsupported } from './unsupported';
 
 // Local only: the suite runs on a hosted Aurora cluster and throws without its credentials

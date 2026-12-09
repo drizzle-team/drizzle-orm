@@ -34,7 +34,7 @@ type OldMigrate = (config: Config) => Effect.Effect<unknown, unknown, any>;
 /** The tests of `migrator.ts`, for the Effect drivers. `testLayer` provides `DB` */
 export function effectMigratorTests(
 	testLayer: Layer.Layer<any, any, never>,
-	{ migrate, migrateV1, rawBatchErrors, skipTests = [] }: {
+	{ migrate, migrateV1, rawBatchErrors }: {
 		migrate: (db: any, config: MigrationConfig) => Effect.Effect<unknown, unknown, any>;
 		/** drizzle-orm 1.0.0-rc.6 */
 		migrateV1?: OldMigrate;
@@ -43,8 +43,6 @@ export function effectMigratorTests(
 		 * `EffectDrizzleQueryError` with the failed query and the `SqlError` in its `Cause` (neon-http)
 		 */
 		rawBatchErrors?: boolean;
-		/** Names of the tests the driver skips, as `skipTests` of `runCommonEffectPgTests` */
-		skipTests?: string[];
 	},
 ) {
 	const generate = (config: GenerateConfig) => Effect.promise(() => generateFiles(config));
@@ -61,10 +59,6 @@ export function effectMigratorTests(
 	});
 
 	it.layer(testLayer)('migrator', (it) => {
-		it.beforeEach(({ task, skip }) => {
-			if (skipTests.includes(task.name)) skip();
-		});
-
 		it.afterEach(() => {
 			rmSync(migrationsFolder, { recursive: true, force: true });
 			rmSync(schemasFolder, { recursive: true, force: true });

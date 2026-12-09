@@ -1,3 +1,4 @@
+import { MigrateError } from '~/errors';
 import type { MigrationMeta } from '~/migrator.utils';
 import type { Query, SQL } from '~/sql/sql.ts';
 
@@ -74,7 +75,7 @@ export function matchMigrationRows<TRow extends { id: unknown; hash: string; cre
 				candidates.length ? `, unused local migrations in the same second: ${candidates.join(', ')}` : ''
 			}]`;
 		});
-		throw new Error(
+		throw new MigrateError(
 			`While upgrading your database migrations table we found ${unmatched.length} migrations (${
 				described.join(', ')
 			}) in the database that do not match any local migration. A row matches the local migration with the same hash, or the only unused local migration in the same second. This means that some migrations were applied to the database but are missing from the local environment`,
