@@ -67,7 +67,7 @@ test.concurrent('generated as callback: add generated constraint to an exisiting
 
 	const st0 = [
 		'ALTER TABLE "users" DROP COLUMN "gen_name";',
-		'ALTER TABLE "users" ADD COLUMN "gen_name" string GENERATED ALWAYS AS ("users"."name" || \'to add\') STORED;',
+		'ALTER TABLE "users" ADD COLUMN "gen_name" string GENERATED ALWAYS AS ("users"."name" || \'to add\') STORED NOT NULL;',
 	];
 	expect(st).toStrictEqual(st0);
 	expect(pst).toStrictEqual(st0);
@@ -208,7 +208,7 @@ test.concurrent('generated as sql: add generated constraint to an exisiting colu
 
 	const st0 = [
 		'ALTER TABLE "users" DROP COLUMN "gen_name";',
-		'ALTER TABLE "users" ADD COLUMN "gen_name" string GENERATED ALWAYS AS ("users"."name" || \'to add\') STORED;',
+		'ALTER TABLE "users" ADD COLUMN "gen_name" string GENERATED ALWAYS AS ("users"."name" || \'to add\') STORED NOT NULL;',
 	];
 	expect(st).toStrictEqual(st0);
 	expect(pst).toStrictEqual(st0);
@@ -352,7 +352,7 @@ test.concurrent('generated as string: add generated constraint to an exisiting c
 
 	const st0 = [
 		'ALTER TABLE "users" DROP COLUMN "gen_name";',
-		'ALTER TABLE "users" ADD COLUMN "gen_name" string GENERATED ALWAYS AS ("users"."name" || \'to add\') STORED;',
+		'ALTER TABLE "users" ADD COLUMN "gen_name" string GENERATED ALWAYS AS ("users"."name" || \'to add\') STORED NOT NULL;',
 	];
 	expect(st).toStrictEqual(st0);
 	expect(pst).toStrictEqual(st0);
@@ -492,4 +492,59 @@ test.concurrent.for(
 		`ALTER TABLE "cats" ADD CONSTRAINT "cats_ownerId_owners_id_fkey" FOREIGN KEY ("ownerId") REFERENCES "owners"("id")${action};`,
 	]);
 	expect((await push({ db, to })).sqlStatements).toStrictEqual([]);
+});
+
+// The expressions are written in the form that the database prints, because push skips a generated column
+// whose expression is printed in another form.
+test.concurrent('a not null generated column added to an existing table gets NOT NULL', async ({ db }) => {
+	const from = { users: cockroachTable('users', { name: text() }) };
+	const to = {
+		users: cockroachTable('users', { name: text(), nameLower: text().notNull().generatedAlwaysAs(sql`lower(name)`) }),
+	};
+
+	const { sqlStatements: st } = await diff(from, to, []);
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to });
+
+	const st0 = ['ALTER TABLE "users" ADD COLUMN "nameLower" string GENERATED ALWAYS AS (lower(name)) STORED NOT NULL;'];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+	await expect(db.query(`INSERT INTO "users" ("name") VALUES (NULL);`)).rejects.toThrow();
+});
+
+test.concurrent('a generated column that becomes not null gets SET NOT NULL', async ({ db }) => {
+	const from = {
+		users: cockroachTable('users', { name: text(), nameLower: text().generatedAlwaysAs(sql`lower(name)`) }),
+	};
+	const to = {
+		users: cockroachTable('users', { name: text(), nameLower: text().notNull().generatedAlwaysAs(sql`lower(name)`) }),
+	};
+
+	const { sqlStatements: st } = await diff(from, to, []);
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to });
+
+	const st0 = ['ALTER TABLE "users" ALTER COLUMN "nameLower" SET NOT NULL;'];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+	await expect(db.query(`INSERT INTO "users" ("name") VALUES (NULL);`)).rejects.toThrow();
+});
+
+test.concurrent('a nullable column that becomes a not null generated column gets NOT NULL one time', async ({ db }) => {
+	const from = { users: cockroachTable('users', { name: text(), nameLower: text() }) };
+	const to = {
+		users: cockroachTable('users', { name: text(), nameLower: text().notNull().generatedAlwaysAs(sql`lower(name)`) }),
+	};
+
+	const { sqlStatements: st } = await diff(from, to, []);
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to });
+
+	const st0 = [
+		'ALTER TABLE "users" DROP COLUMN "nameLower";',
+		'ALTER TABLE "users" ADD COLUMN "nameLower" string GENERATED ALWAYS AS (lower(name)) STORED NOT NULL;',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+	await expect(db.query(`INSERT INTO "users" ("name") VALUES (NULL);`)).rejects.toThrow();
 });

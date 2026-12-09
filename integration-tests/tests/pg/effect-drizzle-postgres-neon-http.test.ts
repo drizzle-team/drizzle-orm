@@ -50,7 +50,7 @@ import { usersMigratorTable } from './schema';
 
 /**
  * The databases the tests take turns on, one test at a time each: `db10`-`db14` of `provideForNetlifyDb` (their
- * per-driver counterparts on the local proxy), five slots like every other Neon suite's. `test:neon` runs it's suites
+ * per-driver counterparts on the local proxy), five slots like every other Neon suite's. `test:neon` runs its suites
  * one file at a time and this file after `netlify-db.test.ts`, so no other suite uses them meanwhile
  */
 const DATABASES = neonPoolDatabases(['db10', 'db11', 'db12', 'db13', 'db14'], process.env['NEON_CONNECTION_STRING']);
@@ -69,7 +69,7 @@ const relations = defineRelations({ usersTable, postsTable }, (r) => ({
 	usersTable: { posts: r.many.postsTable() },
 	postsTable: { owner: r.one.usersTable({ from: r.postsTable.ownerId, to: r.usersTable.id }) },
 }));
-/** A post whose owner does not exist: fails it's foreign key */
+/** A post whose owner does not exist: fails its foreign key */
 const orphanPost = { id: 1, content: 'orphan', ownerId: 9999 };
 
 const createDB = <
@@ -79,8 +79,7 @@ const createDB = <
 >(
 	schema: TSchema,
 	relationsOf: (helpers: RelationsBuilder<TTables>) => TConfig,
-	useJitMappers?: boolean,
-) => PostgresNeonHttpDrizzle.makeWithDefaults({ relations: defineRelations(schema, relationsOf), jit: useJitMappers });
+) => PostgresNeonHttpDrizzle.makeWithDefaults({ relations: defineRelations(schema, relationsOf) });
 
 /** The messages along an error's `reason` / `cause` chain */
 const errorMessages = (error: unknown): string => {
@@ -142,7 +141,7 @@ const provideDatabase = () =>
 		return createProvider(prepared);
 	})();
 
-/** A database of the pool for the scope of a test, it's schemas recreated */
+/** A database of the pool for the scope of a test, its schemas recreated */
 const database = Effect.acquireRelease(
 	Effect.promise(async () => (await provideDatabase())()),
 	(taken) => Effect.sync(() => taken.release()),
@@ -169,6 +168,31 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 	push,
 	// No interactive transactions, and no session to set a time zone in
 	skipTests: [
+		// Rows are mapped by driver-side shapes, drivers have no `jit` option
+		'Mappers: - correct mappers enabled',
+		"No nullification on non-joined table's all-null object - Jit mappers",
+		'Cross-table group never nullified - Jit mappers',
+		'SQL field groups are never nullified - Jit mappers',
+		'Nullify all-null group from from nullable join - Jit mappers',
+		"Don't disregard added SQL field during join nullification - Jit mappers",
+		'Mappers: deep nullification - Jit mappers',
+		'Mappers: simple select - no rows - Jit mappers',
+		'Mappers: select - nothing to decode - text - Jit mappers',
+		'Mappers: select - nothing to decode - null - Jit mappers',
+		'Mappers: insert returning all + select + update returning + delete returning - Jit mappers',
+		'Mappers: select complex selections - Jit mappers',
+		'Mappers: relational - Jit mappers',
+		'Mappers - JsonObject: field kinds - Jit mappers',
+		'Mappers - JsonObject: join nullability - Jit mappers',
+		'Mappers - JsonObject: automatic selection - Jit mappers',
+		'Mappers: SQL fields of joined subquery are nullable with it - Jit mappers',
+		'Mappers: nullability of nested selections - Jit mappers',
+		'Mappers - JsonObject: selection from subquery - Jit mappers',
+		'Mappers - JsonObject: selection from $with subquery - Jit mappers',
+		'Mappers - JsonObject: joined subquery - Jit mappers',
+		'Mappers - JsonArray: field kinds - Jit mappers',
+		'Mappers - JsonArray: subqueries - Jit mappers',
+		'Column as decoder applies codecs - Jit mappers',
 		'transaction',
 		'transaction rollback',
 		'nested transaction',

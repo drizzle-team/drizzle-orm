@@ -21,7 +21,6 @@ cd "$(dirname "$0")/../../integration-tests"
 # carry DRIZZLE_TEST_DB_PREFIX (compose/ports.sh); empty elsewhere.
 : "${PG_CONNECTION_STRING:=postgres://postgres:postgres@$(drizzle_addr postgres postgres 5432 "$DRIZZLE_PORT_POSTGRES")/${DRIZZLE_TEST_DB_PREFIX}drizzle}"
 : "${PG_HTTP_GATEWAY_URL:=http://$(drizzle_addr postgres-http-gateway postgres-http-gateway 8080 "$DRIZZLE_PORT_HTTP_GATEWAY")/query}"
-: "${AWS_DATA_API_URL:=http://$(drizzle_addr aws-data-api aws-data-api 80 "$DRIZZLE_PORT_AWS_DATA_API")}"
 : "${PG_VECTOR_CONNECTION_STRING:=postgres://postgres:postgres@$(drizzle_addr postgres-vector postgres-vector 5432 "$DRIZZLE_PORT_VECTOR")/${DRIZZLE_TEST_DB_PREFIX}drizzle}"
 : "${PG_POSTGIS_CONNECTION_STRING:=postgres://postgres:postgres@$(drizzle_addr postgres-postgis postgres-postgis 5432 "$DRIZZLE_PORT_POSTGIS")/${DRIZZLE_TEST_DB_PREFIX}drizzle}"
 : "${PG18_URL:=postgres://postgres:postgres@$(drizzle_addr postgres18 postgres 5432 "$DRIZZLE_PORT_POSTGRES18")/drizzle}"
@@ -40,7 +39,7 @@ cd "$(dirname "$0")/../../integration-tests"
 # Dates in UTC, as on GitHub-hosted runners: drivers that send local time (tedious for SQL Server) put boundary
 # values such as 9999-12-31T23:59:59.997Z out of the type's range on a machine ahead of UTC.
 export TZ=UTC
-export PG_CONNECTION_STRING PG_HTTP_GATEWAY_URL AWS_DATA_API_URL PG_VECTOR_CONNECTION_STRING PG_POSTGIS_CONNECTION_STRING \
+export PG_CONNECTION_STRING PG_HTTP_GATEWAY_URL PG_VECTOR_CONNECTION_STRING PG_POSTGIS_CONNECTION_STRING \
 	PG18_URL PG17_URL PG16_URL POSTGIS_URL MYSQL_CONNECTION_STRING PLANETSCALE_CONNECTION_STRING LIBSQL_URL \
 	COCKROACH_CONNECTION_STRING MSSQL_CONNECTION_STRING TEST_CONFIG_PATH_PREFIX
 

@@ -2,6 +2,8 @@ import type {
 	SelectedFields as SelectedFieldsBase,
 	SelectedFieldsFlat as SelectedFieldsFlatBase,
 	SelectedFieldsOrdered as SelectedFieldsOrderedBase,
+	SelectedFieldsReturning as SelectedFieldsReturningBase,
+	SelectedFieldsReturningNested as SelectedFieldsReturningNestedBase,
 } from '~/operations.ts';
 import type { PgColumn } from '~/pg-core/columns/index.ts';
 import type { PgTable, PgTableWithColumns } from '~/pg-core/table.ts';
@@ -17,6 +19,7 @@ import type {
 	JoinNullability,
 	JoinType,
 	MapColumnsToTableAlias,
+	MapSelectionToAlias,
 	SelectMode,
 	SelectResult,
 	SetOperator,
@@ -47,14 +50,14 @@ export type BuildAliasTable<TTable extends PgTable | View, TAlias extends string
 	: TTable extends PgMaterializedView ? PgMaterializedViewWithSelection<
 			UpdateViewConfig<TTable['_'], {
 				name: TAlias;
-				selectedFields: MapColumnsToTableAlias<TTable['_']['selectedFields'], TAlias, 'pg'>;
+				selectedFields: MapSelectionToAlias<TTable['_']['selectedFields'], TAlias, 'pg'>;
 				isAlias: true;
 			}>
 		>
 	: TTable extends View ? PgViewWithSelection<
 			UpdateViewConfig<TTable['_'], {
 				name: TAlias;
-				selectedFields: MapColumnsToTableAlias<TTable['_']['selectedFields'], TAlias, 'pg'>;
+				selectedFields: MapSelectionToAlias<TTable['_']['selectedFields'], TAlias, 'pg'>;
 				isAlias: true;
 			}>
 		>
@@ -164,6 +167,10 @@ export type PgSelectCrossJoinFn<
 
 export type SelectedFieldsFlat = SelectedFieldsFlatBase<PgColumn>;
 
+export type SelectedFieldsReturning = SelectedFieldsReturningBase<PgColumn>;
+
+export type SelectedFieldsReturningNested = SelectedFieldsReturningNestedBase<PgColumn, PgTable>;
+
 export type SelectedFields = SelectedFieldsBase<PgColumn, PgTable>;
 
 export type SelectedFieldsOrdered = SelectedFieldsOrderedBase<PgColumn>;
@@ -186,7 +193,7 @@ export type LockConfig =
 	});
 
 export interface PgSelectHKTBase {
-	/** How the builder's runtime wraps it's results */
+	/** How the builder's runtime wraps its results */
 	runtime: QueryRuntimeHKT;
 	tableName: string | undefined;
 	selection: unknown;

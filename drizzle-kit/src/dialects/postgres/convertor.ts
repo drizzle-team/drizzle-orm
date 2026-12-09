@@ -21,7 +21,7 @@ export const convertor = <
 };
 
 const createSchemaConvertor = convertor('create_schema', (st) => {
-	return `CREATE SCHEMA "${st.name}";\n`;
+	return `CREATE SCHEMA${st.ifNotExists ? ' IF NOT EXISTS' : ''} "${st.name}";\n`;
 });
 
 const dropSchemaConvertor = convertor('drop_schema', (st) => {
@@ -252,7 +252,7 @@ const moveTableConvertor = convertor('move_table', (st) => {
 });
 
 const addColumnConvertor = convertor('add_column', (st) => {
-	const { schema, table, name, identity, generated } = st.column;
+	const { schema, table, name, identity } = st.column;
 	const column = st.column;
 
 	const primaryKeyStatement = st.isPK ? ' PRIMARY KEY' : '';
@@ -274,7 +274,7 @@ const addColumnConvertor = convertor('add_column', (st) => {
 
 	const isSerial = isSerialType(column.type);
 
-	const notNullStatement = column.notNull && !identity && !generated && !isSerial && !st.isCompositePK
+	const notNullStatement = column.notNull && !identity && !isSerial && !st.isCompositePK
 		? ' NOT NULL'
 		: '';
 

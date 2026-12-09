@@ -31,7 +31,7 @@ export interface PgEffectPreparedQuery<
 	T extends PreparedQueryConfig,
 	TEffectHKT extends QueryEffectHKTBase = QueryEffectHKTBase,
 > {
-	/** Runs the query with values for it's placeholders. A failed query fails with an `EffectDrizzleQueryError` */
+	/** Runs the query with values for its placeholders. A failed query fails with an `EffectDrizzleQueryError` */
 	execute(placeholderValues?: Record<string, unknown>): QueryEffectKind<TEffectHKT, T['execute']>;
 }
 
@@ -60,7 +60,7 @@ export class PgEffectPreparedQuery<
 	}
 
 	/**
-	 * Pairs this query with values for it's placeholders without running it: the lazy counterpart of
+	 * Pairs this query with values for its placeholders without running it: the lazy counterpart of
 	 * {@link execute}. Nothing is sent until the result is run as an item of `batch`, `pipeline` or `parallel`
 	 * of the `drizzle-orm/postgres/effect` driver, which runs it under this query's statement name:
 	 *
@@ -76,7 +76,7 @@ export class PgEffectPreparedQuery<
 }
 
 /**
- * A prepared query paired with values for it's placeholders, not run yet:
+ * A prepared query paired with values for its placeholders, not run yet:
  *
  * ```ts
  * const getUser = db.select().from(users).where(eq(users.id, sql.placeholder('id'))).prepare('get_user');

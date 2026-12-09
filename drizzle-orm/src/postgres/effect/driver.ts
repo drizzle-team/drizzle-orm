@@ -7,12 +7,11 @@ import { EffectLogger } from '~/effect-core/index.ts';
 import { entityKind } from '~/entity.ts';
 import { PgDialect } from '~/pg-core/dialect.ts';
 import { PgEffectDatabase } from '~/pg-core/effect/db.ts';
-import type { EffectDrizzlePgConfig } from '~/pg-core/effect/utils.ts';
 import type { PgTransactionConfig } from '~/pg-core/session.ts';
 import type { PgTable } from '~/pg-core/table.ts';
 import type { PostgresBatchOptions, PostgresBulkInsertValue, PostgresBulkUpdateValue } from '~/postgres/session.ts';
+import type { EffectDrizzlePostgresConfig } from '~/postgres/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
 import { postgresCodecs } from './codecs.ts';
 import {
 	type EffectPostgresBatchItem,
@@ -49,7 +48,7 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
 	 * Runs multiple queries at once in a transaction, as the async driver's `batch` does: one round trip on one pooled
 	 * connection
 	 *
-	 * A failing query fails the batch with it's `EffectDrizzleQueryError` and rolls back the entire batch. An error of
+	 * A failing query fails the batch with its `EffectDrizzleQueryError` and rolls back the entire batch. An error of
 	 * no query - a failed connection, the snapshot import, a deferred constraint at COMMIT - fails it with an `SqlError`
 	 *
 	 * Takes query builders, prepared queries, and prepared queries with bound placeholder values. Prepared items run
@@ -114,7 +113,7 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
 	/**
 	 * Runs queries concurrently, fanned out across pooled connections, without a transaction
 	 *
-	 * Never fails because of a failing query: each gives it's own `Result`
+	 * Never fails because of a failing query: each gives its own `Result`
 	 *
 	 * Failing query does not stop or roll back the others
 	 *
@@ -194,7 +193,7 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
  * Use `DefaultServices` to provide the default (no-op) logger implementation.
  *
  * Every transport provides the same `DrizzlePostgresClient` service, so `make` is the same for all of them: only the
- * client's layer differs. Each transport's layer is in an entry point of it's own, so importing this one loads no
+ * client's layer differs. Each transport's layer is in an entry point of its own, so importing this one loads no
  * other transport, and no PGlite.
  *
  * @example Node, Bun, Deno, Cloudflare Workers: the client of this entry point dials with the runtime's sockets
@@ -218,7 +217,7 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
  * );
  * ```
  *
- * @example Neon over it's WebSocket proxy: prepared statements, pipelining and interactive transactions, as over TCP
+ * @example Neon over its WebSocket proxy: prepared statements, pipelining and interactive transactions, as over TCP
  * ```ts
  * import * as PostgresDrizzle from 'drizzle-orm/postgres/effect';
  * import { DrizzlePostgresClient } from 'drizzle-orm/postgres/client/effect/neon-ws';
@@ -276,14 +275,13 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
 export const make = Effect.fn('PostgresDrizzle.make')(
 	function*<
 		TRelations extends AnyRelations = EmptyRelations,
-	>(config: EffectDrizzlePgConfig<TRelations> = {}) {
+	>(config: EffectDrizzlePostgresConfig<TRelations> = {}) {
 		const client = yield* Client.DrizzlePostgresClient;
 		const logger = yield* EffectLogger;
 
 		const codecs = config.codecs ?? postgresCodecs;
 		const dialect = new PgDialect({
 			codecs,
-			useJitMappers: jitCompatCheck(config.jit),
 			shapeGenerator: createShapeGenerator(codecs),
 		});
 
@@ -303,4 +301,4 @@ export const make = Effect.fn('PostgresDrizzle.make')(
  */
 export const makeWithDefaults = <
 	TRelations extends AnyRelations = EmptyRelations,
->(config: EffectDrizzlePgConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));
+>(config: EffectDrizzlePostgresConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));

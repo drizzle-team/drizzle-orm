@@ -173,7 +173,7 @@ const moveTableConvertor = convertor('move_table', (st) => {
 });
 
 const addColumnConvertor = convertor('add_column', (st) => {
-	const { schema, table, name, identity, generated } = st.column;
+	const { schema, table, name, identity } = st.column;
 	const column = st.column;
 
 	const tableNameWithSchema = schema !== 'public' ? `"${schema}"."${table}"` : `"${table}"`;
@@ -189,7 +189,7 @@ const addColumnConvertor = convertor('add_column', (st) => {
 	let fixedType = `${schemaPrefix}${type}${'[]'.repeat(column.dimensions)}`;
 
 	// unlike postgres cockroach requires explicit not null columns for pk
-	const notNullStatement = column.notNull && !identity && !generated ? ' NOT NULL' : '';
+	const notNullStatement = column.notNull && !identity ? ' NOT NULL' : '';
 
 	const identityStatement = identity
 		? ` GENERATED ${identity.type === 'always' ? 'ALWAYS' : 'BY DEFAULT'} AS IDENTITY (${

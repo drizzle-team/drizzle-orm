@@ -64,7 +64,7 @@ export type EffectPostgresBatchItem =
 	| PgEffectPreparedQuery<any, any>
 	| PgEffectBoundQuery<any, any>;
 
-/** What one {@link EffectPostgresBatchItem} gives, the same value running it on it's own would give. */
+/** What one {@link EffectPostgresBatchItem} gives, the same value running it on its own would give. */
 export type EffectPostgresBatchItemResult<TItem> = TItem extends { readonly _: { readonly result: infer TResult } }
 	? TResult
 	: TItem extends { readonly prepared: { execute(...args: any[]): Effect.Effect<infer TResult, any, any> } } ? TResult
@@ -80,7 +80,7 @@ export type EffectPostgresBatchResponseWithMetrics<T extends readonly EffectPost
 	& EffectPostgresBatchResponse<T>
 	& { metrics: BatchMetrics };
 
-/** One Result per statement of a `pipeline` or `parallel`: it's value, or the error it failed with */
+/** One Result per statement of a `pipeline` or `parallel`: its value, or the error it failed with */
 export type EffectPostgresSettledBatchResponse<T extends readonly EffectPostgresBatchItem[]> = {
 	[K in keyof T]: Result.Result<EffectPostgresBatchItemResult<T[K]>, EffectDrizzleQueryError>;
 };
@@ -88,7 +88,7 @@ export type EffectPostgresSettledBatchResponse<T extends readonly EffectPostgres
 export type EffectPostgresPipelineResponse<T extends readonly EffectPostgresBatchItem[]> =
 	EffectPostgresSettledBatchResponse<T>;
 
-/** The Effect that runs an item of `parallel`, as it would run on it's own: under it's statement name, with it's bound values */
+/** The Effect that runs an item of `parallel`, as it would run on its own: under its statement name, with its bound values */
 function itemEffect(item: EffectPostgresBatchItem): Effect.Effect<unknown, EffectDrizzleQueryError> {
 	const effect = is(item, PgEffectBoundQuery)
 		? item.prepared.execute(item.placeholderValues)
@@ -195,7 +195,7 @@ export class EffectPostgresSession<
 		});
 	}
 
-	/** A query's error, with the driver's error as an `SqlError`, as a query run on it's own gives it */
+	/** A query's error, with the driver's error as an `SqlError`, as a query run on its own gives it */
 	private queryError(
 		prepared: PostgresMultiPrepared,
 		cause: unknown,
@@ -238,7 +238,7 @@ export class EffectPostgresSession<
 	}
 
 	/**
-	 * Non-atomic: pipelines all queries on a single pooled connection, each in it's own autocommit
+	 * Non-atomic: pipelines all queries on a single pooled connection, each in its own autocommit
 	 *
 	 * Never fails on a query failure: one Result per query, in input order. Fails with an `SqlError` when there is no
 	 * connection to run them on
@@ -268,10 +268,10 @@ export class EffectPostgresSession<
 	}
 
 	/**
-	 * Non-atomic: fans queries out across pooled connections concurrently. Inside a transaction the queries share it's
+	 * Non-atomic: fans queries out across pooled connections concurrently. Inside a transaction the queries share its
 	 * connection, so they run one at a time
 	 *
-	 * A failing query does not fail the others: each gives it's own `Result`, in input order
+	 * A failing query does not fail the others: each gives its own `Result`, in input order
 	 */
 	parallel(
 		queries: readonly EffectPostgresBatchItem[],

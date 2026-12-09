@@ -19,7 +19,6 @@ import type { SQLiteViewBase } from './view-base.ts';
 type AnyConstructor = new(...args: any[]) => any;
 
 /**
- * @internal
  * The builder classes of a runtime, which a {@link SQLiteDatabase}'s methods construct: `SQLiteAsync*` classes resolve
  * as Promises (`SQLiteSync*` ones also run synchronously), `SQLiteEffect*` ones run as Effects
  */
@@ -34,8 +33,8 @@ export interface SQLiteDatabaseBuilders {
 }
 
 /**
- * A database of every runtime. it's methods are written once, over the runtime's {@link SQLiteDatabaseBuilders}: each
- * runtime's database narrows their types to it's own builders (`SQLiteAsyncDatabase`, `SQLiteEffectDatabase`)
+ * A database of every runtime. Its methods are written once, over the runtime's {@link SQLiteDatabaseBuilders}: each
+ * runtime's database narrows their types to its own builders (`SQLiteAsyncDatabase`, `SQLiteEffectDatabase`)
  */
 export abstract class SQLiteDatabase<
 	// oxlint-disable-next-line no-unused-vars
@@ -197,7 +196,7 @@ export abstract class SQLiteDatabase<
 	/**
 	 * @internal
 	 * What a raw query (`run`, `all`, `get`, `values`) gives: the runtime's raw builder, which runs the prepared query
-	 * with it's `method` when awaited or yielded. Sync drivers' databases override it to run the query right away
+	 * with its `method` when awaited or yielded. Sync drivers' databases override it to run the query right away
 	 */
 	protected wrapRaw(prepared: SQLitePreparedQuery, sequel: SQL, builtQuery: Query, _method: SQLiteExecuteMethod) {
 		return new this.builders.raw(prepared, sequel, builtQuery);

@@ -1,4 +1,10 @@
-import { ExecuteStatementCommand, RDSDataClient } from '@aws-sdk/client-rds-data';
+import {
+	BeginTransactionCommand,
+	CommitTransactionCommand,
+	ExecuteStatementCommand,
+	RDSDataClient,
+	RollbackTransactionCommand,
+} from '@aws-sdk/client-rds-data';
 import { neon, neonConfig, type NeonQueryFunction, Pool as NeonPool } from '@neondatabase/serverless';
 
 import { createPool as createPostgresPool } from '@drizzle-team/postgres';
@@ -562,77 +568,115 @@ export const prepareNetlifyDb = async (name: string) => {
 };
 
 /**
- * `AWS_DATA_API_REAL=true`: the aws-data-api and postgres/aurora tests (Promise and Effect) run on a real Aurora cluster (`AWS_DATA_API_RESOURCE_ARN`,
- * `AWS_DATA_API_SECRET_ARN`) through the Data API alone. Otherwise on local-data-api (compose/aws-data-api.yml), which
- * sits on the Postgres of `PG_CONNECTION_STRING`, so the setup goes there directly
+ * The hosted Aurora cluster the Data API suites (`tests/pg/aurora`: `aws-data-api/pg`, `postgres/aurora`,
+ * `postgres/effect/aurora`) run on, local only for now. The cluster is reachable only through the Data API itself, so
+ * databases, schemas and snapshot peers are all set up with Data API calls. Throws without the credentials
  */
-export const realDataApi = process.env['AWS_DATA_API_REAL'] === 'true';
+export const hostedDataApiConfig = () => {
+	const hint = 'Data API suites run on a hosted Aurora cluster, see integration-tests/.env.example';
 
-export const awsDataApiConfig = realDataApi
-	? {
-		resourceArn: process.env['AWS_DATA_API_RESOURCE_ARN']!,
-		secretArn: process.env['AWS_DATA_API_SECRET_ARN']!,
+	return {
+		resourceArn: requireEnv('AURORA_RESOURCE_ARN', hint),
+		secretArn: requireEnv('AURORA_SECRET_ARN', hint),
+		region: requireEnv('AURORA_REGION', hint),
 		credentials: {
-			accessKeyId: process.env['AWS_ACCESS_KEY']!,
-			secretAccessKey: process.env['AWS_SECRET_ACCESS_KEY']!,
+			accessKeyId: requireEnv('AURORA_ACCESS_KEY', hint),
+			secretAccessKey: requireEnv('AURORA_SECRET_ACCESS_KEY', hint),
 		},
-	}
-	: {
-		resourceArn: 'arn:aws:rds:us-east-1:123456789012:cluster:dummy',
-		secretArn: 'arn:aws:secretsmanager:us-east-1:123456789012:secret:dummy',
-		region: 'us-east-1',
-		credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
 	};
-
-const prepareDataApiDatabase = async (db: string) => {
-	const endpoint = requireEnv('AWS_DATA_API_URL');
-
-	const url = new URL(process.env['PG_CONNECTION_STRING']!);
-	url.pathname = `/${db}`;
-
-	const admin = new ClientNodePostgres(url.toString());
-	await admin.connect();
-
-	await admin.query('drop schema if exists public, "mySchema" cascade;');
-	await admin.query('create schema public');
-	await admin.query('create schema "mySchema";');
-
-	const query = async (sql: string, params: any[] = []) => {
-		const res = await admin.query(sql, params);
-		return res.rows;
-	};
-
-	const batch = async (statements: string[]) => {
-		return Promise.all(statements.map((x) => admin.query(x))).then((results) => [results] as any);
-	};
-
-	return { endpoint, query, batch };
 };
 
 export const prepareAurora = async (db: string) => {
-	const { endpoint, query, batch } = await (realDataApi ? prepareRealDataApiDatabase(db) : prepareDataApiDatabase(db));
-	const client = createAuroraClient({ ...awsDataApiConfig, database: db, endpoint });
-	// local-data-api opens its connection to a database on first use, which takes long enough to break timing assertions
-	await client.query('select 1');
+	const { query, batch } = await prepareHostedDataApiDatabase(db);
+	const client = createAuroraClient(auroraClientConfig(db));
 
 	return { client, query, batch, database: db };
 };
 
-export const prepareAwsDataApi = async (db: string) => {
-	const { endpoint, query, batch } = await (realDataApi ? prepareRealDataApiDatabase(db) : prepareDataApiDatabase(db));
-	const { resourceArn: _, secretArn: __, ...rdsConfig } = awsDataApiConfig;
-	const client = new RDSDataClient({ ...rdsConfig, endpoint });
-	// local-data-api opens its connection to a database on first use, which takes long enough to break timing assertions
-	await client.send(
-		new ExecuteStatementCommand({
-			resourceArn: awsDataApiConfig.resourceArn,
-			secretArn: awsDataApiConfig.secretArn,
-			database: db,
-			sql: 'select 1',
-		}),
-	);
+/** `@drizzle-team/postgres/aurora` client config for a database of the hosted cluster */
+export const auroraClientConfig = (database: string) => ({ ...hostedDataApiConfig(), database });
 
-	return { client, query, batch, database: db };
+const awsDataApiArns = () => {
+	const { resourceArn, secretArn } = hostedDataApiConfig();
+	return { resourceArn, secretArn };
+};
+
+let hostedDataApiClient: RDSDataClient | undefined;
+const hostedDataApi = () => {
+	const { resourceArn, secretArn, ...rdsConfig } = hostedDataApiConfig();
+	hostedDataApiClient ??= new RDSDataClient(rdsConfig);
+	return { client: hostedDataApiClient, resourceArn, secretArn };
+};
+
+const hostedDataApiStatement = async (sql: string, database?: string, transactionId?: string): Promise<any[]> => {
+	const { client, resourceArn, secretArn } = hostedDataApi();
+	// A paused serverless cluster rejects statements while it resumes
+	for (let attempt = 0;; attempt++) {
+		try {
+			const res = await client.send(
+				new ExecuteStatementCommand({ resourceArn, secretArn, database, transactionId, sql, formatRecordsAs: 'JSON' }),
+			);
+			return res.formattedRecords ? JSON.parse(res.formattedRecords) : [];
+		} catch (e: any) {
+			if (e?.name !== 'DatabaseResumingException' || attempt >= 12) throw e;
+			await new Promise((r) => setTimeout(r, 5000));
+		}
+	}
+};
+
+export const recreateHostedDataApiDatabases = async (dbs: string[]) => {
+	for (const db of dbs) {
+		await hostedDataApiStatement(`drop database if exists ${db} with (force)`);
+		await hostedDataApiStatement(`create database ${db}`);
+	}
+};
+
+const prepareHostedDataApiDatabase = async (db: string) => {
+	await hostedDataApiStatement('create schema "mySchema"', db);
+
+	const query = async (sql: string, params: any[] = []) => {
+		if (params.length) throw new Error('Hosted Data API kit queries take no params');
+		return hostedDataApiStatement(sql, db);
+	};
+	const batch = async (statements: string[]) => {
+		return Promise.all(statements.map((x) => hostedDataApiStatement(x, db))).then((results) => [results] as any);
+	};
+
+	return { query, batch };
+};
+
+/** A Data API transaction pins a connection, standing in for a second session in snapshot tests */
+export const openHostedDataApiPeer = (database: string): SnapshotPeer => {
+	const { client, resourceArn, secretArn } = hostedDataApi();
+	let transactionId: string | undefined;
+
+	return {
+		query: async (sql) => {
+			const begin = /^begin\b\s*(.*)$/is.exec(sql);
+			if (begin) {
+				({ transactionId } = await client.send(
+					new BeginTransactionCommand({ resourceArn, secretArn, database }),
+				));
+				if (begin[1]) await hostedDataApiStatement(`set transaction ${begin[1]}`, database, transactionId);
+				return [];
+			}
+			if (/^commit\b/i.test(sql)) {
+				const id = transactionId;
+				transactionId = undefined;
+				if (id) await client.send(new CommitTransactionCommand({ resourceArn, secretArn, transactionId: id }));
+				return [];
+			}
+			return hostedDataApiStatement(sql, database, transactionId);
+		},
+		close: async () => {
+			if (!transactionId) return;
+			await client.send(new RollbackTransactionCommand({ resourceArn, secretArn, transactionId }));
+		},
+	};
+};
+
+export const prepareAwsDataApi = async (db: string) => {
+	return { client: hostedDataApi().client, ...await prepareHostedDataApiDatabase(db), database: db };
 };
 
 /**
@@ -689,6 +733,9 @@ export interface SnapshotPeer {
 
 const openPeer = async (vendor: Vendor, database: string | undefined): Promise<SnapshotPeer | undefined> => {
 	if (vendor === 'pglite' || vendor === 'postgres-pglite' || database === undefined) return undefined;
+	if (vendor === 'aws-data-api' || vendor === 'aurora') {
+		return openHostedDataApiPeer(database);
+	}
 
 	const hosted = vendor === 'neon-serverless' || vendor === 'netlify-db' || vendor === 'postgres-neon-ws'
 		|| vendor === 'postgres-neon-http';
@@ -863,14 +910,14 @@ export const recreateDatabases = async (dbs: string[]) => {
 
 export const provideForAurora = async () => {
 	const dbs = ['db30', 'db31', 'db32', 'db33', 'db34'].map(testDatabase);
-	await (realDataApi ? recreateRealDataApiDatabases(dbs) : recreateDatabases(dbs));
+	await recreateHostedDataApiDatabases(dbs);
 
 	return createProvider(await prepareSequentially(dbs, prepareAurora));
 };
 
 export const provideForAwsDataApi = async () => {
 	const dbs = ['db35', 'db36', 'db37', 'db38', 'db39'].map(testDatabase);
-	await (realDataApi ? recreateRealDataApiDatabases(dbs) : recreateDatabases(dbs));
+	await recreateHostedDataApiDatabases(dbs);
 
 	return createProvider(await prepareSequentially(dbs, prepareAwsDataApi));
 };
@@ -1018,8 +1065,7 @@ const testFor = (vendor: Vendor) => {
 					? drizzleAwsDataApi({
 						client: kit.client as any,
 						database: kit.database!,
-						resourceArn: awsDataApiConfig.resourceArn,
-						secretArn: awsDataApiConfig.secretArn,
+						...awsDataApiArns(),
 						relations,
 					})
 					: vendor === 'http'
@@ -1074,14 +1120,13 @@ const testFor = (vendor: Vendor) => {
 					const relations = cb ? defineRelations(schema, cb) : defineRelations(schema);
 
 					if (vendor === 'aurora') {
-						return drizzleAurora({ client: kit.client as any, relations, jit: useJitMappers, paramsInErrors });
+						return drizzleAurora({ client: kit.client as any, relations, paramsInErrors });
 					}
 					if (vendor === 'aws-data-api') {
 						return drizzleAwsDataApi({
 							client: kit.client as any,
 							database: kit.database!,
-							resourceArn: awsDataApiConfig.resourceArn,
-							secretArn: awsDataApiConfig.secretArn,
+							...awsDataApiArns(),
 							relations,
 							jit: useJitMappers,
 							paramsInErrors,
@@ -1091,7 +1136,6 @@ const testFor = (vendor: Vendor) => {
 						return drizzlePostgresNeonWs({
 							client: kit.client as any,
 							relations,
-							jit: useJitMappers,
 							paramsInErrors,
 						});
 					}
@@ -1099,12 +1143,11 @@ const testFor = (vendor: Vendor) => {
 						return drizzlePostgresNeonHttp({
 							client: kit.client as any,
 							relations,
-							jit: useJitMappers,
 							paramsInErrors,
 						});
 					}
 					if (vendor === 'http') {
-						return drizzleHttp({ client: kit.client as any, relations, jit: useJitMappers, paramsInErrors });
+						return drizzleHttp({ client: kit.client as any, relations, paramsInErrors });
 					}
 					if (vendor === 'neon-http') {
 						return drizzleNeonHttp({ client: kit.client, relations, jit: useJitMappers, paramsInErrors });
@@ -1119,7 +1162,6 @@ const testFor = (vendor: Vendor) => {
 						return drizzlePostgresPglite({
 							client: kit.client as any,
 							relations,
-							jit: useJitMappers,
 							paramsInErrors,
 						});
 					}
@@ -1132,7 +1174,7 @@ const testFor = (vendor: Vendor) => {
 						});
 					}
 					if (vendor === 'postgres') {
-						return drizzlePostgres({ client: kit.client as any, relations, jit: useJitMappers, paramsInErrors });
+						return drizzlePostgres({ client: kit.client as any, relations, paramsInErrors });
 					}
 					if (vendor === 'postgresjs') {
 						return drizzlePostgresjs({

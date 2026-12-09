@@ -63,15 +63,18 @@ type SchemaState = {
   id: string;
   prevIds: string[];
   ddl: Entity[];
+  leafIds?: string[];
 };
 ```
+
+`leafIds` lists the parents of the next migration, with the newest folder name first. `reconstruct(files)` sets it. If you copy or save a state from `reconstruct(files)`, keep `leafIds`, because `generateMigration` needs it to merge several leaves.
 
 A schema state is not a snapshot. It has no `type` field, and a migrations folder never holds one. It is plain JSON, so a tool can save it with `JSON.stringify` and pass the parsed file back later. `Entity` is described in [Postgres snapshot format 9](#postgres-snapshot-format-9).
 
 - `generateDrizzleJson(imports, prevId?, schemaFilters?)` returns the state of the schema in `imports`. `prevId` becomes the only entry of `prevIds`. Without `prevId`, or with an empty string, `prevIds` holds only the origin id `00000000-0000-0000-0000-000000000000`.
-- `generateMigration(prev, cur)` returns the SQL statements that turn `prev` into `cur`, as an array of strings. Each argument is a schema state, or a full state in format 5, 6, 7 or 8, which it converts in memory. It reads only the rows of each state. It ignores `id`, `prevIds` and `type`, so the two states do not have to name each other. It throws on a diff snapshot, because a diff snapshot holds only the changes of one migration.
-- `up(state)` converts one full state of an older format to a schema state and returns `{ snapshot, hints }`. It needs no other file of the history. To convert a migrations folder, run `drizzle-kit up`.
-- `reconstruct(files, id?)` reconstructs a state from the snapshot files of a folder. `files` maps each migration folder name to the parsed JSON of its `snapshot.json`. It returns the schema state of snapshot `id`. Without `id`, it returns the state of the only leaf, and it throws when the folder has several leaves. For an old format or a broken history, it throws the same errors as the CLI.
+- `generateMigration(prev, cur, options?)` returns `{ sqlStatements, snapshot, hints }`. `sqlStatements` turn `prev` into `cur`. Each argument is a schema state, or a full state in format 5, 6, 7 or 8, which it converts in memory, and `prev` can be omitted for the first migration. It computes the SQL only from the rows of each state, so the two states do not have to name each other. It throws on a diff snapshot, because a diff snapshot holds only the changes of one migration. `snapshot` is the snapshot that the migrations folder stores for the migration: a base snapshot with an empty `footprints` list when `prev` is omitted or has the origin id, otherwise a diff snapshot. The parents of the diff snapshot are the `leafIds` of `prev`, or only the `id` of `prev` if it has no `leafIds`. With several leaves, the diff snapshot is a merge snapshot. If `sqlStatements` is empty, store no migration, unless the user writes its SQL by hand. `cur` is required. To drop every entity, pass the result of `generateDrizzleJson({})`. `hints` lists the hints that the run applied. `options` takes `hints`, `interactive` (prompt as the CLI does when stdin is a terminal) and `createSchemaIfNotExists`.
+- `up(files)` converts a migrations folder to base and diff snapshots of the latest format and returns `{ snapshots, hints }`. `files` maps each migration folder name to the parsed JSON of its `snapshot.json`. A full state of any format gets the snapshot of the folder before it as its parent. A base snapshot that `up(files)` creates has an empty `footprints` list. A converted folder comes back unchanged.
+- `reconstruct(files, id?)` reconstructs a state from the snapshot files of a folder. `files` maps each migration folder name to the parsed JSON of its `snapshot.json`. With `id`, it returns the schema state of that snapshot, without a conflict check and without `leafIds`. Without `id`, it returns the state that the next migration starts from, with `leafIds`. This is the state of the only leaf, or the combined state of several leaves. The `id` and the `prevIds` of a combined state come from the leaf with the newest folder name. If the branches of the leaves conflict, it throws the [`check` conflicts](#check-conflicts) error. This error has no `fix`, and its message says how to fix the conflicts by hand. For an old format or a broken history, it throws the same errors as the CLI.
 
 ## Hints
 
@@ -491,7 +494,7 @@ A snapshot with another `type` is malformed. A base snapshot that lists a parent
 
 Format 9 snapshots have no `renames` field. `generate` on an unchanged schema writes no folder.
 
-Every snapshot stores one **footprint** for each statement of its own migration in `footprints`, in the order of the SQL in `migration.sql`. A statement is one schema change, for example a column rename or a new index. Its footprint says what the statement writes and reads in the schema, so that `check` can compare two branches:
+Except for a base snapshot from the programmatic API, every snapshot stores one **footprint** for each statement of its own migration in `footprints`, in the order of the SQL in `migration.sql`. A statement is one schema change, for example a column rename or a new index. Its footprint says what the statement writes and reads in the schema, so that `check` can compare two branches:
 
 ```json
 {
@@ -510,10 +513,10 @@ Every snapshot stores one **footprint** for each statement of its own migration 
 
 `footprints` is required. A snapshot is malformed if it has no `footprints`, or if one of its footprints has a missing field, a field of the wrong type or an unknown field.
 
-- A base snapshot stores the footprints of the create statements of its state. This applies to the first `generate`, to `pull` and to `up`.
+- A base snapshot that the CLI writes stores the footprints of the create statements of its state. This applies to the first `generate`, to `pull` and to `up`. A base snapshot from the programmatic API stores an empty list. Every branch of a folder shares the base snapshot, so `check` never compares its footprints.
 - A diff snapshot stores the footprints of its migration. A merge snapshot stores only the footprints of its own change.
 - The snapshot of a custom migration stores an empty list, so drizzle-kit does not see SQL that was written by hand.
-- `up` computes the footprints of every snapshot that it converts.
+- `drizzle-kit up` computes the footprints of every snapshot that it converts.
 
 `check` compares the stored footprints of the snapshots of two branches. Two footprints conflict when one writes a node that the other writes, reads or shares a write of, or when one shares a write of a node that the other reads. Two footprints with the same `sqlHash` are the same change on both branches, so they do not conflict with each other. `check` takes its conflicts only from the stored footprints, so its result for an old migration does not change with a newer drizzle-kit.
 

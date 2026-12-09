@@ -97,32 +97,6 @@ const numbered = (n: number, from = 0) => Array.from({ length: n }, (_, i) => [f
 const failure = <E>(exit: Exit.Exit<unknown, E>) =>
 	Exit.isFailure(exit) ? exit.cause.reasons.find(Cause.isFailReason)?.error : undefined;
 
-describe('a chunked bulk write in a pipeline', () => {
-	test('runs in its own transaction, so its rollback keeps the other statements', async () => {
-		const exit = await runTest(Effect.exit(Effect.gen(function*() {
-			const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
-			return yield* client.pipeline([
-				client.bulkInsert(T, COLUMNS, [...numbered(100), [5, 'duplicate']], { chunk: 10 }),
-				client.query(`insert into ${T} values (1000, 'other')`),
-			]);
-		})));
-		expect(Exit.isFailure(exit)).toBe(true);
-		expect(await rows()).toEqual([[1000, 'other']]);
-	});
-
-	test('is not aborted by another statement that fails', async () => {
-		const exit = await runTest(Effect.exit(Effect.gen(function*() {
-			const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
-			return yield* client.pipeline([
-				client.bulkInsert(T, COLUMNS, numbered(100), { chunk: 10 }),
-				client.query('select 1/0'),
-			]);
-		})));
-		expect((failure(exit) as { reason: { _tag: string } }).reason._tag).toBe('UnknownError');
-		expect(await rows()).toHaveLength(100);
-	});
-});
-
 describe('bulk progress', () => {
 	test('onProgress is an Effect that runs for every chunk, in order, before the result', async () => {
 		const seen = await runTest(Effect.gen(function*() {

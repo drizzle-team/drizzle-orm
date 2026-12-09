@@ -1,15 +1,30 @@
 import { View } from '~/view.ts';
-import type { CodecsCollection } from './codecs.ts';
+import { type CodecsCollection, jsonObjectCodecs } from './codecs.ts';
 import type { AnyColumn } from './column.ts';
 import { Column } from './column.ts';
-import { is } from './entity.ts';
+import { entityKind, is } from './entity.ts';
 import type { Logger } from './logger.ts';
-import type { SelectedFieldsFlat, SelectedFieldsOrdered } from './operations.ts';
+import type {
+	SelectedFieldsFlat,
+	SelectedFieldsOrdered,
+	SelectedJsonField,
+	SelectedJsonFieldsOrdered,
+} from './operations.ts';
 import type { TableLike } from './query-builders/select.types.ts';
 import type { AnyRelations, EmptyRelations } from './relations.ts';
-import { chunkKindOf, chunkKinds, isChunk, Param, SQL } from './sql/sql.ts';
+import { StringChunk } from './sql/common-chunks.ts';
+import {
+	chunkKindOf,
+	chunkKinds,
+	isChunk,
+	type JsonArray,
+	type JsonObject,
+	type JsonObjectSelectionField,
+	Param,
+	type SQL,
+} from './sql/sql.ts';
 import type { DriverValueDecoder, SQLWrapper } from './sql/sql.ts';
-import { Subquery } from './subquery.ts';
+import type { Subquery } from './subquery.ts';
 import { getTableName, Table } from './table.ts';
 import { ViewBaseConfig } from './view-common.ts';
 
@@ -32,8 +47,15 @@ export function resolveNullableObjectPaths(
 			seen.add(key);
 			order.push(key);
 		}
-		if (fieldType !== 'Column') continue;
-		const tableName = getTableName(field.table);
+		let tableName: string;
+		if (fieldType === 'Column') tableName = getTableName(field.table);
+		else if (
+			(fieldType === 'SQL.Aliased' || fieldType === 'JsonObject' || fieldType === 'JsonArray')
+			&& field.origin !== undefined
+		) {
+			// fields selected from a subquery or view
+			tableName = field.origin;
+		} else continue;
 		const current = tableOf.get(key);
 		if (current === undefined) tableOf.set(key, tableName);
 		else if (current !== false && current !== tableName) tableOf.set(key, false);
@@ -42,7 +64,7 @@ export function resolveNullableObjectPaths(
 	const result: string[] = [];
 	for (const key of order) {
 		const table = tableOf.get(key);
-		// sql field only group remains not nullable due to lack of table to be bound to
+		// group of `sql` fields not selected from a subquery or view remains not nullable due to lack of source
 		if (typeof table === 'string' && !joinsNotNullableMap[table]) result.push(key);
 	}
 
@@ -75,6 +97,295 @@ function nullablePathTargets(
 /** @internal bypass bundle-time filtering */
 export const FnConstructor = Object.getPrototypeOf(() => null).constructor as typeof Function;
 
+type JsonObjectSelectionItem = SelectedJsonField<AnyColumn>;
+type JsonPlainItem = Exclude<JsonObjectSelectionItem, { fieldType: 'JsonObject' | 'JsonArray' }>;
+
+function jsonSelectionOf(
+	item: SelectedFieldsOrdered<AnyColumn>[number] | JsonObjectSelectionItem,
+): SelectedJsonFieldsOrdered<AnyColumn> | undefined {
+	return item.fieldType === 'JsonObject' || item.fieldType === 'Subquery' ? item.selection : undefined;
+}
+
+function jsonElementOf(
+	item: SelectedFieldsOrdered<AnyColumn>[number] | JsonObjectSelectionItem,
+): JsonObjectSelectionItem | undefined {
+	return item.fieldType === 'JsonArray' || item.fieldType === 'Subquery' ? item.element : undefined;
+}
+
+/** JSON objects, JSON arrays and subqueries selecting either of them */
+function isJsonNode(item: SelectedFieldsOrdered<AnyColumn>[number] | JsonObjectSelectionItem): boolean {
+	return jsonSelectionOf(item) !== undefined || jsonElementOf(item) !== undefined;
+}
+
+function jsonFieldDecoderSource(
+	item: JsonPlainItem,
+): DriverValueDecoder<unknown, unknown> & { mapFromJsonValue?: (value: unknown) => unknown } {
+	switch (item.fieldType) {
+		case 'Column':
+			return item.field;
+		case 'SQL':
+			return item.field.decoder;
+		case 'SQL.Aliased':
+			return item.field.sql.decoder;
+		case 'Subquery':
+			return item.field._.sql.decoder;
+		default:
+			return assertUnreachable(item, `Unknown JSON field type: ${(item as JsonPlainItem).fieldType}`);
+	}
+}
+
+/** Decoder of JSON object or array, `codec` parses the node itself when it's selected outside of JSON */
+function makeJsonNodeDecoder(
+	item: SelectedFieldsOrdered<AnyColumn>[number] | JsonObjectSelectionItem,
+): ((v: any) => any) | undefined {
+	const { codec, arrayDimensions } = item;
+	const selection = jsonSelectionOf(item);
+	const inner = selection ? makeJsonObjectDecoder(selection) : makeJsonArrayDecoder(jsonElementOf(item)!);
+	if (!codec) return inner;
+	if (!inner) return (v: any) => codec(v, arrayDimensions!);
+
+	return (v: any) => {
+		const parsed = codec(v, arrayDimensions!);
+		return parsed === null ? parsed : inner(parsed);
+	};
+}
+
+function makeJsonFieldDecoder(item: JsonObjectSelectionItem): ((v: any) => any) | undefined {
+	if (isJsonNode(item)) return makeJsonNodeDecoder(item);
+
+	const { codec, arrayDimensions } = item;
+	const decoderSrc = jsonFieldDecoderSource(item as JsonPlainItem);
+	if (decoderSrc.mapFromJsonValue) return (v: any) => decoderSrc.mapFromJsonValue!(v);
+
+	if (decoderSrc.mapFromDriverValue.isNoop) {
+		return codec ? (v: any) => codec(v, arrayDimensions!) : undefined;
+	}
+
+	return codec
+		? (v: any) => decoderSrc.mapFromDriverValue(codec(v, arrayDimensions!))
+		: (v: any) => decoderSrc.mapFromDriverValue(v);
+}
+
+/** Maps JSON object's values in place, returns `undefined` if there's nothing to map */
+function makeJsonObjectDecoder(
+	selection: SelectedJsonFieldsOrdered<AnyColumn>,
+): ((v: Record<string, unknown>) => Record<string, unknown>) | undefined {
+	const keys: string[] = [];
+	const decoders: ((v: any) => any)[] = [];
+	for (const item of selection) {
+		const decoder = makeJsonFieldDecoder(item);
+		if (!decoder) continue;
+
+		keys.push(item.key);
+		decoders.push(decoder);
+	}
+
+	if (!decoders.length) return undefined;
+
+	return (obj) => {
+		for (let i = 0; i < keys.length; ++i) {
+			const key = keys[i]!;
+			const value = obj[key];
+			if (value === null || value === undefined) continue;
+
+			obj[key] = decoders[i]!(value);
+		}
+
+		return obj;
+	};
+}
+
+/**
+ * @internal
+ * Maps JSON array's elements in place, returns `undefined` if there's nothing to map
+ */
+export function makeJsonArrayDecoder(element: JsonObjectSelectionItem): ((v: unknown[]) => unknown[]) | undefined {
+	const decoder = makeJsonFieldDecoder(element);
+	if (!decoder) return undefined;
+
+	return (arr) => {
+		for (let i = 0; i < arr.length; ++i) {
+			const value = arr[i];
+			if (value === null || value === undefined) continue;
+
+			arr[i] = decoder(value);
+		}
+
+		return arr;
+	};
+}
+
+/** Expression decoding non-null plain JSON value held in `slot`, `undefined` if there's nothing to decode */
+function makeJitJsonLeaf(
+	item: JsonPlainItem,
+	slot: string,
+	itemExpr: string,
+	preFn: string[],
+	counter: { n: number },
+): string | undefined {
+	const { codec, arrayDimensions } = item;
+	const decoderSrc = jsonFieldDecoderSource(item);
+	const decVar = `jdec${counter.n++}`;
+	let destructure: string;
+	switch (item.fieldType) {
+		case 'Column':
+			destructure = `field: ${decVar}`;
+			break;
+		case 'SQL':
+			destructure = `field: { decoder: ${decVar} }`;
+			break;
+		case 'SQL.Aliased':
+			destructure = `field: { sql: { decoder: ${decVar} } }`;
+			break;
+		case 'Subquery':
+			destructure = `field: { _: { sql: { decoder: ${decVar} } } }`;
+			break;
+		default:
+			assertUnreachable(item, `Unknown JSON field type: ${(item as JsonPlainItem).fieldType}`);
+	}
+
+	let decoderExpr = '';
+	let codecVar = '';
+	if (decoderSrc.mapFromJsonValue) {
+		// Legacy custom column JSON api bypasses codecs
+		decoderExpr = `${decVar}.mapFromJsonValue`;
+	} else {
+		if (!decoderSrc.mapFromDriverValue.isNoop) decoderExpr = `${decVar}.mapFromDriverValue`;
+		if (codec) codecVar = `jcodec${counter.n++}`;
+	}
+
+	const parts: string[] = [];
+	if (decoderExpr) parts.push(destructure);
+	if (codecVar) parts.push(`codec: ${codecVar}`);
+	if (!parts.length) return undefined;
+
+	preFn.push(`const { ${parts.join(', ')} } = ${itemExpr};`);
+
+	let decoded = slot;
+	if (codecVar) decoded = `${codecVar}(${decoded}, ${arrayDimensions})`;
+	if (decoderExpr) decoded = `${decoderExpr}(${decoded})`;
+	return decoded;
+}
+
+/** Statements decoding non-null JSON object or array held in `slot` in place */
+function makeJitJsonNode(
+	item: SelectedFieldsOrdered<AnyColumn>[number] | JsonObjectSelectionItem,
+	slot: string,
+	itemExpr: string,
+	preFn: string[],
+	counter: { n: number },
+): string[] {
+	const { codec, arrayDimensions } = item;
+	const stmts: string[] = [];
+	if (codec) {
+		const codecVar = `jcodec${counter.n++}`;
+		preFn.push(`const { codec: ${codecVar} } = ${itemExpr};`);
+		stmts.push(`${slot} = ${codecVar}(${slot}, ${arrayDimensions});`);
+	}
+
+	const inner: string[] = [];
+	const savedPreFnLen = preFn.length;
+	const selection = jsonSelectionOf(item);
+	if (selection) {
+		const selVar = `jsel${counter.n++}`;
+		preFn.push(`const { selection: ${selVar} } = ${itemExpr};`);
+
+		const object = makeJitJsonObjectInner(selection, slot, selVar, preFn, counter);
+		if (object.hasWork) inner.push(...object.bodyStmts, `${slot} = ${object.literal};`);
+	} else {
+		const element = jsonElementOf(item)!;
+		const elementVar = `jel${counter.n++}`;
+		const value = `je${counter.n++}`;
+		const idx = `jk${counter.n++}`;
+		preFn.push(`const { element: ${elementVar} } = ${itemExpr};`);
+
+		const decode = makeJitJsonValue(element, value, elementVar, preFn, counter);
+		if (decode.length) {
+			inner.push(
+				`for (let ${idx} = 0; ${idx} < ${slot}.length; ++${idx}) {`,
+				`\tlet ${value} = ${slot}[${idx}];`,
+				`\tif (${value} === null) continue;`,
+				...decode.map((s) => `\t${s}`),
+				`\t${slot}[${idx}] = ${value};`,
+				`}`,
+			);
+		}
+	}
+
+	if (!inner.length) {
+		preFn.splice(savedPreFnLen, 1);
+		return stmts;
+	}
+
+	// Codec may decode JSON to null
+	if (codec) stmts.push(`if (${slot} !== null) {`, ...inner.map((s) => `\t${s}`), `}`);
+	else stmts.push(...inner);
+
+	return stmts;
+}
+
+/** Statements decoding non-null JSON value held in `slot` in place */
+function makeJitJsonValue(
+	item: JsonObjectSelectionItem,
+	slot: string,
+	itemExpr: string,
+	preFn: string[],
+	counter: { n: number },
+): string[] {
+	if (isJsonNode(item)) return makeJitJsonNode(item, slot, itemExpr, preFn, counter);
+
+	const decoded = makeJitJsonLeaf(item as JsonPlainItem, slot, itemExpr, preFn, counter);
+	return decoded ? [`${slot} = ${decoded};`] : [];
+}
+
+function makeJitJsonObjectInner(
+	selection: SelectedJsonFieldsOrdered<AnyColumn>,
+	valueExpr: string,
+	selectionVar: string,
+	preFn: string[],
+	counter: { n: number },
+): { bodyStmts: string[]; literal: string; hasWork: boolean } {
+	const bodyStmts: string[] = [];
+	const literalEntries: string[] = [];
+	let hasWork = false;
+
+	const vars = selection.map(() => `j${counter.n++}`);
+	bodyStmts.push(
+		`let { ${selection.map((item, i) => `${JSON.stringify(item.key)}: ${vars[i]}`).join(', ')} } = ${valueExpr};`,
+	);
+
+	for (let idx = 0; idx < selection.length; ++idx) {
+		const item = selection[idx]!;
+		const sel = `${selectionVar}[${idx}]`;
+		const keyStr = JSON.stringify(item.key);
+		const slot = vars[idx]!;
+
+		if (isJsonNode(item)) {
+			const stmts = makeJitJsonNode(item, slot, sel, preFn, counter);
+			if (stmts.length) {
+				hasWork = true;
+				bodyStmts.push(`if (${slot} !== null) {`);
+				for (const s of stmts) bodyStmts.push(`\t${s}`);
+				bodyStmts.push(`}`);
+			}
+
+			literalEntries.push(`${keyStr}: ${slot}`);
+			continue;
+		}
+
+		const decoded = makeJitJsonLeaf(item as JsonPlainItem, slot, sel, preFn, counter);
+		if (!decoded) {
+			literalEntries.push(`${keyStr}: ${slot}`);
+			continue;
+		}
+
+		hasWork = true;
+		literalEntries.push(`${keyStr}: ${slot} === null ? null : ${decoded}`);
+	}
+
+	return { bodyStmts, literal: `{ ${literalEntries.join(', ')} }`, hasWork };
+}
+
 /** @internal */
 function makeJitQueryMapperInner(
 	columns: SelectedFieldsOrdered<AnyColumn>,
@@ -88,9 +399,30 @@ function makeJitQueryMapperInner(
 	const descendantIds: Record<string, string[]> = {};
 	const nullableKeys = new Set(nullableObjectPaths ?? []);
 	const decodes = new Array<string>(columns.length);
+	const jsonCounter = { n: 0 };
 
 	for (let idx = 0; idx < columns.length; ++idx) {
-		const { field, fieldType, path, codec, arrayDimensions } = columns[idx]!;
+		const column = columns[idx]!;
+		const { field, fieldType, path, codec, arrayDimensions } = column;
+		if (path.length > 1) (descendantIds[path[0]!] ??= []).push(`c${idx}`);
+
+		if (isJsonNode(column)) {
+			const colStr = `c${idx}`;
+			const objStr = `o${idx}`;
+			const stmts = makeJitJsonNode(column, objStr, `columns[${idx}]`, preFn, jsonCounter);
+			if (!stmts.length) {
+				decodes[idx] = colStr;
+				continue;
+			}
+
+			fn.push(`let ${objStr} = ${colStr};`, `if (${objStr} !== null) {`);
+			for (const s of stmts) fn.push(`\t${s}`);
+			fn.push(`}`);
+
+			decodes[idx] = objStr;
+			continue;
+		}
+
 		let decoder: DriverValueDecoder<unknown, unknown>;
 		let decoderStr: string;
 		let decoderFieldDestructure: string;
@@ -107,9 +439,15 @@ function makeJitQueryMapperInner(
 				decoder = field._.sql.decoder;
 				decoderFieldDestructure = `field: { _: { sql: { decoder: decoder${idx} } } }`;
 				break;
-			default:
+			case 'SQL.Aliased':
 				decoder = field.sql.decoder;
 				decoderFieldDestructure = `field: { sql: { decoder: decoder${idx} } }`;
+				break;
+			case 'JsonObject':
+			case 'JsonArray':
+				throw new Error(`Unexpected ${fieldType}`);
+			default:
+				assertUnreachable(fieldType);
 		}
 		decoderStr = `decoder${idx}.mapFromDriverValue`;
 		if (decoder.mapFromDriverValue.isNoop) decoderStr = '';
@@ -126,8 +464,6 @@ function makeJitQueryMapperInner(
 		decodes[idx] = colStr === decodedValue
 			? `${colStr}`
 			: `${colStr} === null ? ${colStr} : ${decodedValue}`;
-
-		if (path.length > 1) (descendantIds[path[0]!] ??= []).push(colStr);
 	}
 
 	fn.push(`mapped[i] = {`);
@@ -238,7 +574,13 @@ export function makeDefaultQueryMapper<TResult>(
 ): RowsMapper<TResult> {
 	const interpretedData: (((v: any) => any) | undefined)[] = new Array(columns.length);
 	for (let i = 0; i < columns.length; ++i) {
-		const { field, fieldType, codec, arrayDimensions } = columns[i]!;
+		const column = columns[i]!;
+		const { field, fieldType, codec, arrayDimensions } = column;
+
+		if (isJsonNode(column)) {
+			interpretedData[i] = makeJsonNodeDecoder(column);
+			continue;
+		}
 
 		let decoderSrc: DriverValueDecoder<unknown, unknown>;
 		switch (fieldType) {
@@ -251,8 +593,14 @@ export function makeDefaultQueryMapper<TResult>(
 			case 'Subquery':
 				decoderSrc = field._.sql.decoder;
 				break;
-			default:
+			case 'SQL.Aliased':
 				decoderSrc = field.sql.decoder;
+				break;
+			case 'JsonObject':
+			case 'JsonArray':
+				throw new Error(`Unexpected ${fieldType}`);
+			default:
+				assertUnreachable(fieldType);
 		}
 
 		let decoder: ((v: any) => any) | undefined;
@@ -360,6 +708,22 @@ export function make$ReturningResponseMapper(
 	};
 }
 
+/** Decoder of JSON object selected outside of JSON - nested ones are embedded as JSON and need none */
+function topLevelJsonObjectCodec(codecs: CodecsCollection | undefined) {
+	if (!codecs) return;
+
+	const identifier = jsonObjectCodecs[codecs.dialect];
+	return identifier && codecs.get(identifier, 'normalize');
+}
+
+/** Nested selections are plain objects - any other object is an entity, which has to be handled by its kind */
+function isNestedSelection(field: unknown, kind: number): field is Record<string, unknown> {
+	if (kind !== chunkKinds.other || typeof field !== 'object' || field === null) return false;
+
+	const proto = Object.getPrototypeOf(field);
+	return proto === Object.prototype || proto === null;
+}
+
 /** @internal */
 export function orderSelectedFields<TColumn extends AnyColumn>(
 	fields: Record<string, unknown>,
@@ -392,7 +756,9 @@ export function orderSelectedFields<TColumn extends AnyColumn>(
 		}
 
 		const newPath = pathPrefix ? [...pathPrefix, name] : [name];
-		if (is(field, Column)) {
+		const kind = chunkKindOf(field);
+
+		if (isChunk(field, kind, chunkKinds.column)) {
 			result.push({
 				path: newPath,
 				field: field,
@@ -401,7 +767,7 @@ export function orderSelectedFields<TColumn extends AnyColumn>(
 				arrayDimensions: (<any> field).dimensions,
 				column: field,
 			});
-		} else if (is(field, SQL)) {
+		} else if (isChunk(field, kind, chunkKinds.sql)) {
 			const col = getColumnFromDecoder(field);
 			result.push(
 				col
@@ -419,7 +785,7 @@ export function orderSelectedFields<TColumn extends AnyColumn>(
 						fieldType: 'SQL',
 					},
 			);
-		} else if (is(field, SQL.Aliased)) {
+		} else if (isChunk(field, kind, chunkKinds.aliased)) {
 			const col = getColumnFromDecoder(field);
 			result.push(
 				col
@@ -437,21 +803,45 @@ export function orderSelectedFields<TColumn extends AnyColumn>(
 						fieldType: 'SQL.Aliased',
 					},
 			);
-		} else if (is(field, Subquery)) {
+		} else if (isChunk(field, kind, chunkKinds.subquery)) {
 			let column: Column | undefined;
-			const entries = Object.values(field._.selectedFields) as (SQL.Aliased | Column | SQL)[];
-			const entry = entries[0]!;
+			const entry = firstFieldOf(field._.selectedFields) as SQL.Aliased | Column | SQL | JsonObject | JsonArray;
+			const entryKind = chunkKindOf(entry);
+
+			if (isChunk(entry, entryKind, chunkKinds.jsonObject)) {
+				result.push({
+					path: newPath,
+					field,
+					fieldType: 'Subquery',
+					selection: orderSelectedJsonFields(entry, codecs),
+					codec: topLevelJsonObjectCodec(codecs),
+				});
+				continue;
+			}
+
+			if (isChunk(entry, entryKind, chunkKinds.jsonArray)) {
+				result.push({
+					path: newPath,
+					field,
+					fieldType: 'Subquery',
+					element: orderSelectedJsonField('', entry.item, codecs),
+					codec: topLevelJsonObjectCodec(codecs),
+				});
+				continue;
+			}
 
 			let fieldDecoder: DriverValueDecoder<any, any>;
-			if (is(entry, Column)) {
+			if (isChunk(entry, entryKind, chunkKinds.column)) {
 				column = entry;
 				fieldDecoder = entry;
-			} else if (is(entry, SQL)) {
+			} else if (isChunk(entry, entryKind, chunkKinds.sql)) {
 				column = getColumnFromDecoder(entry);
 				fieldDecoder = entry.decoder;
-			} else {
+			} else if (isChunk(entry, entryKind, chunkKinds.aliased)) {
 				column = getColumnFromDecoder(entry);
 				fieldDecoder = entry.sql.decoder;
+			} else {
+				assertUnreachable(entry, `Unknown subquery field type: ${describeUnknown(entry)}`);
 			}
 
 			if (fieldDecoder) {
@@ -474,14 +864,181 @@ export function orderSelectedFields<TColumn extends AnyColumn>(
 						fieldType: 'Subquery',
 					},
 			);
-		} else if (is(field, Table)) {
+		} else if (isChunk(field, kind, chunkKinds.table)) {
 			orderSelectedFields(field[Table.Symbol.Columns], newPath, codecs, result);
+		} else if (isChunk(field, kind, chunkKinds.jsonObject)) {
+			result.push({
+				fieldType: 'JsonObject',
+				field: field,
+				path: newPath,
+				selection: orderSelectedJsonFields(field, codecs),
+				codec: topLevelJsonObjectCodec(codecs),
+			});
+		} else if (isChunk(field, kind, chunkKinds.jsonArray)) {
+			result.push({
+				fieldType: 'JsonArray',
+				field: field,
+				path: newPath,
+				element: orderSelectedJsonField('', field.item, codecs),
+				codec: topLevelJsonObjectCodec(codecs),
+			});
+		} else if (isNestedSelection(field, kind)) {
+			orderSelectedFields(field, newPath, codecs, result);
 		} else {
-			orderSelectedFields(field as Record<string, unknown>, newPath, codecs, result);
+			throw new Error(`Unknown selection field type at "${newPath.join('.')}": ${describeUnknown(field)}`);
 		}
 	}
 
 	return result as SelectedFieldsOrdered<TColumn>;
+}
+
+function orderSelectedJsonFields<TColumn extends AnyColumn>(
+	object: JsonObject,
+	codecs?: CodecsCollection,
+): SelectedJsonFieldsOrdered<TColumn> {
+	const { selection } = object;
+	const keys = Object.keys(selection);
+	const result: SelectedJsonFieldsOrdered<AnyColumn> = new Array(keys.length);
+
+	for (let i = 0; i < keys.length; ++i) {
+		const key = keys[i]!;
+		result[i] = orderSelectedJsonField(key, selection[key]!, codecs);
+	}
+
+	return result as SelectedJsonFieldsOrdered<TColumn>;
+}
+
+/** 'JsonArray' items get empty key */
+function orderSelectedJsonField(
+	key: string,
+	field: JsonObjectSelectionField,
+	codecs?: CodecsCollection,
+): SelectedJsonField<AnyColumn> {
+	const kind = chunkKindOf(field);
+
+	if (isChunk(field, kind, chunkKinds.column)) {
+		return {
+			key,
+			fieldType: 'Column',
+			field,
+			codec: codecs?.get(field, 'normalizeInJson'),
+			arrayDimensions: (<any> field).dimensions,
+			column: field,
+		};
+	}
+
+	if (isChunk(field, kind, chunkKinds.sql)) {
+		const col = getColumnFromDecoder(field);
+		return col
+			? {
+				key,
+				field,
+				fieldType: 'SQL',
+				codec: codecs?.get(col, 'normalizeInJson'),
+				arrayDimensions: (<any> col).dimensions,
+				column: col,
+			}
+			: {
+				key,
+				field,
+				fieldType: 'SQL',
+			};
+	}
+
+	if (isChunk(field, kind, chunkKinds.aliased)) {
+		const col = getColumnFromDecoder(field);
+		return col
+			? {
+				key,
+				field,
+				fieldType: 'SQL.Aliased',
+				codec: codecs?.get(col, 'normalizeInJson'),
+				arrayDimensions: (<any> col).dimensions,
+				column: col,
+			}
+			: {
+				key,
+				field,
+				fieldType: 'SQL.Aliased',
+			};
+	}
+
+	if (isChunk(field, kind, chunkKinds.subquery)) {
+		let column: Column | undefined;
+		const entry = firstFieldOf(field._.selectedFields) as SQL.Aliased | Column | SQL | JsonObject | JsonArray;
+		const entryKind = chunkKindOf(entry);
+
+		if (isChunk(entry, entryKind, chunkKinds.jsonObject)) {
+			return {
+				key,
+				field,
+				fieldType: 'Subquery',
+				selection: orderSelectedJsonFields(entry, codecs),
+			};
+		}
+
+		if (isChunk(entry, entryKind, chunkKinds.jsonArray)) {
+			return {
+				key,
+				field,
+				fieldType: 'Subquery',
+				element: orderSelectedJsonField('', entry.item, codecs),
+			};
+		}
+
+		let fieldDecoder: DriverValueDecoder<any, any>;
+		if (isChunk(entry, entryKind, chunkKinds.column)) {
+			column = entry;
+			fieldDecoder = entry;
+		} else if (isChunk(entry, entryKind, chunkKinds.sql)) {
+			column = getColumnFromDecoder(entry);
+			fieldDecoder = entry.decoder;
+		} else if (isChunk(entry, entryKind, chunkKinds.aliased)) {
+			column = getColumnFromDecoder(entry);
+			fieldDecoder = entry.sql.decoder;
+		} else {
+			assertUnreachable(entry, `Unknown subquery field type: ${describeUnknown(entry)}`);
+		}
+
+		if (fieldDecoder) {
+			field._.sql.decoder = fieldDecoder;
+		}
+
+		return column
+			? {
+				key,
+				field,
+				fieldType: 'Subquery',
+				codec: codecs?.get(column, 'normalizeInJson'),
+				arrayDimensions: (<any> column).dimensions,
+				column,
+			}
+			: {
+				key,
+				field,
+				fieldType: 'Subquery',
+			};
+	}
+
+	if (isChunk(field, kind, chunkKinds.jsonObject)) {
+		return {
+			key,
+			fieldType: 'JsonObject',
+			field: field,
+			selection: orderSelectedJsonFields(field, codecs),
+		};
+	}
+
+	if (isChunk(field, kind, chunkKinds.jsonArray)) {
+		return {
+			key,
+			fieldType: 'JsonArray',
+			field: field,
+			element: orderSelectedJsonField('', field.item, codecs),
+		};
+	}
+
+	assertUnreachable(field, `Unknown JSON field type: ${describeUnknown(field)}`);
 }
 
 export function getColumnFromDecoder(source: SQL | SQL.Aliased | SQLWrapper): Column | undefined {
@@ -917,8 +1474,42 @@ export function memoizeEscape(escape: (name: string) => string, limit = 4096): (
 	};
 }
 
-export function assertUnreachable(_x: never | undefined): never {
-	throw new Error("Didn't expect to get here");
+/**
+ * @internal
+ * Chunks are immutable, so ones of strings repeated across query builds (e.g. JSON object keys) are shared
+ */
+export function memoizeStringChunk(toString: (str: string) => string, limit = 4096): (str: string) => StringChunk {
+	const cache = new Map<string, StringChunk>();
+	return (str) => {
+		let chunk = cache.get(str);
+		if (chunk === undefined) {
+			if (cache.size >= limit) cache.clear();
+			chunk = new StringChunk(toString(str));
+			cache.set(str, chunk);
+		}
+		return chunk;
+	};
+}
+
+/**
+ * @internal
+ * Single field of scalar subquery's selection - doesn't collect values of the whole selection, which may be a proxy
+ */
+export function firstFieldOf(selection: Record<string, unknown>): unknown {
+	for (const key in selection) return selection[key];
+	return undefined;
+}
+
+/** Describes a value of unexpected type for error messages - by its entity kind for drizzle entities */
+export function describeUnknown(value: unknown): string {
+	if (value === null || typeof value !== 'object') return String(value);
+
+	const kind: unknown = (value.constructor as { [entityKind]?: unknown } | undefined)?.[entityKind];
+	return typeof kind === 'string' ? kind : (value.constructor?.name ?? 'object');
+}
+
+export function assertUnreachable(_value: never, message?: string): never {
+	throw new Error(message ?? "Didn't expect to get here");
 }
 
 export function isWithEnum(column: Column<any>): column is typeof column & { enumValues: [string, ...string[]] };

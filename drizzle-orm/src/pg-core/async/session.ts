@@ -16,7 +16,7 @@ import { getTransactionConfigStatements, PgBasePreparedQuery, PgBoundQuery, PgSe
 import { PgAsyncDatabase } from './db.ts';
 
 /**
- * A prepared query with it's placeholder values bound, so it can run as one item of a batch:
+ * A prepared query with its placeholder values bound, so it can run as one item of a batch:
  *
  * ```ts
  * const getUser = db.select().from(users).where(eq(users.id, sql.placeholder('id'))).prepare('get_user');
@@ -38,10 +38,10 @@ export class PgAsyncBoundQuery<T extends PreparedQueryConfig> extends PgBoundQue
 
 export interface PgAsyncPreparedQuery<T extends PreparedQueryConfig> {
 	/**
-	 * Runs the query with values for it's placeholders and returns a Promise of the result.
+	 * Runs the query with values for its placeholders and returns a Promise of the result.
 	 *
 	 * Eager: the query is sent as soon as `execute` is called, whether or not the Promise is awaited. To hand the
-	 * query and it's values to something that runs it later, such as a batch, use {@link bind}.
+	 * query and its values to something that runs it later, such as a batch, use {@link bind}.
 	 */
 	execute(placeholderValues?: Record<string, unknown>): Promise<T['execute']>;
 }
@@ -66,7 +66,7 @@ export class PgAsyncPreparedQuery<T extends PreparedQueryConfig> extends PgBaseP
 	}
 
 	/**
-	 * Pairs this query with values for it's placeholders without running it: the lazy counterpart of
+	 * Pairs this query with values for its placeholders without running it: the lazy counterpart of
 	 * {@link execute}. Nothing is sent until the result is run as an item of `batch`, `pipeline` or `parallel`
 	 * of the `drizzle-orm/postgres` driver, which runs it under this query's statement name:
 	 *

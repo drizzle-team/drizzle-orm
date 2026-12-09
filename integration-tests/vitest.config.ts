@@ -30,6 +30,8 @@ export default defineConfig({
 					'tests/pg/postgres-neon-http.test.ts',
 					'tests/pg/postgres-neon-http-batch.test.ts',
 					'tests/pg/effect-drizzle-postgres-neon-http.test.ts',
+					// RDS Data API on a hosted Aurora cluster, `test:aurora`
+					'tests/pg/aurora/**',
 					'tests/dsql/node-postgres.test.ts',
 					'tests/dsql/postgres-js.test.ts',
 					'tests/dsql/pg.test.ts',

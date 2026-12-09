@@ -14,7 +14,7 @@ export interface QueryRuntime {
 	 * Used to avoid stalling queries while logger runs
 	 */
 	detach(body: () => unknown): unknown;
-	/** Runs `run` (the driver call); it's failure, thrown or returned, fails with `onError`'s error instead */
+	/** Runs `run` (the driver call); its failure, thrown or returned, fails with `onError`'s error instead */
 	attempt(run: () => unknown, onError: (error: unknown) => unknown): unknown;
 	/** Runs `body` in a tracing span */
 	readonly span?: (name: SpanName, attributes: Record<string, string> | undefined, body: () => unknown) => unknown;

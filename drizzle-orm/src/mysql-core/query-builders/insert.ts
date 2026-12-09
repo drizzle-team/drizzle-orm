@@ -252,7 +252,7 @@ export type MySqlInsertReturning<T extends AnyMySqlInsert> = T extends any ? MyS
 export type AnyMySqlInsert = MySqlInsertBase<any, any, any, any, any, any>;
 
 export interface MySqlInsertHKTBase {
-	/** How the builder's runtime wraps it's results */
+	/** How the builder's runtime wraps its results */
 	runtime: MySqlRuntimeHKT;
 	table: unknown;
 	queryResult: unknown;

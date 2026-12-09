@@ -8,9 +8,8 @@ import { EffectLogger } from '~/effect-core/index.ts';
 import { entityKind } from '~/entity.ts';
 import { PgDialect } from '~/pg-core/dialect.ts';
 import { PgEffectDatabase } from '~/pg-core/effect/db.ts';
-import type { EffectDrizzlePgConfig } from '~/pg-core/effect/utils.ts';
+import type { EffectDrizzlePostgresConfig } from '~/postgres/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
 import { postgresCodecs } from './codecs.ts';
 import {
 	type EffectPostgresHttpBatchOptions,
@@ -34,7 +33,7 @@ export class EffectPostgresHttpDatabase<TRelations extends AnyRelations = EmptyR
 	/**
 	 * Runs the queries in one transaction, in a single request
 	 *
-	 * A failing query fails the batch with it's `EffectDrizzleQueryError` and rolls back the entire batch
+	 * A failing query fails the batch with its `EffectDrizzleQueryError` and rolls back the entire batch
 	 *
 	 * @example
 	 * ```ts
@@ -49,9 +48,9 @@ export class EffectPostgresHttpDatabase<TRelations extends AnyRelations = EmptyR
 	}
 
 	/**
-	 * Pipelines the queries back-to-back in a single request, without a transaction, so each commits on it's own
+	 * Pipelines the queries back-to-back in a single request, without a transaction, so each commits on its own
 	 *
-	 * A failing query does not fail the others: each gives it's own `Result`. Fails only when the request as a whole does
+	 * A failing query does not fail the others: each gives its own `Result`. Fails only when the request as a whole does
 	 */
 	pipeline<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -60,9 +59,9 @@ export class EffectPostgresHttpDatabase<TRelations extends AnyRelations = EmptyR
 	}
 
 	/**
-	 * Runs the queries concurrently, each as it's own request, without a transaction
+	 * Runs the queries concurrently, each as its own request, without a transaction
 	 *
-	 * Never fails because of a failing query: each gives it's own `Result`
+	 * Never fails because of a failing query: each gives its own `Result`
 	 */
 	parallel<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -94,7 +93,7 @@ export class EffectPostgresHttpDatabase<TRelations extends AnyRelations = EmptyR
 export const make = Effect.fn('PostgresHttpDrizzle.make')(
 	function*<
 		TRelations extends AnyRelations = EmptyRelations,
-	>(config: EffectDrizzlePgConfig<TRelations> = {}) {
+	>(config: EffectDrizzlePostgresConfig<TRelations> = {}) {
 		const client = yield* Client.DrizzlePostgresHttpClient;
 		if (client.kind !== 'gateway') return yield* Effect.die(new Error(wrongKind('gateway', client.kind)));
 		const logger = yield* EffectLogger;
@@ -102,7 +101,6 @@ export const make = Effect.fn('PostgresHttpDrizzle.make')(
 		const codecs = config.codecs ?? postgresCodecs;
 		const dialect = new PgDialect({
 			codecs,
-			useJitMappers: jitCompatCheck(config.jit),
 			shapeGenerator: createShapeGenerator(codecs),
 		});
 
@@ -122,4 +120,4 @@ export const make = Effect.fn('PostgresHttpDrizzle.make')(
  */
 export const makeWithDefaults = <
 	TRelations extends AnyRelations = EmptyRelations,
->(config: EffectDrizzlePgConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));
+>(config: EffectDrizzlePostgresConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));

@@ -17,9 +17,18 @@ import * as Stream from 'effect/Stream';
 import { AuroraClient, type AuroraConfig, type AuroraQueryOptions as PlainAuroraQueryOptions } from '../aurora.ts';
 import { addBrand } from '../brand.ts';
 import type { QueryResult } from '../types.ts';
-import { makeCompiler, setTransaction, toSqlError, type TransactionOptions } from './shared.ts';
+import {
+	type BatchItem,
+	makeCompiler,
+	type QueryEffect,
+	setTransaction,
+	type StatementBatch,
+	type StatementBatchResult,
+	toSqlError,
+	type TransactionOptions,
+} from './shared.ts';
 
-export type { TransactionOptions };
+export type { BatchItem, QueryEffect, TransactionOptions };
 
 export const TypeId = '~@drizzle/postgres/DrizzleAuroraClient';
 export type TypeId = typeof TypeId;
@@ -39,13 +48,15 @@ export interface DrizzleAuroraClient extends Client.Base {
 	/** Runs one statement with the Aurora client's options. The result type follows `mode`. Inside withTransaction it
 	 *  runs in the transaction. */
 	readonly query: AuroraQuery;
-	/** Runs the Effects in one transaction, one statement at a time (the Data API runs a transaction's statements in
-	 *  turn), all or nothing. */
-	readonly batch: <A, E, R>(effects: Iterable<Effect.Effect<A, E, R>>) => Effect.Effect<Array<A>, E | SqlError, R>;
-	/** Runs the Effects concurrently, without a transaction, so each statement commits on its own. Every statement
-	 *  runs to the end, and the first failure in statement order fails the result. Inside withTransaction they run in
-	 *  the transaction, in turn. */
-	readonly pipeline: <A, E, R>(effects: Iterable<Effect.Effect<A, E, R>>) => Effect.Effect<Array<A>, E | SqlError, R>;
+	/** SqlClient.batch: runs the Statements and `query` Effects in one transaction, one at a time (the Data API runs a
+	 *  transaction's statements in turn), all or nothing, and gives each one's value in order: a Statement's rows, a
+	 *  `query`'s result. An empty batch returns `[]` without a transaction. */
+	readonly batch: StatementBatch;
+	/** Runs the Statements and `query` Effects concurrently, without a transaction, so each statement commits on its
+	 *  own. Every statement runs to the end, and the first failure in statement order fails the result; otherwise each
+	 *  item's value, in order, as `batch` gives it. Inside withTransaction they run in the transaction, in turn. An
+	 *  empty pipeline returns `[]`. */
+	readonly pipeline: StatementBatch;
 	/** BatchExecuteStatement: one statement over many parameter sets, for insert, update and delete. Inside
 	 *  withTransaction it runs in the transaction. */
 	readonly batchExecute: (
@@ -62,23 +73,20 @@ export interface AuroraQuery {
 		sql: string,
 		params: unknown[],
 		options: AuroraQueryOptions & { mode: 'buffer' },
-	): Effect.Effect<QueryResult<(Buffer | null)[]>, SqlError>;
-	(sql: string, params: unknown[], options: AuroraQueryOptions & { mode: 'raw' }): Effect.Effect<
-		QueryResult<Buffer>,
-		SqlError
-	>;
+	): QueryEffect<QueryResult<(Buffer | null)[]>>;
+	(sql: string, params: unknown[], options: AuroraQueryOptions & { mode: 'raw' }): QueryEffect<QueryResult<Buffer>>;
 	(
 		sql: string,
 		params: unknown[],
 		options:
 			| (AuroraQueryOptions & { mode: 'object' })
 			| (AuroraQueryOptions & { mode?: 'object'; shape: NonNullable<AuroraQueryOptions['shape']> }),
-	): Effect.Effect<QueryResult<Record<string, unknown>>, SqlError>;
+	): QueryEffect<QueryResult<Record<string, unknown>>>;
 	(
 		sql: string,
 		params?: unknown[],
 		options?: AuroraQueryOptions & { mode?: 'array' },
-	): Effect.Effect<QueryResult<unknown[]>, SqlError>;
+	): QueryEffect<QueryResult<unknown[]>>;
 }
 
 export const DrizzleAuroraClient = Context.Service<DrizzleAuroraClient, DrizzleAuroraClient & Client.SqlClient>(
@@ -270,15 +278,20 @@ export const fromClient = Effect.fnUntraced(
 						: plainWithTransaction(Effect.andThen(client.unsafe(set), self)));
 			});
 
-		const batch = <A, E, R>(effects: Iterable<Effect.Effect<A, E, R>>) => withTransaction(Effect.all(effects));
-		const pipeline = <A, E, R>(effects: Iterable<Effect.Effect<A, E, R>>) =>
-			Effect.flatMap(Effect.serviceOption(client.transactionService), (tx) =>
-				Effect.flatMap(
-					Effect.all(Array.from(effects, (effect) => Effect.exit(effect)), {
-						concurrency: Option.isSome(tx) ? 1 : 'unbounded',
-					}),
-					(exits) => Effect.all(exits),
-				));
+		const batch = <const S extends ReadonlyArray<BatchItem>>(statements: S) =>
+			(statements.length === 0
+				? Effect.succeed([])
+				: withTransaction(Effect.all(statements as Iterable<BatchItem>))) as StatementBatchResult<S>;
+		const pipeline = <const S extends ReadonlyArray<BatchItem>>(statements: S) =>
+			(statements.length === 0
+				? Effect.succeed([])
+				: Effect.flatMap(Effect.serviceOption(client.transactionService), (tx) =>
+					Effect.flatMap(
+						Effect.all(statements.map((statement) => Effect.exit(statement)), {
+							concurrency: Option.isSome(tx) ? 1 : 'unbounded',
+						}),
+						(exits) => Effect.all(exits),
+					))) as StatementBatchResult<S>;
 		const batchExecute = (sql: string, paramSets: unknown[][]) =>
 			run('batchExecute', sql, (aurora, signal) => aurora.batch(sql, paramSets, { signal }));
 
