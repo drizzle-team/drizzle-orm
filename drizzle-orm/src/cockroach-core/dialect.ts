@@ -13,8 +13,8 @@ import { type CodecIdentifier, CodecsCollection, jsonObjectCodecs } from '~/code
 import { Column } from '~/column.ts';
 import { entityKind, is } from '~/entity.ts';
 import { DrizzleError } from '~/errors.ts';
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
-import { getMigrationsToRun } from '~/migrator.utils.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import { getMigrationsToRun, type MigrationMeta } from '~/migrator.utils.ts';
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
 import type {
 	AnyOne,
@@ -185,8 +185,8 @@ export class CockroachDialect {
 			localMigrations: migrations,
 			dbMigrations,
 		});
-		await session.transaction(async (tx) => {
-			for await (const migration of migrationsToRun) {
+		for await (const migration of migrationsToRun) {
+			await session.transaction(async (tx) => {
 				for (const stmt of migration.sql) {
 					await tx.execute(sql.raw(stmt));
 				}
@@ -197,8 +197,8 @@ export class CockroachDialect {
 						)
 					} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
 				);
-			}
-		});
+			});
+		}
 	}
 
 	escapeName(name: string): string {

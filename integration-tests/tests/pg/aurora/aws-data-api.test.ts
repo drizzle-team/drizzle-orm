@@ -26,10 +26,15 @@ import {
 	uuid,
 } from 'drizzle-orm/pg-core';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { drizzle as drizzleOrm045 } from 'orm045/aws-data-api/pg';
+import { migrate as migrateOrm045 } from 'orm045/aws-data-api/pg/migrator';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/aws-data-api/pg';
+import { migrate as migrateOrmRc6 } from 'ormRc6/aws-data-api/pg/migrator';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import { tests } from '../common';
 import { awsDataApiTest as test, hostedDataApiConfig } from '../instrumentation';
+import { tests as migratorTests } from '../migrator';
 import { usersMigratorTable } from '../schema';
 import { assertSnapshotIsolatesTransaction } from '../snapshot';
 import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from '../unsupported-types';
@@ -37,7 +42,7 @@ import { dataApiRejectedColumns, dataApiReplacements, dataApiTemporalBoundsData 
 import { dataApiNoLongerUnsupported } from './unsupported';
 
 // Local only: the suite runs on a hosted Aurora cluster and throws without its credentials
-hostedDataApiConfig();
+const credentials = hostedDataApiConfig();
 
 const skips = [
 	// Data API dialect uses `:N` placeholders with type casts instead of `$N`, redefined below
@@ -81,6 +86,44 @@ const skips = [
 
 describe('aws-data-api/pg', () => {
 	tests(test, skips);
+	migratorTests(test, {
+		migrate,
+		migrateV0: (client, config, database) =>
+			migrateOrm045(
+				drizzleOrm045({
+					client,
+					database: database!,
+					resourceArn: credentials.resourceArn,
+					secretArn: credentials.secretArn,
+				}),
+				config,
+			),
+		migrateV1: (client, config, database) =>
+			migrateOrmRc6(
+				drizzleOrmRc6({
+					client,
+					database: database!,
+					resourceArn: credentials.resourceArn,
+					secretArn: credentials.secretArn,
+				}),
+				config,
+			),
+	});
+	allTypesWithReplacementsTests(test, {
+		// Data API converts `timestamptz` to UTC dropping the session's offset
+		// and has no binary arrays: those column types throw an unsupported column type error, `null`s never reach a decoder
+		timestampTzstr: null,
+		arrtimestampTzstr: null,
+		arrbytea: null,
+		mtxbytea: null,
+		// local-data-api ignores `longReturnType`, returning `int8` as JSON numbers that lose precision past 2^53;
+		// `serial` types can't be `null`
+		bigserial: 1n,
+		bigint: 1n,
+		bigintstr: '1',
+		arrbigint: [1n],
+		arrbigintstr: ['1'],
+	});
 
 	// https://github.com/drizzle-team/drizzle-orm/issues/661
 	test('raw db.execute type matches returned data', async ({ db: fixtureDb }) => {

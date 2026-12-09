@@ -211,8 +211,10 @@ export const createFolderFlow = () => {
 	const generate = async (branch: string, schema: PostgresSchema, options: GenerateOptions = {}) => {
 		const result = await tryGenerate(branch, schema, options);
 		if (!('migration_path' in result)) {
+			// The hints generate asks for, so the test that lacks one shows which
+			const unresolved = result.status === 'missing_hints' ? ` ${JSON.stringify(result.unresolved)}` : '';
 			throw new Error(
-				`generate wrote no migration on branch ${branch}, and its status is ${result.status}. `
+				`generate wrote no migration on branch ${branch}, and its status is ${result.status}.${unresolved} `
 					+ 'Call tryGenerate when the test expects no migration.',
 			);
 		}

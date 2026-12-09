@@ -186,4 +186,42 @@ describe('formatMissingHintsText', () => {
 		expect(item2Idx).toBeGreaterThan(item1Idx);
 		expect(footerIdx).toBeGreaterThan(item2Idx);
 	});
+
+	test('concurrently offers a true and a false hint for the index statement', () => {
+		const out = formatMissingHintsText(
+			responseOf({ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_email_idx'] }),
+		);
+		const stripped = strip(out);
+
+		expect(stripped).toContain('missing_hints: 1 unresolved decisions');
+		// The question of the TTY prompt, each snippet labelled with the answer it gives
+		expect(stripped).toMatch(/1\. Create index concurrently\?\s+—\s+public\.users\.users_email_idx/);
+		expect(stripped).toContain(
+			`{ "type": "concurrently", "kind": "create_index", "entity": ["public", "users", "users_email_idx"], "value": true }`,
+		);
+		expect(stripped).toContain('OR');
+		expect(stripped).toContain(
+			`{ "type": "concurrently", "kind": "create_index", "entity": ["public", "users", "users_email_idx"], "value": false }`,
+		);
+	});
+
+	test('concurrently words the question after a dropped and a recreated index', () => {
+		const out = formatMissingHintsText(
+			responseOf(
+				{ type: 'concurrently', kind: 'drop_index', entity: ['public', 'users', 'users_email_idx'] },
+				{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_name_idx'] },
+			),
+		);
+		const stripped = strip(out);
+
+		expect(stripped).toContain('missing_hints: 2 unresolved decisions');
+		expect(stripped).toMatch(/1\. Drop index concurrently\?\s+—\s+public\.users\.users_email_idx/);
+		expect(stripped).toMatch(/2\. Recreate index concurrently\?\s+—\s+public\.users\.users_name_idx/);
+		expect(stripped).toContain(
+			`{ "type": "concurrently", "kind": "drop_index", "entity": ["public", "users", "users_email_idx"], "value": true }`,
+		);
+		expect(stripped).toContain(
+			`{ "type": "concurrently", "kind": "recreate_index", "entity": ["public", "users", "users_name_idx"], "value": false }`,
+		);
+	});
 });

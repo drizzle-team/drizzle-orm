@@ -270,6 +270,35 @@ test('HintsHandler.matchConfirm returns the stored confirm hint', () => {
 	expect(handler.matchConfirm('table', ['public', 'orders'])).toStrictEqual(confirmHint);
 });
 
+test('HintsHandler.matchConcurrently returns the concurrently hint of the same index statement kind', async () => {
+	const createHint = {
+		type: 'concurrently',
+		kind: 'create_index',
+		entity: ['public', 'users', 'users_email_idx'],
+		value: true,
+	} as const;
+	const dropHint = {
+		type: 'concurrently',
+		kind: 'drop_index',
+		entity: ['public', 'users', 'users_name_idx'],
+		value: false,
+	} as const;
+	const handler = await HintsHandler.fromCli({ hints: JSON.stringify([createHint, dropHint]) });
+
+	expect(handler.matchConcurrently('create_index', ['public', 'users', 'users_email_idx'])).toStrictEqual(createHint);
+	expect(handler.matchConcurrently('drop_index', ['public', 'users', 'users_name_idx'])).toStrictEqual(dropHint);
+	expect(handler.matchConcurrently('drop_index', ['public', 'users', 'users_email_idx'])).toBeUndefined();
+});
+
+test('HintsHandler.fromCli rejects a concurrently hint without value', async () => {
+	const error = await expectInvalidHints([
+		{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_email_idx'] },
+	]);
+
+	expect(error.code).toBe('invalid_hints');
+	expect(firstIssue(error)).toMatchObject({ code: 'invalid_union', path: [0] });
+});
+
 test('HintsHandler keeps tuple identities collision-free when matching hints', () => {
 	const explicitSchemaHint = {
 		type: 'create',

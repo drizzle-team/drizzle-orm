@@ -38,6 +38,22 @@ const confirmEntitySchemas = [
 
 export type ConfirmEntityKind = typeof confirmEntitySchemas[number]['kind'];
 
+// Postgres index statements that `generate` can run CONCURRENTLY. CONCURRENTLY can't run inside a transaction
+// block, so a migration with such a statement starts with `-- drizzle:no-transaction` and runs without one.
+const concurrentlyKinds = ['create_index', 'drop_index', 'recreate_index'] as const;
+
+export type ConcurrentlyKind = typeof concurrentlyKinds[number];
+
+/** The verb of each index statement, capitalized and not, as the question about it and the hints report word it */
+export const concurrentlyVerbs = {
+	create_index: ['Create', 'create'],
+	drop_index: ['Drop', 'drop'],
+	recreate_index: ['Recreate', 'recreate'],
+} as const satisfies Record<ConcurrentlyKind, readonly [string, string]>;
+
+/** `[schema, table, index]` */
+export type ConcurrentlyId = Readonly<z.infer<typeof tripleTupleSchema>>;
+
 type RenameCreateSchemaFor<K extends RenameCreateHintKind> = Extract<
 	typeof renameCreateEntitySchemas[number],
 	{ kind: K }
@@ -64,7 +80,10 @@ export type ConfirmDataLossHint = {
 	[K in ConfirmEntityKind]: { type: 'confirm_data_loss'; kind: K; entity: ConfirmIdFor<K> };
 }[ConfirmEntityKind];
 
-export type Hint = RenameHint | CreateHint | ConfirmDataLossHint;
+/** `value: true` runs the index statement CONCURRENTLY, `false` runs it as usual. */
+export type ConcurrentlyHint = { type: 'concurrently'; kind: ConcurrentlyKind; entity: ConcurrentlyId; value: boolean };
+
+export type Hint = RenameHint | CreateHint | ConfirmDataLossHint | ConcurrentlyHint;
 
 type RenameCreateMissingHint<K extends RenameCreateHintKind> = {
 	type: 'rename_or_create';
@@ -83,13 +102,20 @@ type ConfirmDataLossMissingHint<K extends ConfirmEntityKind> = {
 	entity: ConfirmIdFor<K>;
 } & ConfirmDataLossReasonDetails;
 
+type ConcurrentlyMissingHint = {
+	type: 'concurrently';
+	kind: ConcurrentlyKind;
+	entity: ConcurrentlyId;
+};
+
 export type MissingHint =
 	| {
 		[K in RenameCreateHintKind]: RenameCreateMissingHint<K>;
 	}[RenameCreateHintKind]
 	| {
 		[K in ConfirmEntityKind]: ConfirmDataLossMissingHint<K>;
-	}[ConfirmEntityKind];
+	}[ConfirmEntityKind]
+	| ConcurrentlyMissingHint;
 
 export type MissingHintsResponse = {
 	status: 'missing_hints';
@@ -100,6 +126,7 @@ type Hints = {
 	renames: RenameHint[];
 	creates: CreateHint[];
 	confirms: ConfirmDataLossHint[];
+	concurrently: ConcurrentlyHint[];
 };
 
 type InvalidHintShapeCliErrorMeta = {
@@ -176,10 +203,18 @@ const confirmHintSchema = z.union(
 	) as unknown as UnionInput<ConfirmHintMembers>,
 );
 
+const concurrentlyHintSchema = z.object({
+	type: z.literal('concurrently'),
+	kind: z.enum(concurrentlyKinds),
+	entity: tripleTupleSchema,
+	value: z.boolean(),
+}).strict();
+
 export const hintSchema = z.array(z.union([
 	renameHintSchema,
 	createHintSchema,
 	confirmHintSchema,
+	concurrentlyHintSchema,
 ]));
 
 class InvalidHintShapeCliError extends Error {
@@ -284,6 +319,10 @@ export class HintsHandler {
 		if (!this.resolvedHints.includes(hint)) this.resolvedHints.push(hint);
 	}
 
+	matchConcurrently(kind: ConcurrentlyKind, entityId: ConcurrentlyId) {
+		return this.userHints.concurrently.find((hint) => hint.kind === kind && tuplesEqual(hint.entity, entityId));
+	}
+
 	pushMissingHint<K extends RenameCreateHintKind>(kind: K, entity: IdFor<K>): void;
 	pushMissingHint(hint: MissingHint): void;
 	pushMissingHint(
@@ -349,6 +388,7 @@ function buildHints(hints: readonly Hint[]): Hints {
 		renames: [],
 		creates: [],
 		confirms: [],
+		concurrently: [],
 	};
 
 	for (const hint of hints) {
@@ -359,6 +399,11 @@ function buildHints(hints: readonly Hint[]): Hints {
 
 		if (hint.type === 'create') {
 			set.creates.push(hint);
+			continue;
+		}
+
+		if (hint.type === 'concurrently') {
+			set.concurrently.push(hint);
 			continue;
 		}
 

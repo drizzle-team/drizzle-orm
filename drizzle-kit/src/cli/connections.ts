@@ -3,9 +3,13 @@ import type { SQLiteCloudRowset } from '@sqlitecloud/drivers';
 import { DrizzleQueryError, is } from 'drizzle-orm';
 import type { AwsDataApiSessionOptions } from 'drizzle-orm/aws-data-api/pg';
 import type { MigrationConfig, MigratorInitFailResponse } from 'drizzle-orm/migrator';
+import type { PgMigrationMeta } from 'drizzle-orm/migrator.utils';
 import type { PreparedQueryConfig } from 'drizzle-orm/pg-core';
 import type { Decoder, Pool } from 'drizzle-orm/postgres';
 import type { SqliteProxyExecutors } from 'drizzle-orm/sqlite-proxy';
+import type { dsqlMigrationRunner, pgMigrationRunner } from 'drizzle-orm/up-migrations/pg';
+import type { PreparedMigrations } from 'drizzle-orm/up-migrations/pg-program';
+import type { PGMigrationRunner } from 'drizzle-orm/up-migrations/utils';
 import type { config } from 'mssql';
 import type { Connection, ConnectionConfig, Query } from 'mysql2';
 import net from 'net';
@@ -55,6 +59,34 @@ const normalisePGliteUrl = (it: string) => {
 	return it;
 };
 
+/**
+ * drizzle-orm's pg migrator in its two steps, on `runner`: `prepare` reads the folders and the migrations table, and
+ * `apply` runs one migration
+ */
+const migrateStepsOf = async (runner: PGMigrationRunner) => {
+	const { readPgMigrationFiles } = await import('drizzle-orm/migrator');
+	const { runAsyncProgram } = await import('drizzle-orm/runtime/async');
+	const { prepareMigrate, applyMigration } = await import('drizzle-orm/up-migrations/pg-program');
+
+	return {
+		prepare: (config: MigrationConfig) =>
+			runAsyncProgram(() => prepareMigrate(readPgMigrationFiles(config), runner, config)),
+		apply: (migration: PgMigrationMeta, prepared: PreparedMigrations) =>
+			runAsyncProgram(() => applyMigration(migration, runner, prepared)),
+	};
+};
+
+const pgMigrateSteps = async (db: Parameters<typeof pgMigrationRunner>[0]) => {
+	const { pgMigrationRunner } = await import('drizzle-orm/up-migrations/pg');
+	return migrateStepsOf(pgMigrationRunner(db));
+};
+
+/** DSQL: every migration runs statement by statement, so a failed one continues from the failed statement */
+const dsqlMigrateSteps = async (db: Parameters<typeof dsqlMigrationRunner>[0]) => {
+	const { dsqlMigrationRunner } = await import('drizzle-orm/up-migrations/pg');
+	return migrateStepsOf(dsqlMigrationRunner(db));
+};
+
 const prepareDrizzlePostgresDB = async (client: Pool) => {
 	const { drizzle } = await import('drizzle-orm/postgres');
 	const { migrate } = await import('drizzle-orm/postgres/migrator');
@@ -95,7 +127,14 @@ const prepareDrizzlePostgresDB = async (client: Pool) => {
 		return results;
 	};
 
-	return { packageName: '@drizzle-team/postgres' as const, query, proxy, transactionProxy, migrate: migrateFn };
+	return {
+		packageName: '@drizzle-team/postgres' as const,
+		query,
+		proxy,
+		transactionProxy,
+		migrate: migrateFn,
+		migrateSteps: await pgMigrateSteps(db),
+	};
 };
 
 export const preparePostgresDB = async (
@@ -116,7 +155,11 @@ export const preparePostgresDB = async (
 		proxy: Proxy;
 		transactionProxy: TransactionProxy;
 		benchmarkProxy?: BenchmarkProxy;
+		// TODO we still need it for pull --init
+		// when all other dialects are rewritten to migrationStep - remove
 		migrate: (config: string | MigrationConfig) => Promise<void | MigratorInitFailResponse>;
+		/** drizzle-orm's pg (or DSQL) migrator in its two steps, so `migrate` can show each folder as it runs it. */
+		migrateSteps: Awaited<ReturnType<typeof pgMigrateSteps>>;
 	}
 > => {
 	if ('driver' in credentials) {
@@ -203,6 +246,7 @@ export const preparePostgresDB = async (
 					proxy,
 					transactionProxy,
 					migrate: migrateFn,
+					migrateSteps: await pgMigrateSteps(db),
 				};
 			}
 
@@ -273,6 +317,7 @@ export const preparePostgresDB = async (
 					proxy,
 					transactionProxy,
 					migrate: migrateFn,
+					migrateSteps: await pgMigrateSteps(db),
 				};
 			}
 
@@ -353,6 +398,7 @@ export const preparePostgresDB = async (
 				proxy,
 				transactionProxy,
 				migrate: migrateFn,
+				migrateSteps: await pgMigrateSteps(drzl),
 			};
 		}
 
@@ -464,6 +510,7 @@ export const preparePostgresDB = async (
 					proxy,
 					transactionProxy,
 					migrate: migrateFn,
+					migrateSteps: await dsqlMigrateSteps(drzl),
 				};
 			}
 
@@ -548,6 +595,7 @@ export const preparePostgresDB = async (
 					proxy,
 					transactionProxy,
 					migrate: migrateFn,
+					migrateSteps: await dsqlMigrateSteps(drzl),
 				};
 			}
 
@@ -629,6 +677,7 @@ export const preparePostgresDB = async (
 		const migrateFn = async (config: MigrationConfig) => {
 			return migrate(db, config);
 		};
+		const migrateSteps = await pgMigrateSteps(db);
 
 		const query = async (sql: string, params?: any[]) => {
 			const result = await pool.query({
@@ -812,7 +861,7 @@ export const preparePostgresDB = async (
 			};
 		};
 
-		return { packageName: 'pg', query, proxy, transactionProxy, benchmarkProxy, migrate: migrateFn };
+		return { packageName: 'pg', query, proxy, transactionProxy, benchmarkProxy, migrate: migrateFn, migrateSteps };
 	}
 
 	if (await checkPackage('postgres')) {
@@ -882,6 +931,7 @@ export const preparePostgresDB = async (
 			proxy,
 			transactionProxy,
 			migrate: migrateFn,
+			migrateSteps: await pgMigrateSteps(db),
 		};
 	}
 
@@ -990,6 +1040,7 @@ export const preparePostgresDB = async (
 			proxy,
 			transactionProxy,
 			migrate: migrateFn,
+			migrateSteps: await pgMigrateSteps(db),
 		};
 	}
 
@@ -1104,6 +1155,7 @@ export const preparePostgresDB = async (
 			proxy,
 			transactionProxy,
 			migrate: migrateFn,
+			migrateSteps: await pgMigrateSteps(db),
 		};
 	}
 
@@ -1160,7 +1212,14 @@ export const preparePostgresDB = async (
 			return results;
 		};
 
-		return { packageName: 'bun', query, proxy, transactionProxy, migrate: migrateFn };
+		return {
+			packageName: 'bun',
+			query,
+			proxy,
+			transactionProxy,
+			migrate: migrateFn,
+			migrateSteps: await pgMigrateSteps(db),
+		};
 	}
 
 	if (await hasBundledClient()) {

@@ -103,6 +103,8 @@ Examples:
 }
 ```
 
+For postgresql, when a `concurrently` hint (or the user, in a TTY) made an index statement run `CONCURRENTLY`, the `migration.sql` starts with `-- drizzle:no-transaction` and runs without a transaction. The envelope is the same. See [HINTS.md](./HINTS.md#concurrently).
+
 When `generate --fix-conflicts` (postgresql only) deletes migrations, the `ok` or `no_changes` envelope also has `deleted_migrations`: the migration folders that the fix deleted. `no_changes` then means that the remaining migrations already matched the schema, so the fix wrote no new migration. If some of them were custom migrations, `deleted_custom_migrations` lists those folders too. If the folder has no conflict, the fix deletes nothing, and the envelope has no `deleted_migrations`. With `--explain`, the fix deletes nothing. If the folder has conflicts, the envelope has `fix` in place of `deleted_migrations`. See [`--explain` in JSON mode](#--explain-in-json-mode) and [`check` conflicts](#check-conflicts).
 
 `generate --output json --explain` and `push --output json --explain` success (non-empty diff):
@@ -165,6 +167,11 @@ Example response (one item of each `MissingHint.type`):
       "kind": "table",
       "entity": ["public", "users"],
       "reason": "non_empty"
+    },
+    {
+      "type": "concurrently",
+      "kind": "create_index",
+      "entity": ["public", "users", "users_email_idx"]
     }
   ]
 }
@@ -358,6 +365,8 @@ Examples:
 
 When the diff is empty, `push --output json --explain` and `generate --output json --explain` return `status: "no_changes"` instead of this payload.
 
+`--explain` resolves the same decisions as a real run before it shows the plan. Without the hints it returns `status: "missing_hints"`, as the run would. For postgresql that includes the `concurrently` items, and the `create_index`, `drop_index` and `recreate_index` statements of the plan have `concurrently: true` for a `true` hint.
+
 `generate --fix-conflicts --explain` (postgresql only) deletes nothing. The statements are the ones that the new migration would hold after the fix. If the folder has conflicts, the `ok` payload and the `no_changes` envelope also have `fix`, with the same shape as `fix` in the [`check` conflicts](#check-conflicts) error: `migrations` lists the folders that the fix would delete, and `customMigrations` lists the custom migrations among them. If the folder has no conflict, the result has no `fix`.
 
 `generate` rejects `--explain` together with `--custom`, because a custom migration has no SQL to explain. The error has `code: "unsupported_command_dialect_error"` and the meta `{ command: "generate", option: "explain", conflictsWith: "custom" }`, and `generate` writes nothing.
@@ -421,6 +430,13 @@ Older drizzle-kit versions wrote `meta/_journal.json` and `meta/<n>_snapshot.jso
 ### Folder order
 
 Each folder name must sort after the names of all its parents, because migrate runs the SQL in folder-name order. `generate` names a new folder after the current time. For postgresql, if the clock is behind the newest parent, `generate` uses the time of that parent plus one second. The other dialects always name the folder from the local clock. In a postgres folder, a folder that sorts before one of its parents stops every command with `check_error` kind `order`. See [`check` integrity errors](#check-integrity-errors).
+
+### Migrations without a transaction (postgresql)
+
+The drizzle-orm migrator runs each `migration.sql` in a transaction, so a migration that fails leaves nothing applied. A `migration.sql` whose first line is `-- drizzle:no-transaction` runs without one: its statements run one by one, in the order of the file, split at `--> statement-breakpoint`. `generate` writes that line when an index statement runs `CONCURRENTLY` (see [HINTS.md](./HINTS.md#concurrently)), and a custom migration can start with it.
+
+The migrations table records how far such a migration got. When a statement fails, the statements before it stay applied, and the table keeps the statement that failed and its error. The next `migrate` continues from that statement, so it can be fixed in the file first. The statements that were already applied must stay as they are: `migrate` stops when one of them changed.
+
 
 ### Snapshot formats per dialect
 

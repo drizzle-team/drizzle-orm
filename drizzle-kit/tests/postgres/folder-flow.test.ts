@@ -34,7 +34,14 @@ test('generate stores one footprint for each statement of a migration, and a cus
 	};
 
 	const first = await flow.generate('main', v1);
-	const second = await flow.generate('main', v2);
+	const second = await flow.generate('main', v2, {
+		hints: [{
+			kind: 'create_index',
+			entity: ['public', 'users', 'users_email_idx'],
+			type: 'concurrently',
+			value: false,
+		}],
+	});
 	const custom = await flow.generate('main', v2, { custom: true });
 
 	expect(flow.footprints('main', first.folder)).toMatchObject([
@@ -190,7 +197,12 @@ test('after a column drop, an index of that column stays in the state with its o
 	};
 	await flow.generate('main', v1);
 
-	const { folder } = await flow.generate('main', v2);
+	// The index is created again with its new columns, on a table that exists: generate asks how
+	const { folder } = await flow.generate('main', v2, {
+		hints: [
+			{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_contact_idx'], value: false },
+		],
+	});
 
 	expect(flow.state('main', folder)).toStrictEqual(schemaState(v2));
 	expect(await flow.tryGenerate('main', v2)).toMatchObject({ status: 'no_changes' });
@@ -281,7 +293,15 @@ test('linear history writes a base snapshot and then diff snapshots', async () =
 
 	const steps = [
 		{ schema: v1, folder: (await flow.generate('main', v1)).folder },
-		{ schema: v2, folder: (await flow.generate('main', v2)).folder },
+		{
+			schema: v2,
+			folder: (await flow.generate('main', v2, {
+				// A new index on a table that exists: generate asks how to create it
+				hints: [
+					{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_email_idx'], value: false },
+				],
+			})).folder,
+		},
 		{
 			schema: v3,
 			folder: (await flow.generate('main', v3, {

@@ -6,6 +6,8 @@ import type { PostgresDatabase } from 'drizzle-orm/postgres';
 import { migrate } from 'drizzle-orm/postgres/migrator';
 import { drizzle as drizzleNeonWs } from 'drizzle-orm/postgres/neon-ws';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/migrator';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres/neon-ws';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import {
@@ -25,6 +27,7 @@ import {
 import { tests } from './common';
 import { preparedNameTests } from './common-prepared-names';
 import { localNeonWsOptions, postgresNeonWsTest as test } from './instrumentation';
+import { tests as migratorTests } from './migrator';
 import { type BulkDrizzle, bulkTests } from './postgres-bulk';
 import { usersMigratorTable } from './schema';
 import {
@@ -68,6 +71,11 @@ const skips = [
 
 tests(test, skips);
 preparedNameTests(test);
+// drizzle-orm 0.45 has no `postgres/neon-ws`
+migratorTests(test, {
+	migrate,
+	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
 
 bulkTests(test, { name: 'neon_ws', drizzle: drizzleNeonWs as BulkDrizzle });
 

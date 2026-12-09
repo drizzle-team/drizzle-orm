@@ -22,6 +22,8 @@ import * as Layer from 'effect/Layer';
 import * as Predicate from 'effect/Predicate';
 import * as Result from 'effect/Result';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import * as PostgresHttpDrizzleRc6 from 'ormRc6/postgres/effect/http';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/effect/http/migrator';
 import { Client as PgPeerClient } from 'pg';
 import { beforeAll } from 'vitest';
 import { randomString } from '~/utils';
@@ -45,6 +47,7 @@ import {
 	runCommonEffectPgTests,
 } from './effect-common';
 import { recreateDatabases, testDatabase } from './instrumentation';
+import { effectMigratorTests } from './migrator-effect';
 import { usersMigratorTable } from './schema';
 
 const DATABASE = testDatabase('db26');
@@ -729,7 +732,7 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				expect(migratorRes.failure.exitCode).toBe('databaseMigrations');
 			}));
 
-		it.effect('migrator : a failing migration leaves nothing applied', () =>
+		it.effect('migrator : a failing migration leaves broken migration unapplied', () =>
 			Effect.gen(function*() {
 				const db = yield* DBTag;
 
@@ -749,12 +752,27 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				const present = yield* db.execute<{ present: boolean }>(
 					sql`select to_regclass('public.http_mig_ok') is not null as present`,
 				);
-				expect(present.rows[0]!.present).toBe(false);
+				expect(present.rows[0]!.present).toBe(true);
 
 				const applied = yield* db.execute<{ n: number }>(
 					sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
 				);
-				expect(applied.rows[0]!.n).toBe(0);
+				expect(applied.rows[0]!.n).toBe(1);
 			}));
 	},
+});
+
+/** The suite's database, with the client rc.6's driver looks up */
+const MigratorLive = Layer.merge(
+	ClientLive,
+	Layer.effect(CommonDB, PostgresHttpDrizzle.makeWithDefaults({ relations: commonRelations })).pipe(
+		Layer.provide(ClientLive),
+	),
+);
+
+// drizzle-orm 0.45 has no `postgres/effect/http`. rc.6 runs on the gateway client of `ClientLive`
+effectMigratorTests(MigratorLive, {
+	migrate,
+	migrateV1: (config) =>
+		PostgresHttpDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
 });

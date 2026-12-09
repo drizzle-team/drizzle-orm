@@ -1,10 +1,12 @@
 import chalk from 'chalk';
 import { render } from 'hanji';
 import type { Resolver } from '../dialects/common';
+import type { ConcurrentlyResolver } from '../dialects/postgres/diff';
 import { isInteractive } from './context';
 import { InvalidHintsCliError } from './errors';
-import { tuplesEqual } from './hints';
-import type { Hint, HintsHandler, IdFor, RenameCreateHintKind } from './hints';
+import { concurrentlyVerbs, tuplesEqual } from './hints';
+import type { ConcurrentlyId, Hint, HintsHandler, IdFor, RenameCreateHintKind } from './hints';
+import { Select } from './selector-ui';
 import type { RenamePromptItem } from './views';
 import { humanizeKind, humanLog, isRenamePromptItem, ResolveSelect } from './views';
 
@@ -193,6 +195,33 @@ export const resolver = <T extends PromptEntityBase>(
 
 		return isInteractive() ? resolveTtyMode() : resolveFromHints();
 	};
+};
+
+export const concurrentlyResolver = (hints: HintsHandler): ConcurrentlyResolver => async ({ kind, index }) => {
+	const entity: ConcurrentlyId = [index.schema, index.table, index.name];
+	const hint = hints.matchConcurrently(kind, entity);
+	if (hint) return hint.value;
+
+	if (!isInteractive()) {
+		hints.pushMissingHint({ type: 'concurrently', kind, entity });
+		return false;
+	}
+
+	const [Verb, verb] = concurrentlyVerbs[kind];
+	humanLog(
+		`\n${Verb} index ${chalk.bold(index.name)} on ${chalk.bold(`${index.schema}.${index.table}`)} concurrently?`,
+	);
+	const { status, data } = await render(
+		new Select([`Yes, ${chalk.bold(verb)} concurrently`, `No, ${chalk.bold(verb)} as usual`]),
+	);
+
+	// Preserve the existing abort behavior for interactive runs.
+	if (status === 'aborted') {
+		console.error('ERROR');
+		process.exit(1);
+	}
+
+	return data?.index === 0;
 };
 
 const applySelection = <T extends PromptEntityBase>(

@@ -221,14 +221,15 @@ export class InvalidHintsCliError extends DrizzleCliError {
 const missingHintsMessage = (missingHints: readonly MissingHint[]): string => {
 	const lines = missingHints.map((it) => {
 		const entity = `${it.kind} ${it.entity.join('.')}`;
-		return it.type === 'rename_or_create'
-			? `- ${entity}: rename of a deleted ${it.kind} or a new one?`
-			: `- ${entity}: data loss must be confirmed`;
+		if (it.type === 'rename_or_create') return `- ${entity}: rename of a deleted ${it.kind} or a new one?`;
+		if (it.type === 'concurrently') return `- ${entity}: concurrently?`;
+		return `- ${entity}: data loss must be confirmed`;
 	});
 
 	return `Schema changes require hints to resolve:\n${lines.join('\n')}\n`
 		+ 'Pass a hint for each entity in the hints option: { type: "rename" | "create", ... } for a rename question, '
-		+ '{ type: "confirm_data_loss", ... } for data loss.';
+		+ '{ type: "confirm_data_loss", ... } for data loss, '
+		+ '{ type: "concurrently", ..., value: true | false } for an index statement.';
 };
 
 export class MissingHintsError extends DrizzleCliError {

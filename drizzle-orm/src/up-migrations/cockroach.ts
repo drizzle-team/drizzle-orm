@@ -1,5 +1,5 @@
 import type { CockroachSession } from '~/cockroach-core/session.ts';
-import type { MigrationMeta } from '~/migrator.ts';
+import type { MigrationMeta } from '~/migrator.utils.ts';
 import { sql } from '~/sql/sql.ts';
 import { GET_VERSION_FOR, matchMigrationRows, type UpgradeResult } from './utils.ts';
 

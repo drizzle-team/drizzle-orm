@@ -1,4 +1,4 @@
-import type { MigrationMeta } from '~/migrator.ts';
+import type { MigrationMeta } from '~/migrator.utils.ts';
 import type { MsSqlSession } from '~/mssql-core/session.ts';
 import { sql } from '~/sql/sql.ts';
 import { GET_VERSION_FOR, matchMigrationRows, type UpgradeResult } from './utils.ts';

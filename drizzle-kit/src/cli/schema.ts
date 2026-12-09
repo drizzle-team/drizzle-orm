@@ -390,6 +390,7 @@ export const migrate = command({
 	options: {
 		config: optionConfig,
 		ignoreConflicts: optionIgnoreConflicts,
+		status: boolean('status').desc('Show applied and pending migrations without running them (postgresql only)'),
 	},
 	transform: async (opts) => {
 		const migrateConf = await prepareMigrateConfig(opts.config);
@@ -398,16 +399,25 @@ export const migrate = command({
 			...(opts.ignoreConflicts !== undefined && {
 				ignoreConflicts: opts.ignoreConflicts,
 			}),
+			...(opts.status && { status: opts.status }),
 		};
 	},
 	handler: async (opts) => {
 		await assertOrmCoreVersion();
 		await assertPackages('drizzle-orm');
 		assertV3OutFolder(opts.out);
-		const { dialect, schema, table, out, credentials, ignoreConflicts } = opts;
+		const { dialect, schema, table, out, credentials, ignoreConflicts, status } = opts;
+
+		if (status && dialect !== 'postgresql') {
+			throw new UnsupportedCommandCliError('migrate', '--status is supported only for postgresql.', {
+				dialect,
+				option: 'status',
+			});
+		}
 
 		assertConflictOptions('migrate', dialect, { ignoreConflicts });
-		await checkHandler(out, dialect, ignoreConflicts);
+		// A status only reads, so it also works on a folder with conflicts
+		if (!status) await checkHandler(out, dialect, ignoreConflicts);
 
 		if (dialect === 'postgresql') {
 			if ('driver' in credentials) {
@@ -438,15 +448,18 @@ export const migrate = command({
 				}
 			}
 			const { preparePostgresDB } = await import('./connections');
-			const { migrate } = await preparePostgresDB(credentials);
-			await renderWithTask(
-				new MigrateProgress(),
-				migrate({
-					migrationsFolder: out,
-					migrationsTable: table,
-					migrationsSchema: schema,
-				}),
-			);
+			const { migrateSteps, query } = await preparePostgresDB(credentials);
+
+			const migrateConfig = { migrationsFolder: out, migrationsTable: table, migrationsSchema: schema };
+
+			if (status) {
+				const { handle } = await import('./commands/migrate-status-postgres');
+				await handle({ query }, migrateConfig);
+				return;
+			}
+
+			const { handle } = await import('./commands/migrate-postgres');
+			await handle(migrateSteps, { query }, migrateConfig);
 		} else if (dialect === 'mysql') {
 			const { connectToMySQL } = await import('./connections');
 			const { migrate } = await connectToMySQL(credentials);

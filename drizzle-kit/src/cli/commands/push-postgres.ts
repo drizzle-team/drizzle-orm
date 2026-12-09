@@ -28,7 +28,7 @@ import { isInteractive, outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
 import { highlightSQL } from '../highlighter';
 import type { HintsHandler } from '../hints';
-import { resolver } from '../prompts';
+import { concurrentlyResolver, resolver } from '../prompts';
 import { Select } from '../selector-ui';
 import type { EntitiesFilterConfig } from '../validations/common';
 import type { PostgresCredentials } from '../validations/postgres';
@@ -137,6 +137,9 @@ export const handle = async (
 		resolver<ForeignKey>('foreign key', hints),
 		'push',
 		metadata,
+		true,
+		// Push runs each statement on its own, outside a transaction, so a CONCURRENTLY statement runs as it is
+		concurrentlyResolver(hints),
 	);
 
 	if (hints.hasMissingHints()) {

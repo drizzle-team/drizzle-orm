@@ -51,8 +51,8 @@ export default defineConfig({
 				: []),
 			'tests/pg/awsdatapi.test.ts',
 			'tests/awsdatapi.alltypes.test.ts',
-			// Have a strange "invalid SQL: ERROR: must be owner of schema public" error. Will need to check with xata team
-			'tests/pg/xata-http.test.ts',
+			// Vitest under the Bun runtime: `test:bun-vitest`, with vitest-bun.config.ts
+			'tests/bun-vitest/**',
 			// todo: remove
 			'js-tests/driver-init/module/vercel.test.mjs',
 			'js-tests/driver-init/commonjs/vercel.test.cjs',

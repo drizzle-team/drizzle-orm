@@ -18,9 +18,12 @@ import { migrate } from 'drizzle-orm/postgres/effect/neon-http/migrator';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
+import * as Layer from 'effect/Layer';
 import * as Predicate from 'effect/Predicate';
 import * as Result from 'effect/Result';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import * as PostgresNeonHttpDrizzleRc6 from 'ormRc6/postgres/effect/neon-http';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/effect/neon-http/migrator';
 import { beforeAll, describe } from 'vitest';
 import {
 	allTypesData,
@@ -42,6 +45,7 @@ import {
 	runCommonEffectPgTests,
 } from './effect-common';
 import { neonPoolDatabases, preparePostgresNeonHttpClient } from './instrumentation';
+import { effectMigratorTests } from './migrator-effect';
 import { usersMigratorTable } from './schema';
 
 /**
@@ -410,7 +414,7 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				expect(yield* db.select().from(usersMigratorTable)).toEqual([{ id: 1, name: 'John', email: 'email' }]);
 			}));
 
-		it.effect('migrator : a failing migration leaves nothing applied', () =>
+		it.effect('migrator : a failing migration leaves broken migration unapplied', () =>
 			Effect.gen(function*() {
 				const db = yield* DBTag;
 
@@ -428,12 +432,30 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				const present = yield* db.execute<{ present: boolean }>(
 					sql`select to_regclass('public.neon_mig_ok') is not null as present`,
 				);
-				expect(present.rows[0]!.present).toBe(false);
+				expect(present.rows[0]!.present).toBe(true);
 
 				const applied = yield* db.execute<{ n: number }>(
 					sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
 				);
-				expect(applied.rows[0]!.n).toBe(0);
+				expect(applied.rows[0]!.n).toBe(1);
 			}));
 	},
+});
+
+/** One database of the pool for the whole migrator suite, with the client rc.6's driver looks up */
+const MigratorLive = Layer.effectContext(
+	Effect.map(
+		database,
+		({ commonDb, client }) =>
+			Context.make(CommonDB, commonDb).pipe(Context.add(DrizzlePostgresHttpClient.DrizzlePostgresHttpClient, client)),
+	),
+);
+
+// drizzle-orm 0.45 has no `postgres/effect/neon-http`. rc.6 runs on the pool's own `DrizzlePostgresHttpClient`
+effectMigratorTests(MigratorLive, {
+	migrate,
+	// The batch fails with the client's `SqlError` as it is (postgres/effect/neon-http/session.ts)
+	rawBatchErrors: true,
+	migrateV1: (config) =>
+		PostgresNeonHttpDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
 });
