@@ -1,4 +1,4 @@
-import { MigrateError } from '~/errors';
+import { MigrateError } from '~/errors.ts';
 import type { MigrationMeta } from '~/migrator.utils';
 import type { Query, SQL } from '~/sql/sql.ts';
 
