@@ -4,7 +4,6 @@ import { render } from 'hanji';
 import path, { join } from 'path';
 import type { CockroachSnapshot } from '../../dialects/cockroach/snapshot';
 import type { MssqlSnapshot } from '../../dialects/mssql/snapshot';
-import type { MysqlSnapshot } from '../../dialects/mysql/snapshot';
 import type { PostgresSnapshot } from '../../dialects/postgres/snapshot';
 import type { SingleStoreSnapshot } from '../../dialects/singlestore/snapshot';
 import type { SqliteSnapshot } from '../../dialects/sqlite/snapshot';
@@ -19,7 +18,6 @@ type WriteResultConfigBase = {
 	snapshot:
 		| SqliteSnapshot
 		| PostgresSnapshot
-		| MysqlSnapshot
 		| MssqlSnapshot
 		| CockroachSnapshot
 		| SingleStoreSnapshot
