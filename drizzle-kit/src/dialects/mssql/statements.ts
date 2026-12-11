@@ -1,4 +1,5 @@
 import type { Simplify } from '../../utils';
+import type { Dependencies } from '../grammar';
 import type {
 	CheckConstraint,
 	Column,
@@ -119,6 +120,7 @@ export interface DropConstraint {
 export interface CreateView {
 	type: 'create_view';
 	view: View;
+	dependencies: Dependencies;
 }
 
 export interface DropView {
@@ -136,6 +138,7 @@ export interface AlterView {
 	type: 'alter_view';
 	diff: DiffEntities['views'];
 	view: View;
+	dependencies: Dependencies;
 }
 
 export interface CreateCheck {
@@ -158,6 +161,8 @@ export interface MoveTable {
 	name: string;
 	from: string;
 	to: string;
+	// The constraints of a table move with it, so their names must be free in the target schema.
+	constraintNames: string[];
 }
 
 export interface AddCheck {
