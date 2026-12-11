@@ -1,5 +1,6 @@
 import {
 	isNonConstantDefault,
+	namesIn,
 	parseSqliteDdl,
 	parseSqliteIndex,
 	parseViewSQL,
@@ -600,5 +601,24 @@ describe('isNonConstantDefault', () => {
 
 		const nonConstant = defaults.filter((it) => isNonConstantDefault(it));
 		expect(nonConstant).toStrictEqual(defaults);
+	});
+});
+
+describe('namesIn', () => {
+	test('a function call is not a name', () => {
+		expect(namesIn('lower(`c1`)')).toStrictEqual(['c1']);
+		expect(namesIn('coalesce ( c1, c2 )')).toStrictEqual(['c1', 'c2']);
+	});
+
+	test('a quoted name before a parenthesis is a name', () => {
+		expect(namesIn('"lower"(c1)')).toStrictEqual(['lower', 'c1']);
+	});
+
+	test('a string literal is not a name', () => {
+		expect(namesIn("c1 <> 'c2'")).toStrictEqual(['c1']);
+	});
+
+	test('a column with the name of the function that reads it is one name', () => {
+		expect(namesIn('lower(lower)')).toStrictEqual(['lower']);
 	});
 });

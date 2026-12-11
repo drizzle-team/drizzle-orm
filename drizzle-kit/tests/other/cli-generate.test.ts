@@ -62,7 +62,6 @@ test('generate #1', async (t) => {
 		bundle: false,
 
 		driver: undefined,
-		ignoreConflicts: false,
 		fixConflicts: false,
 		explain: false,
 		hints: expect.any(HintsHandler),
@@ -87,7 +86,6 @@ test('generate #2', async (t) => {
 		bundle: false,
 
 		driver: undefined,
-		ignoreConflicts: false,
 		fixConflicts: false,
 		explain: false,
 		hints: expect.any(HintsHandler),
@@ -109,7 +107,6 @@ test('generate #3', async (t) => {
 		bundle: false,
 
 		driver: undefined,
-		ignoreConflicts: false,
 		fixConflicts: false,
 		explain: false,
 		hints: expect.any(HintsHandler),
@@ -132,7 +129,6 @@ test('generate #4', async (t) => {
 		bundle: false,
 
 		driver: undefined,
-		ignoreConflicts: false,
 		fixConflicts: false,
 		explain: false,
 		hints: expect.any(HintsHandler),
@@ -154,7 +150,6 @@ test('generate #5', async (t) => {
 		bundle: false,
 
 		driver: undefined,
-		ignoreConflicts: false,
 		fixConflicts: false,
 		explain: false,
 		hints: expect.any(HintsHandler),
@@ -176,7 +171,6 @@ test('generate #7', async (t) => {
 		bundle: false,
 
 		driver: undefined,
-		ignoreConflicts: false,
 		fixConflicts: false,
 		explain: false,
 		hints: expect.any(HintsHandler),
@@ -199,7 +193,6 @@ test('generate #8', async (t) => {
 		bundle: true, // expo driver
 
 		driver: 'expo',
-		ignoreConflicts: false,
 		fixConflicts: false,
 		explain: false,
 		hints: expect.any(HintsHandler),
@@ -221,7 +214,6 @@ test('generate #9', async (t) => {
 		bundle: true, // expo driver
 
 		driver: 'durable-sqlite',
-		ignoreConflicts: false,
 		fixConflicts: false,
 		explain: false,
 		hints: expect.any(HintsHandler),
@@ -247,7 +239,6 @@ test('generate #10', async (t) => {
 		bundle: false,
 
 		driver: undefined,
-		ignoreConflicts: false,
 		fixConflicts: false,
 		explain: false,
 		hints: expect.any(HintsHandler),
@@ -264,7 +255,6 @@ test('generate #10 tsconfig paths', async () => {
 		if (res.type !== 'handler') assert.fail(res.type, 'handler');
 		expect(res.options).toStrictEqual({
 			dialect: 'postgresql',
-			ignoreConflicts: false,
 			fixConflicts: false,
 			name: undefined,
 			custom: false,
@@ -303,7 +293,6 @@ test('generate --explain', async (t) => {
 		out: 'drizzle',
 		bundle: false,
 		driver: undefined,
-		ignoreConflicts: false,
 		fixConflicts: false,
 		explain: true,
 		hints: expect.any(HintsHandler),
@@ -403,7 +392,6 @@ test('validate config #1', async (t) => {
 		custom: false,
 		out: 'drizzle',
 		driver: undefined,
-		ignoreConflicts: false,
 		fixConflicts: false,
 		name: undefined,
 		explain: false,
@@ -445,7 +433,6 @@ test('validate config #2', async (t) => {
 		custom: false,
 		out: 'test',
 		driver: 'pglite',
-		ignoreConflicts: false,
 		fixConflicts: false,
 		name: undefined,
 		explain: false,
@@ -513,7 +500,6 @@ test('validate config #5', async (t) => {
 		custom: false,
 		out: 'drizzle',
 		driver: 'd1-http',
-		ignoreConflicts: false,
 		fixConflicts: false,
 		name: undefined,
 		explain: false,
