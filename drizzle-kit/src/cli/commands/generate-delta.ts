@@ -14,6 +14,7 @@ import { mockResolver } from '../../utils/mocks';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
 import { concurrentlyResolver, resolverOf } from '../prompts';
+import { withStyle } from '../validations/outputs';
 import { explain, explainJsonOutput, humanLog } from '../views';
 import { checkDeltaMigrations } from './check';
 import { applyConflictFix, describeAppliedFix, describeConflictFix } from './fix-conflicts';
@@ -90,6 +91,15 @@ export const generateMigration = async <TState extends State>(
 
 	if (config.hints.hasMissingHints()) {
 		return config.hints.toResponse();
+	}
+
+	const statementErrors = format.statementErrors?.(statements, ddlCur) ?? [];
+	if (statementErrors.length > 0) {
+		throw new CommandOutputCliError(
+			'generate',
+			statementErrors.map((it) => withStyle.errorWarning(it)).join('\n\n'),
+			{ stage: 'suggestions', dialect: format.dialect },
+		);
 	}
 
 	if (!config.explain) {

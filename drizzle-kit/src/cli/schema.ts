@@ -10,14 +10,13 @@ import { dialects } from '../utils/schemaValidator';
 import '../@types/utils';
 import type { MigrationConfig, MigratorInitFailResponse } from 'drizzle-orm/migrator';
 import { type CheckWarning, schemaWarnings } from '../migrations/check-schema';
-import { deltaFormatDialects, deltaFormats, usesDeltaFormat } from '../migrations/registry';
+import { deltaFormats, listDeltaFormatDialects, usesDeltaFormat } from '../migrations/registry';
 import { assertUnreachable } from '../utils';
 import { assertV3OutFolder, prepareFilenames } from '../utils/utils-node';
 import { assertConflictOptions, checkDeltaMigrations, checkHandler } from './commands/check';
 import type { Setup } from './commands/studio';
 import { upToDeltaFormat } from './commands/up-delta';
 import { upMssqlHandler } from './commands/up-mssql';
-import { upMysqlHandler } from './commands/up-mysql';
 import { upSinglestoreHandler } from './commands/up-singlestore';
 import { upSqliteHandler } from './commands/up-sqlite';
 import {
@@ -123,10 +122,7 @@ export const runGenerate = async (
 		config.ignoreConflicts,
 	);
 
-	if (dialect === 'mysql') {
-		const { handle } = await import('./commands/generate-mysql');
-		return await handle(config, checkResult);
-	} else if (dialect === 'sqlite') {
+	if (dialect === 'sqlite') {
 		const { handle } = await import('./commands/generate-sqlite');
 		return await handle(config as Parameters<typeof handle>[0], checkResult);
 	} else if (dialect === 'turso') {
@@ -338,7 +334,7 @@ const optionDriver = string()
 	.desc('Database driver');
 
 const optionIgnoreConflicts = boolean('ignore-conflicts').desc(
-	`Skip the conflict checks (not for ${deltaFormatDialects.join(' or ')})`,
+	`Skip the conflict checks (not for ${listDeltaFormatDialects('or')})`,
 );
 const optionHints = string().desc('Inline JSON array of hints');
 const optionHintsFile = string('hints-file').desc('Path to a JSON file containing a hints array');
@@ -358,7 +354,7 @@ export const generateOptions = {
 	ignoreConflicts: optionIgnoreConflicts,
 	fixConflicts: boolean('fix-conflicts').desc(
 		`Delete the conflicting migrations and their children, then generate one new migration (${
-			deltaFormatDialects.join(' and ')
+			listDeltaFormatDialects('and')
 		})`,
 	),
 	explain: boolean()
@@ -680,8 +676,6 @@ export const runUp = async (
 	let upgraded: string[];
 	if (usesDeltaFormat(dialect)) {
 		upgraded = await upToDeltaFormat(out, deltaFormats[dialect]);
-	} else if (dialect === 'mysql') {
-		upgraded = upMysqlHandler(out);
 	} else if (dialect === 'sqlite' || dialect === 'turso') {
 		upgraded = upSqliteHandler(out);
 	} else if (dialect === 'singlestore') {
@@ -1247,9 +1241,6 @@ export const runExport = async (
 	if (usesDeltaFormat(dialect)) {
 		const { handleExport } = await import('./commands/generate-delta');
 		({ statements, warnings } = await handleExport(config, deltaFormats[dialect]));
-	} else if (dialect === 'mysql') {
-		const { handleExport } = await import('./commands/generate-mysql');
-		({ statements, warnings } = await handleExport(config));
 	} else if (dialect === 'sqlite') {
 		const { handleExport } = await import('./commands/generate-sqlite');
 		({ statements, warnings } = await handleExport(config));
