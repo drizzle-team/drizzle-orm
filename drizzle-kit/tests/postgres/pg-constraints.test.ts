@@ -2367,7 +2367,7 @@ test('generated + fk', async (t) => {
 	expect(st).toStrictEqual([
 		'ALTER TABLE "table" DROP CONSTRAINT "table_bool_table_with_gen_bool_fkey";',
 		`ALTER TABLE \"table_with_gen\" DROP COLUMN \"bool\";`,
-		`ALTER TABLE \"table_with_gen\" ADD COLUMN \"bool\" boolean GENERATED ALWAYS AS (("table_with_gen"."column2" is null)) STORED;`,
+		`ALTER TABLE \"table_with_gen\" ADD COLUMN \"bool\" boolean GENERATED ALWAYS AS (("table_with_gen"."column2" is null)) STORED NOT NULL;`,
 		'ALTER TABLE "table_with_gen" ADD CONSTRAINT "table_with_gen_bool_key" UNIQUE("bool");',
 		'ALTER TABLE "table" ADD CONSTRAINT "table_bool_table_with_gen_bool_fkey" FOREIGN KEY ("bool") REFERENCES "table_with_gen"("bool");',
 	]);
@@ -2414,7 +2414,7 @@ test('generated + unique', async (t) => {
 	expect(st).toStrictEqual([
 		`ALTER TABLE \"table\" RENAME COLUMN \"column2\" TO \"column3\";`,
 		`ALTER TABLE \"table\" DROP COLUMN \"bool\";`,
-		`ALTER TABLE \"table\" ADD COLUMN \"bool\" boolean GENERATED ALWAYS AS ((((\"table\".\"column1\" is null)) and ((\"table\".\"column3\" is null)))) STORED;`,
+		`ALTER TABLE \"table\" ADD COLUMN \"bool\" boolean GENERATED ALWAYS AS ((((\"table\".\"column1\" is null)) and ((\"table\".\"column3\" is null)))) STORED NOT NULL;`,
 		'ALTER TABLE "table" ADD CONSTRAINT "table_bool_key" UNIQUE("bool");',
 	]);
 	// push is not triggered on generated change
@@ -2462,7 +2462,7 @@ test('generated + pk', async (t) => {
 	expect(st).toStrictEqual([
 		`ALTER TABLE \"table\" RENAME COLUMN \"column2\" TO \"column3\";`,
 		`ALTER TABLE \"table\" DROP COLUMN \"bool\";`,
-		`ALTER TABLE \"table\" ADD COLUMN \"bool\" boolean PRIMARY KEY GENERATED ALWAYS AS ((((\"table\".\"column1\" is null)) and ((\"table\".\"column3\" is null)))) STORED;`,
+		`ALTER TABLE \"table\" ADD COLUMN \"bool\" boolean PRIMARY KEY GENERATED ALWAYS AS ((((\"table\".\"column1\" is null)) and ((\"table\".\"column3\" is null)))) STORED NOT NULL;`,
 	]);
 	// push is not triggered on generated change
 	expect(pst).toStrictEqual([
@@ -2888,4 +2888,56 @@ test('Issue No6472. Drop column that is in constraint', async () => {
 	];
 	expect(st1).toStrictEqual(st0);
 	expect(pst1).toStrictEqual(st0);
+});
+
+test('rename a unique constraint to the old name of another renamed unique constraint', async () => {
+	const from = {
+		cats: pgTable('cats', { a: integer() }, (t) => [unique('key_a').on(t.a)]),
+		dogs: pgTable('dogs', { a: integer() }, (t) => [unique('key_b').on(t.a)]),
+	};
+	const to = {
+		cats: pgTable('cats', { a: integer() }, (t) => [unique('key_b').on(t.a)]),
+		dogs: pgTable('dogs', { a: integer() }, (t) => [unique('key_c').on(t.a)]),
+	};
+
+	const renames = ['public.cats.key_a->public.cats.key_b', 'public.dogs.key_b->public.dogs.key_c'];
+	const { sqlStatements: st } = await diff(from, to, renames);
+
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to, renames });
+
+	const st0 = [
+		'ALTER TABLE "dogs" RENAME CONSTRAINT "key_b" TO "key_c";',
+		'ALTER TABLE "cats" RENAME CONSTRAINT "key_a" TO "key_b";',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+});
+
+test('rename a primary key to the old name of a renamed unique constraint', async () => {
+	const from = {
+		cats: pgTable('cats', { a: integer(), b: integer() }, (t) => [
+			primaryKey({ name: 'pk_old', columns: [t.a] }),
+			unique('k').on(t.b),
+		]),
+	};
+	const to = {
+		cats: pgTable('cats', { a: integer(), b: integer() }, (t) => [
+			primaryKey({ name: 'k', columns: [t.a] }),
+			unique('k2').on(t.b),
+		]),
+	};
+
+	const renames = ['public.cats.pk_old->public.cats.k', 'public.cats.k->public.cats.k2'];
+	const { sqlStatements: st } = await diff(from, to, renames);
+
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to, renames });
+
+	const st0 = [
+		'ALTER TABLE "cats" RENAME CONSTRAINT "k" TO "k2";',
+		'ALTER TABLE "cats" RENAME CONSTRAINT "pk_old" TO "k";',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
 });

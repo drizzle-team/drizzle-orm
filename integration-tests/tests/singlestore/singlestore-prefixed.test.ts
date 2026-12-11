@@ -761,7 +761,7 @@ test('left join (grouped fields)', async () => {
 		city: {
 			id: citiesTable.id,
 			name: citiesTable.name,
-			nameUpper: sql<string>`upper(${citiesTable.name})`,
+			nameUpper: sql<string | null>`upper(${citiesTable.name})`,
 		},
 	}).from(users2Table)
 		.leftJoin(citiesTable, eq(users2Table.cityId, citiesTable.id))
@@ -1227,7 +1227,12 @@ test('join on aliased sql from with clause', async () => {
 		.from(users)
 		.leftJoin(cities, (cols) => eq(cols.cityId, cols.userId));
 
-	Expect<Equal<{ userId: number; name: string; userCity: string; cityId: number; cityName: string }[], typeof result>>;
+	Expect<
+		Equal<
+			{ userId: number; name: string; userCity: string; cityId: number | null; cityName: string | null }[],
+			typeof result
+		>
+	>;
 
 	expect(result).toEqual([
 		{ userId: 1, name: 'John', userCity: 'New York', cityId: 1, cityName: 'Paris' },

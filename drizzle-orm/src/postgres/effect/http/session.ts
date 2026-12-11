@@ -9,7 +9,9 @@ import { EffectDrizzleQueryError, MigratorInitError } from '~/effect-core/errors
 import type { EffectLoggerShape } from '~/effect-core/logger.ts';
 import type { QueryEffectHKTBase } from '~/effect-core/query-effect.ts';
 import { entityKind } from '~/entity.ts';
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
+import type { MigrateError } from '~/errors.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import type { PgMigrationMeta } from '~/migrator.utils.ts';
 import type { PgDialect } from '~/pg-core/dialect.ts';
 import { PgEffectPreparedQuery, PgEffectSession, type PgEffectTransaction } from '~/pg-core/effect/session.ts';
 import type { PgTransactionConfig, PreparedQueryConfig } from '~/pg-core/session.ts';
@@ -18,6 +20,7 @@ import { buildHttpMulti } from '~/postgres/http/utils.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { runEffectProgram } from '~/runtime/effect.ts';
 import type { Query, SQL } from '~/sql/sql.ts';
+import { pgEffectMigrationRunner } from '~/up-migrations/pg-effect.ts';
 import { migrate as migrateProgram } from '~/up-migrations/pg-program.ts';
 
 export type { EffectPostgresHttpQueryResultHKT };
@@ -79,7 +82,7 @@ export const wrongKind = (expected: 'gateway' | 'neon', actual: 'gateway' | 'neo
 const noTransactions =
 	'No interactive transactions support in postgres HTTP drivers. Use `db.batch(...)` for an atomic set of statements, or a wire-protocol driver (`drizzle-orm/postgres/effect` over `DrizzlePostgresClient`) for interactive transactions';
 
-/** The index of the statement a failed `batch` request names in it's error, when the backend reports one */
+/** The index of the statement a failed `batch` request names in its error, when the backend reports one */
 const failedQueryIndex = (error: unknown): number | undefined => {
 	const seen = new Set<unknown>();
 	let e: any = error;
@@ -108,7 +111,7 @@ export class EffectPostgresHttpSession<
 	override prepareQuery<T extends PreparedQueryConfig = PreparedQueryConfig>(
 		query: Query,
 		mode: 'arrays' | 'objects' | 'raw' | 'call',
-		// HTTP holds no session to keep a prepared statement in: every statement is a request of it's own
+		// HTTP holds no session to keep a prepared statement in: every statement is a request of its own
 		_name: string | boolean,
 		mapper?: (rows: any[]) => any,
 		shape?: ShapeSpec,
@@ -157,9 +160,9 @@ export class EffectPostgresHttpSession<
 	}
 
 	/**
-	 * Non-atomic: pipelines all queries in a single request, each in it's own autocommit
+	 * Non-atomic: pipelines all queries in a single request, each in its own autocommit
 	 *
-	 * A failing query does not fail the others: each gives it's own `Result`, in input order
+	 * A failing query does not fail the others: each gives its own `Result`, in input order
 	 */
 	pipeline(
 		queries: readonly BatchItem<'pg'>[],
@@ -178,9 +181,9 @@ export class EffectPostgresHttpSession<
 		});
 	}
 	/**
-	 * Non-atomic: sends every query as it's own concurrent request, each in it's own autocommit
+	 * Non-atomic: sends every query as its own concurrent request, each in its own autocommit
 	 *
-	 * A failing query does not fail the others: each gives it's own `Result`, in input order
+	 * A failing query does not fail the others: each gives its own `Result`, in input order
 	 */
 	parallel(queries: readonly BatchItem<'pg'>[]): Effect.Effect<Result.Result<unknown, EffectDrizzleQueryError>[]> {
 		return Effect.suspend(() =>
@@ -192,7 +195,7 @@ export class EffectPostgresHttpSession<
 		);
 	}
 
-	/** Runs one statement of `parallel` as a request of it's own */
+	/** Runs one statement of `parallel` as a request of its own */
 	private runStatement(prepared: EffectPostgresHttpPreparedQuery<any>) {
 		const { sql, params } = prepared.getQuery();
 		const { shape } = prepared;
@@ -247,7 +250,10 @@ export class EffectPostgresHttpSession<
 }
 
 /** What a migration runs on: the session of either HTTP database, which both have these the same */
-type HttpMigrationSession = Pick<EffectPostgresHttpSession<AnyRelations>, 'execute' | 'objects' | 'atomically'>;
+type HttpMigrationSession = Pick<
+	EffectPostgresHttpSession<AnyRelations>,
+	'execute' | 'objects' | 'transaction' | 'atomically'
+>;
 
 /**
  * The migrator of both HTTP databases, gateway and Neon. HTTP has no interactive transactions: the statements of a
@@ -256,20 +262,17 @@ type HttpMigrationSession = Pick<EffectPostgresHttpSession<AnyRelations>, 'execu
  * @internal
  */
 export const migrateHttp = Effect.fn('migrate')(function*(
-	migrations: MigrationMeta[],
+	migrations: PgMigrationMeta[],
 	session: HttpMigrationSession,
 	config: MigrationConfig,
 ) {
+	// A `MigrateError` is a typed failure too
 	const initFailure = yield* runEffectProgram<
 		void | MigratorInitFailResponse,
-		Effect.Error<ReturnType<HttpMigrationSession['atomically']>>,
+		Effect.Error<ReturnType<HttpMigrationSession['atomically']>> | MigrateError,
 		never
 	>(() =>
-		migrateProgram(migrations, {
-			execute: (query) => session.execute(query),
-			objects: (query) => session.objects(query),
-			atomically: (statements) => session.atomically(statements),
-		}, config)
+		migrateProgram(migrations, pgEffectMigrationRunner(session, (statements) => session.atomically(statements)), config)
 	);
 
 	if (initFailure) return yield* new MigratorInitError({ exitCode: initFailure.exitCode });

@@ -1,6 +1,7 @@
 import { postponed } from '@drizzle/test-utils';
 import { and, eq, gt, or, sql } from 'drizzle-orm';
 import {
+	alias,
 	camelCase,
 	integer,
 	pgMaterializedView,
@@ -2568,6 +2569,30 @@ test('topological sort test. deep view chain (recreate) is created in dependency
 	expect(pst).toStrictEqual(st0);
 });
 
+// joined and aliased views are found as dependencies, dependents come first by name and by key
+test('topological sort test. joined and aliased views are created after views they read', async () => {
+	const t = pgTable('t', { id: integer() });
+	const zBase = pgView('z_base').as((qb) => qb.select({ id: t.id }).from(t));
+	const aliased = alias(zBase, 'x');
+	const aJoined = pgView('a_joined').as((qb) => qb.select({ id: t.id }).from(t).leftJoin(zBase, eq(zBase.id, t.id)));
+	const bAliased = pgView('b_aliased').as((qb) => qb.select({ id: aliased.id }).from(aliased));
+	const cAliasedJoined = pgView('c_aliased_joined').as((qb) =>
+		qb.select({ id: t.id }).from(t).leftJoin(aliased, eq(aliased.id, t.id))
+	);
+	const to = { aJoined, bAliased, cAliasedJoined, zBase, t };
+
+	// would throw if a dependent were created before its dependency
+	const { sqlStatements: pst } = await push({ db, to });
+
+	expect(pst).toStrictEqual([
+		'CREATE TABLE "t" (\n\t"id" integer\n);\n',
+		'CREATE VIEW "z_base" AS (select "id" from "t");',
+		'CREATE VIEW "a_joined" AS (select "t"."id" from "t" left join "z_base" on "z_base"."id" = "t"."id");',
+		'CREATE VIEW "b_aliased" AS (select "id" from "z_base" "x");',
+		'CREATE VIEW "c_aliased_joined" AS (select "t"."id" from "t" left join "z_base" "x" on "x"."id" = "t"."id");',
+	]);
+});
+
 // topological sort test. existing view gets a new definition that reads a brand-new view
 test('topological sort test. existing view starts reading a new view', async () => {
 	const t = pgTable('t', { id: integer() });
@@ -2663,4 +2688,31 @@ test('Issue No3309. tablesFilter with views', async () => {
 	];
 
 	expect(pst1).toStrictEqual(expectedSt1);
+});
+
+test('move a view with a new name when the new name is in use in the old schema', async () => {
+	const folder = pgSchema('folder');
+	const from = {
+		folder,
+		view: pgView('v', { one: integer() }).as(sql`select 1 as one`),
+		table: pgTable('v2', { id: integer() }),
+	};
+	const to = {
+		folder,
+		view: folder.view('v2', { one: integer() }).as(sql`select 1 as one`),
+		table: pgTable('v2', { id: integer() }),
+	};
+
+	const renames = ['public.v->folder.v2'];
+	const { sqlStatements: st } = await diff(from, to, renames);
+
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to, renames });
+
+	const st0 = [
+		'ALTER VIEW "v" SET SCHEMA "folder";',
+		'ALTER VIEW "folder"."v" RENAME TO "v2";',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
 });

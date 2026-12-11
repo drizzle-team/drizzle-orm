@@ -38,6 +38,10 @@ import {
 	varchar,
 } from 'drizzle-orm/pg-core';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { drizzle as drizzleOrm045 } from 'orm045/netlify-db';
+import { migrate as migrateOrm045 } from 'orm045/netlify-db/migrator';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/netlify-db';
+import { migrate as migrateOrmRc6 } from 'ormRc6/netlify-db/migrator';
 import pg from 'pg';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
@@ -45,6 +49,7 @@ import { tests } from './common';
 import { preparedNameTests } from './common-prepared-names';
 import { assertDroppedConnectionRejectsTransaction } from './connection-drop';
 import { netlifyDbTest as test } from './instrumentation';
+import { tests as migratorTests } from './migrator';
 import { usersMigratorTable, usersTable } from './schema';
 import {
 	assertMalformedSnapshotRejected,
@@ -58,6 +63,11 @@ const connectionString = process.env['NETLIFY_DB_URL']!;
 
 // COMMON
 tests(test, skips);
+migratorTests(test, {
+	migrate,
+	migrateV0: (client, config) => migrateOrm045(drizzleOrm045({ client }), config),
+	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
 // queries outside a transaction go over HTTP, which keeps no statements; a transaction runs on a WebSocket session
 preparedNameTests(test);
 

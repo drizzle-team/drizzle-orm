@@ -16,17 +16,17 @@ import { QueryPromise } from '~/query-promise.ts';
 import type { ExtractObjectValues } from '~/relations.ts';
 import type { Placeholder, Query, SQL, SQLWrapper } from '~/sql/sql.ts';
 import { type InferInsertModel, Table } from '~/table.ts';
-import { mapUpdateSet, orderSelectedFields, type UpdateSet } from '~/utils.ts';
-import type { MsSqlColumn } from '../columns/common.ts';
-import type { SelectedFieldsFlatUpdate, SelectedFieldsOrdered } from './select.types.ts';
+import { mapUpdateSet, type UpdateSet } from '~/utils.ts';
+import { orderOutputFields } from '../utils.ts';
+import type { SelectedFieldsFlatUpdate, SelectedFieldsOrderedOutput } from './select.types.ts';
 
 export interface MsSqlUpdateConfig {
 	where?: SQL | undefined;
 	set: UpdateSet;
 	table: MsSqlTable;
 	output?: {
-		inserted?: SelectedFieldsOrdered;
-		deleted?: SelectedFieldsOrdered;
+		inserted?: SelectedFieldsOrderedOutput;
+		deleted?: SelectedFieldsOrderedOutput;
 	};
 }
 
@@ -276,20 +276,20 @@ export class MsSqlUpdateBase<
 
 			if (fields.inserted) {
 				output.inserted = typeof fields.inserted === 'boolean'
-					? orderSelectedFields<MsSqlColumn>(columns, ['inserted'], this.dialect.codecs)
-					: orderSelectedFields<MsSqlColumn>(fields.inserted, ['inserted'], this.dialect.codecs);
+					? orderOutputFields(columns, ['inserted'], this.dialect.codecs)
+					: orderOutputFields(fields.inserted, ['inserted'], this.dialect.codecs);
 			}
 
 			if (fields.deleted) {
 				output.deleted = typeof fields.deleted === 'boolean'
-					? orderSelectedFields<MsSqlColumn>(columns, ['deleted'], this.dialect.codecs)
-					: orderSelectedFields<MsSqlColumn>(fields.deleted, ['deleted'], this.dialect.codecs);
+					? orderOutputFields(columns, ['deleted'], this.dialect.codecs)
+					: orderOutputFields(fields.deleted, ['deleted'], this.dialect.codecs);
 			}
 
 			this.config.output = output;
 		} else {
 			this.config.output = {
-				inserted: orderSelectedFields<MsSqlColumn>(columns, undefined, this.dialect.codecs),
+				inserted: orderOutputFields(columns, undefined, this.dialect.codecs),
 			};
 		}
 

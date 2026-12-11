@@ -1,4 +1,5 @@
 import type { Simplify } from '../../utils';
+import type { Dependencies } from '../grammar';
 import type {
 	CheckConstraint,
 	Column,
@@ -18,6 +19,9 @@ import type {
 export interface JsonCreateTable {
 	type: 'create_table';
 	table: Table;
+	// `dependencies` is optional here and on the statements below, because the convertors call each other
+	// without it. For example, `recreate_index` calls the `create_index` convertor.
+	dependencies?: Dependencies;
 }
 
 export interface JsonDropTable {
@@ -114,13 +118,6 @@ export interface JsonAlterRole {
 	role: Role;
 }
 
-export interface JsonDropValueFromEnum {
-	type: 'alter_type_drop_value';
-	deletedValues: string[];
-	enum: Enum;
-	columns: Column[];
-}
-
 export interface JsonCreateSequence {
 	type: 'create_sequence';
 	sequence: Sequence;
@@ -157,11 +154,13 @@ export interface JsonDropColumn {
 export interface JsonAddColumn {
 	type: 'add_column';
 	column: Column;
+	dependencies?: Dependencies;
 }
 
 export interface JsonCreatePolicy {
 	type: 'create_policy';
 	policy: Policy;
+	dependencies?: Dependencies;
 }
 
 export interface JsonDropPolicy {
@@ -186,22 +185,26 @@ export interface JsonAlterPolicy {
 	type: 'alter_policy';
 	diff: DiffEntities['policies'];
 	policy: Policy;
+	dependencies?: Dependencies;
 }
 export interface JsonRecreatePolicy {
 	type: 'recreate_policy';
 	diff: DiffEntities['policies'];
 	policy: Policy;
+	dependencies?: Dependencies;
 }
 
 export interface JsonCreateIndex {
 	type: 'create_index';
 	index: Index;
 	newTable: boolean;
+	dependencies?: Dependencies;
 }
 
 export interface JsonRecreateIndex {
 	type: 'recreate_index';
 	diff: DiffEntities['indexes'];
+	dependencies?: Dependencies;
 }
 
 export interface JsonCreateFK {
@@ -223,17 +226,23 @@ export interface JsonRecreateFK {
 export interface JsonAddCheck {
 	type: 'add_check';
 	check: CheckConstraint;
+	// The columns that the CHECK expression names, so that a drop or a rename of one of them conflicts.
+	columns: string[];
 }
 
 export interface JsonDropCheck {
 	type: 'drop_check';
 	check: CheckConstraint;
+	columns: string[];
 }
 
 export interface JsonAlterCheck {
 	type: 'alter_check';
 	check: CheckConstraint;
 	diff: DiffEntities['checks'];
+	// The columns of the new expression, and the columns of the old one.
+	newColumns: string[];
+	oldColumns: string[];
 }
 
 export interface JsonAddPrimaryKey {
@@ -248,10 +257,13 @@ export interface JsonDropPrimaryKey {
 
 export interface JsonRenameConstraint {
 	type: 'rename_constraint';
+	entityType: 'pks' | 'checks' | 'fks';
 	schema: string;
 	table: string;
 	from: string;
 	to: string;
+	// The columns of the renamed constraint, so that a drop of one of them can conflict with the rename.
+	columns: string[];
 }
 
 export interface JsonAlterPrimaryKey {
@@ -273,23 +285,9 @@ export interface JsonMoveTable {
 	to: string;
 }
 
-export interface JsonAlterTableRemoveFromSchema {
-	type: 'remove_from_schema';
-	table: string;
-	schema: string;
-}
-
-export interface JsonAlterTableSetNewSchema {
-	type: 'set_new_schema';
-	table: string;
-	from: string;
-	to: string;
-}
-
 export interface JsonDropIndex {
 	type: 'drop_index';
 	index: Index;
-	isNameShared: boolean;
 }
 
 export interface JsonRenameIndex {
@@ -298,7 +296,10 @@ export interface JsonRenameIndex {
 	table: string;
 	from: string;
 	to: string;
-	isNameShared: boolean;
+	// The columns of the renamed index, so that a drop of one of them can conflict with the rename.
+	columns: string[];
+	// A unique index also holds a constraint name of its table.
+	isUnique: boolean;
 }
 
 export interface JsonRenameColumn {
@@ -313,11 +314,13 @@ export interface JsonAlterColumn {
 	wasEnum: boolean;
 	isEnum: boolean;
 	diff: DiffEntities['columns'];
+	dependencies?: Dependencies;
 }
 
 export interface JsonRecreateColumn {
 	type: 'recreate_column';
 	diff: DiffEntities['columns'];
+	dependencies?: Dependencies;
 }
 
 export interface JsonAlterColumnSetPrimaryKey {
@@ -346,6 +349,7 @@ export interface JsonRenameSchema {
 export interface JsonCreateView {
 	type: 'create_view';
 	view: View;
+	dependencies: Dependencies;
 }
 
 export interface JsonDropView {
@@ -409,8 +413,6 @@ export type JsonStatement =
 	| JsonDropSchema
 	| JsonRenameSchema
 	| JsonMoveTable
-	| JsonAlterTableRemoveFromSchema
-	| JsonAlterTableSetNewSchema
 	| JsonAlterSequence
 	| JsonDropSequence
 	| JsonCreateSequence
@@ -430,7 +432,6 @@ export type JsonStatement =
 	| JsonDropView
 	| JsonRenameView
 	| JsonAlterCheck
-	| JsonDropValueFromEnum
 	| JsonAlterColumnAddNotNull
 	| JsonAlterColumnDropNotNull
 	| JsonRecreatePrimaryKey;

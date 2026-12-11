@@ -1,6 +1,6 @@
 {
 	"name": "drizzle-kit",
-	"version": "1.0.0-rc.6",
+	"version": "1.0.0-rc.7",
 	"type": "module",
 	"homepage": "https://orm.drizzle.team",
 	"keywords": [
@@ -54,6 +54,7 @@
 		"test:cockroach": "vitest run ./cockroach",
 		"test:mssql": "vitest run ./mssql",
 		"test:singlestore": "vitest run ./singlestore",
+		"test:clickhouse": "vitest run ./clickhouse",
 		"skills:revision:check": "tsx scripts/check-skills-revision.ts"
 	},
 	"peerDependencies": {
@@ -70,6 +71,7 @@
 	},
 	"devDependencies": {
 		"@aws-sdk/client-rds-data": "^3.556.0",
+		"@clickhouse/client": "^1.23.1",
 		"@aws/aurora-dsql-node-postgres-connector": "^0.1.9",
 		"@aws/aurora-dsql-postgresjs-connector": "^0.3.1",
 		"@cloudflare/workers-types": "^4.20230518.0",
@@ -90,7 +92,7 @@
 		"@planetscale/database": "^1.19.0",
 		"@sqlitecloud/drivers": "^1.0.653",
 		"@tursodatabase/database": "0.7.1",
-		"@tursodatabase/serverless": "^1.4.0",
+		"@tursodatabase/serverless": "1.4.0",
 		"@types/better-sqlite3": "^9.6.0",
 		"@types/bun": "^1.4.4",
 		"@types/dockerode": "^3.3.28",

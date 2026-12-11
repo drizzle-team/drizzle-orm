@@ -102,6 +102,13 @@ describe('commutativity (sqlite)', () => {
 
 		const report = await sqliteCommutativity.detectNonCommutative(files);
 		expect(report.conflicts.length).toBe(1);
+		const actionByMigration = Object.fromEntries(
+			[report.conflicts[0].branchA, report.conflicts[0].branchB].map((branch) => [
+				branch.chain.at(-1)!.path.split('/').at(-1),
+				branch.action,
+			]),
+		);
+		expect(actionByMigration).toStrictEqual({ '001_a': 'drop_table', '002_b': 'add_column' });
 	});
 
 	test('two create_table for the same table on different branches conflict', async () => {

@@ -41,6 +41,7 @@ A caller's `Hint` resolves a runtime-emitted `MissingHint` by reusing its `kind`
 |---------------------------------|------------------------------|---------------|
 | `{ type: "rename_or_create", kind, entity }` | `{ type: "rename", kind, from, to }` **or** `{ type: "create", kind, entity }` | Same `kind`. For `create`: same `entity`. For `rename`: pick `from` from a deleted entity (same `kind`); the unresolved item's `entity` becomes `to`. |
 | `{ type: "confirm_data_loss", kind, entity, reason, [reason_details] }` | `{ type: "confirm_data_loss", kind, entity }` | Same `kind` and `entity`. `reason` and `reason_details` are runtime-only metadata — callers do not include them. |
+| `{ type: "concurrently", kind, entity }` | `{ type: "concurrently", kind, entity, value }` | Same `kind` and `entity`. `value` is the decision: `true` or `false`. |
 
 Available `kind` values, identifier shapes, and `reason` semantics are catalogued in [Catalog: kinds](#catalog-kinds-in-unresolved-items), [Catalog: reasons](#catalog-reasons-confirm_data_loss-only), and [Identifier formats](#identifier-formats).
 
@@ -147,6 +148,47 @@ Available `kind` values and the `reason` each can fire under are catalogued in [
 
 Formal hint shapes are declared via the [`Hint` type](./src/cli/hints.ts).
 
+## `concurrently`
+`postgresql` `generate` and `push` only. They ask about each index statement on a table that already exists: a
+`create_index`, a `drop_index`, or a `recreate_index`, which is the drop and create of a changed index. With
+`value: true` the statement runs `CONCURRENTLY`, and with `value: false` it runs as usual. A `recreate_index` is one
+decision for its drop and its create.
+
+Some index changes are never asked about, and a hint given for one of them is ignored:
+
+- An index of a table that the same migration creates. The table is empty and nothing uses it yet, so the index is
+  created as usual.
+- An index of a table or of a column that the same migration drops. `DROP TABLE` and `DROP COLUMN` remove it, so it
+  gets no statement of its own.
+
+The `entity` has the names of the new schema. While a `rename_or_create` decision about the table (or its schema) is
+unresolved, the table counts as a new one, so its indexes are not asked about yet. The `concurrently` items come in
+the next `missing_hints` response, after the rename hints are given. All the hints can also be given in one call.
+
+`generate`: `CONCURRENTLY` can't run inside a transaction block. So when a migration has at least one `CONCURRENTLY`
+statement, `generate` writes `-- drizzle:no-transaction` as the first line of its `migration.sql`. The migrator then
+runs that file's statements one by one without a transaction, so a failure leaves the statements before it applied,
+and the next `migrate` continues from the statement that failed. Such a file needs a breakpoint between its
+statements, which `generate` writes by default (`breakpoints: true`). A custom migration can start with the same line.
+
+`push` runs every statement on its own, outside a transaction, so a `CONCURRENTLY` statement runs as it is.
+
+A `CONCURRENTLY` build that fails (a unique index over rows that repeat, a deadlock) leaves its index in the database
+marked invalid, because Postgres can't roll it back. Drop that index before the statement runs again.
+
+`export` never asks: it writes every index statement in the usual way.
+
+```json
+[
+  {
+    "type": "concurrently",
+    "kind": "create_index",
+    "entity": ["public", "users", "users_email_idx"],
+    "value": true
+  }
+]
+```
+
 ## Proactive hints
 
 Hints do not need to be provided only after receiving an unresolved decision.
@@ -240,6 +282,12 @@ Unmarked kinds apply to all dialects (`postgresql`, `mysql`, `sqlite`, `turso`, 
 
 ⁴ `postgresql`, `mysql`, `mssql`, `cockroach`, `singlestore` only (no `sqlite`/`turso`).
 
+`MissingHint.type: "concurrently"` (`postgresql` `generate` and `push` only) carries one of these `kind` values:
+
+- `create_index`
+- `drop_index`
+- `recreate_index`
+
 ## Catalog: reasons (`confirm_data_loss` only)
 
 `MissingHint` items of `type: "confirm_data_loss"` carry a `reason` field naming why approval is needed.
@@ -258,8 +306,10 @@ Each hint identifies an entity using an `entity`, `from`, or `to` tuple. The ari
 |--------|----------------|---------|
 | `[name]` | `schema`, `role` | `["tenant_a"]` |
 | `[schema, name]` | `table`, `enum`, `sequence`, `view` | `["public", "users"]` |
-| `[schema, table, name]` | `column`, `default`, `policy`, `check`, `index`, `unique`, `primary_key`, `foreign key`, `add_not_null`¹ | `["public", "users", "email"]` |
+| `[schema, table, name]` | `column`, `default`, `policy`, `check`, `index`, `unique`, `primary_key`, `foreign key`, `add_not_null`¹, `create_index`², `drop_index`², `recreate_index`² | `["public", "users", "email"]` |
 
 ¹ `confirm_data_loss` only (`sqlite` / `turso`).
+
+² `concurrently` only (`postgresql`). The last segment is the index name.
 
 The leading namespace segment keeps tuple arity uniform across dialects, but only postgresql, cockroach, and mssql have a real schema namespace — the `schema` entity kind is wired only for those three. On the schemaless dialects (mysql, sqlite, singlestore) that leading segment is a synthesized `'public'` placeholder, not a real schema. Echo it verbatim; on a schemaless dialect it is filler, never build a separate `schema` rename or create from it.

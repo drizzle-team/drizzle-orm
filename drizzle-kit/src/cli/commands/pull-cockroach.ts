@@ -1,35 +1,25 @@
 import chalk from 'chalk';
+import { randomUUID } from 'crypto';
 import { writeFileSync } from 'fs';
 import type { TaskView } from 'hanji';
 import { render, renderWithTask } from 'hanji';
 import { join } from 'path';
-import type {
-	CheckConstraint,
-	CockroachEntities,
-	Column,
-	Enum,
-	ForeignKey,
-	Index,
-	Policy,
-	PrimaryKey,
-	Schema,
-	Sequence,
-	View,
-} from '../../dialects/cockroach/ddl';
+import { footprintsOf } from '../../dialects/cockroach/commutativity';
 import { cockroachToRelationsPull, createDDL, interimToDDL } from '../../dialects/cockroach/ddl';
 import { ddlDiff } from '../../dialects/cockroach/diff';
+import { cockroachFormat } from '../../dialects/cockroach/format';
 import { fromDatabaseForDrizzle } from '../../dialects/cockroach/introspect';
-import { toJsonSnapshot } from '../../dialects/cockroach/snapshot';
 import { ddlToTypeScript as cockroachSequenceSchemaToTypeScript } from '../../dialects/cockroach/typescript';
 import type { EntityFilter } from '../../dialects/pull-utils';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
+import { baseSnapshot } from '../../migrations/delta-format';
+import { assertHistory, readEntries } from '../../migrations/history';
 import { originUUID } from '../../utils';
 import type { DB } from '../../utils';
-import { prepareOutFolder } from '../../utils/utils-node';
 import type { prepareCockroach } from '../connections';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
-import { resolver } from '../prompts';
+import { resolverOf } from '../prompts';
 import type { CockroachCredentials } from '../validations/cockroach';
 import type { Casing, EntitiesFilterConfig } from '../validations/common';
 import { humanLog, IntrospectProgress, type IntrospectStage, type IntrospectStatus } from '../views';
@@ -49,6 +39,10 @@ export const handle = async (
 	init: boolean,
 	db?: Awaited<ReturnType<typeof prepareCockroach>>,
 ) => {
+	const entries = readEntries(out);
+	assertHistory(entries, cockroachFormat);
+	const snapshots = entries.map((it) => it.path);
+
 	if (!db) {
 		const { prepareCockroach } = await import('../connections');
 		db = await prepareCockroach(credentials);
@@ -92,29 +86,23 @@ export const handle = async (
 
 	let snapshotPath: string;
 	let migrationPath: string | undefined;
-	const { snapshots } = prepareOutFolder(out);
 	if (snapshots.length === 0) {
-		const { sqlStatements, renames } = await ddlDiff(
+		const { sqlStatements, groupedStatements } = await ddlDiff(
 			createDDL(), // dry ddl
 			ddl2,
-			resolver<Schema>('schema'),
-			resolver<Enum>('enum'),
-			resolver<Sequence>('sequence'),
-			resolver<Policy>('policy'),
-			resolver<CockroachEntities['tables']>('table'),
-			resolver<Column>('column'),
-			resolver<View>('view'),
-			resolver<Index>('index'),
-			resolver<CheckConstraint>('check'),
-			resolver<PrimaryKey>('primary_key'),
-			resolver<ForeignKey>('foreign key'),
+			resolverOf(),
 			'push',
 		);
 
 		({ snapshotPath, migrationPath } = writeResult({
-			snapshot: toJsonSnapshot(ddl2, [originUUID], renames),
+			snapshot: baseSnapshot(
+				cockroachFormat,
+				randomUUID(),
+				[originUUID],
+				footprintsOf(groupedStatements),
+				ddl2.entities.list(),
+			),
 			sqlStatements,
-			renames,
 			init,
 			outFolder: out,
 			breakpoints,

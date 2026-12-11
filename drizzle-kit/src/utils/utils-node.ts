@@ -8,13 +8,11 @@ import {
 	SchemaFilesNotFoundCliError,
 	UnsupportedSnapshotVersionCliError,
 } from '../cli/errors';
-import { snapshotValidator as cockroachValidator } from '../dialects/cockroach/snapshot';
 import { snapshotValidator as mssqlValidatorSnapshot } from '../dialects/mssql/snapshot';
 import { snapshotValidator as mysqlSnapshotValidator } from '../dialects/mysql/snapshot';
-import { snapshotValidator as pgSnapshotValidator } from '../dialects/postgres/snapshot';
-import { latestVersion as pgLatestVersion } from '../dialects/postgres/versions';
 import { snapshotValidator as singlestoreSnapshotValidator } from '../dialects/singlestore/snapshot';
 import { snapshotValidator as sqliteStapshotValidator } from '../dialects/sqlite/snapshot';
+import type { DeltaFormatDialect } from '../migrations/registry';
 import { assertUnreachable } from '.';
 import type { Journal } from '.';
 import type { Dialect } from './schemaValidator';
@@ -148,7 +146,7 @@ export const findLeafSnapshotIds = (snapshots: string[]): string[] => {
 	return leafIds.length > 0 ? leafIds : [Array.from(allIds).pop()!];
 };
 
-type ValidationResult =
+export type ValidationResult =
 	| { status: 'valid' | 'unsupported' | 'nonLatest' }
 	| { status: 'malformed'; errors: string[] };
 
@@ -162,30 +160,6 @@ const assertVersion = (
 	if (version < current) return 'nonLatest';
 
 	return null;
-};
-
-const postgresValidator = (snapshot: object): ValidationResult => {
-	const versionError = assertVersion(snapshot, Number(pgLatestVersion));
-	if (versionError) return { status: versionError };
-
-	const res = pgSnapshotValidator.parse(snapshot);
-	if (!res.success) {
-		return { status: 'malformed', errors: res.errors ?? [] };
-	}
-
-	return { status: 'valid' };
-};
-
-const cockroachSnapshotValidator = (snapshot: object): ValidationResult => {
-	const versionError = assertVersion(snapshot, 1);
-	if (versionError) return { status: versionError };
-
-	const res = cockroachValidator.parse(snapshot);
-	if (!res.success) {
-		return { status: 'malformed', errors: res.errors ?? [] };
-	}
-
-	return { status: 'valid' };
 };
 
 const mysqlValidator = (snapshot: object): ValidationResult => {
@@ -256,12 +230,12 @@ export const assertSnapshotStatus = (snapshot: string, status: ValidationResult[
 	}
 };
 
+export type FullStateDialect = Exclude<Dialect, DeltaFormatDialect>;
+
 export const validatorForDialect = (
-	dialect: Dialect,
+	dialect: FullStateDialect,
 ): (snapshot: object) => ValidationResult => {
 	switch (dialect) {
-		case 'postgresql':
-			return postgresValidator;
 		case 'sqlite':
 			return sqliteValidator;
 		case 'turso':
@@ -272,8 +246,6 @@ export const validatorForDialect = (
 			return singlestoreValidator;
 		case 'mssql':
 			return mssqlSnapshotValidator;
-		case 'cockroach':
-			return cockroachSnapshotValidator;
 		case 'duckdb':
 			throw Error('duckdb validator is not implemented yet'); // TODO
 		default:
@@ -281,7 +253,7 @@ export const validatorForDialect = (
 	}
 };
 
-export const validateWithReport = (snapshots: string[], dialect: Dialect) => {
+export const validateWithReport = (snapshots: string[], dialect: FullStateDialect) => {
 	// ✅ check if drizzle-kit can handle snapshot version
 	// ✅ check if snapshot is of the last version
 	// ✅ check if id of the snapshot is valid

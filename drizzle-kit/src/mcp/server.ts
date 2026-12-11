@@ -4,6 +4,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { check, exportSql, generate, pull, push, up } from '../cli-sdk/index.js';
 import type { Hint } from '../cli-sdk/index.js';
+import { deltaFormatDialects } from '../migrations/registry.js';
 
 // Under moduleResolution:"node", the MCP SDK's registerTool generic — which resolves
 // both zod/v3 and zod/v4/core as distinct module paths and unifies them against the
@@ -58,6 +59,8 @@ const unexpectedErrorEnvelope = (): SdkEnvelope => ({
 });
 
 export function createDrizzleMcpServer(): McpServer {
+	const deltaFormatAnd = deltaFormatDialects.join(' and ');
+	const deltaFormatOr = deltaFormatDialects.join(' or ');
 	const server = new McpServer({
 		name: 'drizzle',
 		version: process.env.DRIZZLE_KIT_VERSION ?? '0.0.0',
@@ -109,12 +112,14 @@ export function createDrizzleMcpServer(): McpServer {
 		{
 			description: 'Generate a new migration file by diffing the current schema against the latest snapshot. '
 				+ 'If the response has status "missing_hints", re-call with a "hints" array resolving each '
-				+ 'unresolved item (rename or create). For postgresql, the error.fix field of a conflicts error lists '
+				+ `unresolved item (rename or create). For ${deltaFormatAnd}, the error.fix field of a conflicts error lists `
 				+ 'the migrations that the fix_conflicts tool deletes. When the error says to run '
 				+ '"drizzle-kit generate --fix-conflicts", use the fix_conflicts tool instead.',
 			inputSchema: z.object({
 				...generateInput,
-				ignoreConflicts: z.boolean().optional().describe('Ignore existing snapshot conflicts (not for postgresql)'),
+				ignoreConflicts: z.boolean().optional().describe(
+					`Ignore existing snapshot conflicts (not for ${deltaFormatOr})`,
+				),
 			}),
 			outputSchema: looseEnvelopeSchema,
 			annotations: { destructiveHint: false },
@@ -125,7 +130,7 @@ export function createDrizzleMcpServer(): McpServer {
 	server.registerTool(
 		'fix_conflicts',
 		{
-			description: 'For postgresql only. Delete the migrations that check reports as conflicting, with all '
+			description: `For ${deltaFormatAnd}. Delete the migrations that check reports as conflicting, with all `
 				+ 'their children, then generate one new migration from the schema. '
 				+ 'This is a destructive operation. Every database that ran a deleted migration must be reset. '
 				+ 'The check_error response for '
@@ -176,16 +181,16 @@ export function createDrizzleMcpServer(): McpServer {
 		{
 			description: 'Check for migration conflicts in the snapshot history. '
 				+ 'Read-only and idempotent — no changes are written to the database or snapshot. '
-				+ 'For postgresql, it also loads the schema of the config and compares it with the migrations. An ok '
+				+ `For ${deltaFormatAnd}, it also loads the schema of the config and compares it with the migrations. An ok `
 				+ 'result can then have "warnings", each with a kind: with "schema_changed" or "merge_needed" the generate '
 				+ 'tool would write a migration, and with "not_compared" the schema could not be loaded or compared. '
-				+ 'For postgresql, the error.fix field of a conflicts error lists the migrations that the fix_conflicts '
+				+ `For ${deltaFormatAnd}, the error.fix field of a conflicts error lists the migrations that the fix_conflicts `
 				+ 'tool deletes. When the error says to run "drizzle-kit generate --fix-conflicts", use the fix_conflicts tool instead.',
 			inputSchema: z.object({
 				config: z.string().optional().describe(
 					'Custom config file path — relative to the drizzle-kit working directory, or absolute.',
 				),
-				ignoreConflicts: z.boolean().optional().describe('Skip conflict checks (not for postgresql)'),
+				ignoreConflicts: z.boolean().optional().describe(`Skip conflict checks (not for ${deltaFormatOr})`),
 			}),
 			outputSchema: looseEnvelopeSchema,
 			annotations: { readOnlyHint: true, idempotentHint: true },
@@ -235,10 +240,10 @@ export function createDrizzleMcpServer(): McpServer {
 		{
 			description: 'Upgrade the migrations folder to the current layout and snapshot format. '
 				+ 'Moves an old meta/_journal.json folder into one <timestamp>_<name>/ folder per migration with '
-				+ 'migration.sql and snapshot.json, and rewrites every older snapshot.json in place. For postgresql it '
-				+ 'converts the snapshots to format 9: the first one keeps the full schema and every later one keeps only '
-				+ 'the changes of its migration. For postgresql it converts and checks every snapshot before it moves or '
-				+ 'writes a file, so a failed up changes no file. '
+				+ `migration.sql and snapshot.json, and rewrites every older snapshot.json in place. For ${deltaFormatAnd} `
+				+ 'it converts the snapshots to the delta format: the first one keeps the full schema and every later one '
+				+ `keeps only the changes of its migration. For ${deltaFormatAnd} it converts and checks every snapshot `
+				+ 'before it moves or writes a file, so a failed up changes no file. '
 				+ 'Idempotent: re-running on an already-current folder is a no-op.',
 			inputSchema: z.object({
 				config: z.string().optional().describe(

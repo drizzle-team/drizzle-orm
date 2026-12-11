@@ -15,6 +15,7 @@ import type {
 	JoinNullability,
 	JoinType,
 	MapColumnsToTableAlias,
+	MapSelectionToAlias,
 	SelectMode,
 	SelectResult,
 	SetOperator,
@@ -52,7 +53,7 @@ export type BuildAliasTable<TTable extends MySqlTable | View, TAlias extends str
 	: TTable extends View ? MySqlViewWithSelection<
 			UpdateViewConfig<TTable['_'], {
 				name: TAlias;
-				selectedFields: MapColumnsToTableAlias<TTable['_']['selectedFields'], TAlias, 'mysql'>;
+				selectedFields: MapSelectionToAlias<TTable['_']['selectedFields'], TAlias, 'mysql'>;
 				isAlias: true;
 			}>
 		>
@@ -171,7 +172,7 @@ export type LockConfig = {
 };
 
 export interface MySqlSelectHKTBase {
-	/** How the builder's runtime wraps it's results */
+	/** How the builder's runtime wraps its results */
 	runtime: MySqlRuntimeHKT;
 	tableName: string | undefined;
 	selection: unknown;

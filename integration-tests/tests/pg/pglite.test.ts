@@ -8,14 +8,24 @@ import { drizzle } from 'drizzle-orm/pglite';
 import type { PgliteDatabase } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { drizzle as drizzleOrm045 } from 'orm045/pglite';
+import { migrate as migrateOrm045 } from 'orm045/pglite/migrator';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/pglite';
+import { migrate as migrateOrmRc6 } from 'ormRc6/pglite/migrator';
 import { describe, expect, expectTypeOf, test as vitestTest } from 'vitest';
 import { tests } from './common';
 import { _push, pgliteTest as test } from './instrumentation';
+import { tests as migratorTests } from './migrator';
 import { usersMigratorTable, usersTable } from './schema';
 import { assertMalformedSnapshotRejected, assertSnapshotIdNotInjectable } from './snapshot';
 import { normalizeDataWithDbCodecs } from './utils';
 
 tests(test, []);
+migratorTests(test, {
+	migrate,
+	migrateV0: (client, config) => migrateOrm045(drizzleOrm045({ client }), config),
+	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
 
 // https://github.com/drizzle-team/drizzle-orm/issues/661
 test('raw db.execute type matches returned data', async ({ db: fixtureDb }) => {

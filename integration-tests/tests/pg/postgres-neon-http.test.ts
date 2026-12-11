@@ -1,9 +1,11 @@
 import { createPool as createNeonHttpClient } from '@drizzle-team/postgres/neon-http';
-import { defineRelations, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { boolean, getTableConfig, integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 import { drizzle as drizzleNeonHttp, type PostgresNeonHttpDatabase } from 'drizzle-orm/postgres/neon-http';
 import { migrate } from 'drizzle-orm/postgres/neon-http/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres/neon-http';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/neon-http/migrator';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import {
@@ -22,9 +24,38 @@ import {
 } from './all-types';
 import { tests } from './common';
 import { localNeonHttpOptions, postgresNeonHttpTest as test } from './instrumentation';
+import { tests as migratorTests } from './migrator';
 import { usersMigratorTable } from './schema';
 
 const skips = [
+	// Rows are mapped by driver-side shapes, drivers have no `jit` option
+	'Mappers: correct mappers enabled',
+	"No nullification on non-joined table's all-null object - Jit mappers",
+	'Cross-table group never nullified - Jit mappers',
+	'SQL field groups are never nullified - Jit mappers',
+	'Nullify all-null group from from nullable join - Jit mappers',
+	"Don't disregard added SQL field during join nullification - Jit mappers",
+	'Mappers: deep nullification - Jit mappers',
+	'Nested partial select left join: null first column - Jit mappers',
+	'Mappers: simple select - no rows - Jit mappers',
+	'Mappers: select - nothing to decode - text - Jit mappers',
+	'Mappers: select - nothing to decode - null - Jit mappers',
+	'Mappers: insert returning all + select + update returning + delete returning - Jit mappers',
+	'Mappers: select complex selections - Jit mappers',
+	'Mappers: relational - Jit mappers',
+	'Mappers - JsonObject: field kinds - Jit mappers',
+	'Mappers - JsonObject: join nullability - Jit mappers',
+	'Mappers - JsonObject: automatic selection - Jit mappers',
+	'Mappers: SQL fields of joined subquery are nullable with it - Jit mappers',
+	'Subqueries: tables, clashing columns and scalar subqueries are referenced through the source - Jit mappers',
+	'Mappers: nullability of nested selections - Jit mappers',
+	'Mappers - JsonObject: selection from subquery - Jit mappers',
+	'Mappers - JsonObject: selection from $with subquery - Jit mappers',
+	'Mappers - JsonObject: joined subquery - Jit mappers',
+	'Mappers - JsonArray: field kinds - Jit mappers',
+	'Mappers - JsonArray: subqueries - Jit mappers',
+	'Mappers: deep nullification of joined subquery - Jit mappers',
+	'Column as decoder applies codecs - Jit mappers',
 	'Query error params - transaction',
 	'RQB v2 transaction find first - no rows',
 	'RQB v2 transaction find first - multiple rows',
@@ -45,6 +76,13 @@ const skips = [
 ];
 
 tests(test, skips);
+// drizzle-orm 0.45 has no `postgres/neon-http`
+migratorTests(test, {
+	migrate,
+	// db.batch throws the client's error as it is (postgres/neon-http/session.ts)
+	rawBatchErrors: true,
+	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
 
 // https://github.com/drizzle-team/drizzle-orm/issues/661
 test('raw db.execute type matches returned data', async ({ db: fixtureDb }) => {
@@ -261,7 +299,7 @@ describe('migrator', () => {
 		rmSync(migrationDir, { recursive: true });
 	});
 
-	test('migrator : a failing migration leaves nothing applied', async ({ db }) => {
+	test('migrator : a failing migration leaves broken unapplied', async ({ db }) => {
 		await db.execute(sql`drop schema if exists "drizzle" cascade;`);
 		await db.execute(sql`drop table if exists neon_http_mig_ok`);
 
@@ -275,6 +313,7 @@ describe('migrator', () => {
 			'CREATE TABLE "neon_http_mig_ok" ("id" integer);',
 		);
 
+		// The statements of a migration go as one batch, and this driver gives the database's error for it as it is
 		await expect(migrate(db as any as PostgresNeonHttpDatabase<any>, { migrationsFolder: migrationDir })).rejects
 			.toThrow(
 				/already exists/i,
@@ -283,12 +322,12 @@ describe('migrator', () => {
 		const present = await db.execute<{ present: boolean }>(
 			sql`select to_regclass('public.neon_http_mig_ok') is not null as present`,
 		);
-		expect(present.rows[0]!.present).toBe(false);
+		expect(present.rows[0]!.present).toBe(true);
 
 		const applied = await db.execute<{ n: number }>(
 			sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
 		);
-		expect(applied.rows[0]!.n).toBe(0);
+		expect(applied.rows[0]!.n).toBe(1);
 
 		await db.execute(sql`drop schema "drizzle" cascade`);
 		rmSync(migrationDir, { recursive: true });

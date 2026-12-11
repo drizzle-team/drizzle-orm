@@ -1,10 +1,13 @@
 import chalk from 'chalk';
 import { render } from 'hanji';
 import type { Resolver } from '../dialects/common';
+import type { ConcurrentlyResolver } from '../dialects/postgres/diff';
+import type { RenamedEntityType, RenameResolverOf } from '../migrations/convert';
 import { isInteractive } from './context';
 import { InvalidHintsCliError } from './errors';
-import { tuplesEqual } from './hints';
-import type { HintsHandler, IdFor, RenameCreateHintKind } from './hints';
+import { concurrentlyVerbs, tuplesEqual } from './hints';
+import type { ConcurrentlyId, Hint, HintsHandler, IdFor, RenameCreateHintKind } from './hints';
+import { Select } from './selector-ui';
 import type { RenamePromptItem } from './views';
 import { humanizeKind, humanLog, isRenamePromptItem, ResolveSelect } from './views';
 
@@ -89,6 +92,7 @@ export const resolver = <T extends PromptEntityBase>(
 					: undefined;
 
 				if (renameSource) {
+					hints.pushResolvedHint(renameHint!);
 					applySelection({ from: renameSource, to: newItem }, newItem, leftMissing, result, entity, defaultSchema);
 					leftMissing = leftMissing.filter(Boolean);
 					index += 1;
@@ -102,7 +106,9 @@ export const resolver = <T extends PromptEntityBase>(
 					);
 				}
 
-				if (!createHint && leftMissing.length > 0) {
+				if (createHint) {
+					hints.pushResolvedHint(createHint);
+				} else if (leftMissing.length > 0) {
 					hints.pushMissingHint(kind, newItemId);
 				}
 
@@ -135,6 +141,7 @@ export const resolver = <T extends PromptEntityBase>(
 						: undefined;
 
 					if (renameSource) {
+						hints.pushResolvedHint(renameHint!);
 						applySelection({ from: renameSource, to: newItem }, newItem, leftMissing, result, entity, defaultSchema);
 						leftMissing = leftMissing.filter(Boolean);
 						index += 1;
@@ -149,6 +156,7 @@ export const resolver = <T extends PromptEntityBase>(
 					}
 
 					if (createHint) {
+						hints.pushResolvedHint(createHint);
 						applySelection(newItem, newItem, leftMissing, result, entity, defaultSchema);
 						leftMissing = leftMissing.filter(Boolean);
 						index += 1;
@@ -168,6 +176,12 @@ export const resolver = <T extends PromptEntityBase>(
 				}
 
 				// Apply the selected rename or keep the entity as a create.
+				const newItemId = entityId(kind, newItem, defaultSchema);
+				hints?.pushResolvedHint(
+					isRenamePromptItem(data)
+						? { type: 'rename', kind, from: entityId(kind, data.from, defaultSchema), to: newItemId } as Hint
+						: { type: 'create', kind, entity: newItemId } as Hint,
+				);
 				applySelection(data, newItem, leftMissing, result, entity, defaultSchema);
 				leftMissing = leftMissing.filter(Boolean);
 				index += 1;
@@ -183,6 +197,52 @@ export const resolver = <T extends PromptEntityBase>(
 		return isInteractive() ? resolveTtyMode() : resolveFromHints();
 	};
 };
+
+export const concurrentlyResolver = (hints: HintsHandler): ConcurrentlyResolver => async ({ kind, index }) => {
+	const entity: ConcurrentlyId = [index.schema, index.table, index.name];
+	const hint = hints.matchConcurrently(kind, entity);
+	if (hint) return hint.value;
+
+	if (!isInteractive()) {
+		hints.pushMissingHint({ type: 'concurrently', kind, entity });
+		return false;
+	}
+
+	const [Verb, verb] = concurrentlyVerbs[kind];
+	humanLog(
+		`\n${Verb} index ${chalk.bold(index.name)} on ${chalk.bold(`${index.schema}.${index.table}`)} concurrently?`,
+	);
+	const { status, data } = await render(
+		new Select([`Yes, ${chalk.bold(verb)} concurrently`, `No, ${chalk.bold(verb)} as usual`]),
+	);
+
+	// Preserve the existing abort behavior for interactive runs.
+	if (status === 'aborted') {
+		console.error('ERROR');
+		process.exit(1);
+	}
+
+	return data?.index === 0;
+};
+
+const hintKinds = {
+	schemas: 'schema',
+	enums: 'enum',
+	sequences: 'sequence',
+	policies: 'policy',
+	roles: 'role',
+	tables: 'table',
+	columns: 'column',
+	views: 'view',
+	uniques: 'unique',
+	indexes: 'index',
+	checks: 'check',
+	pks: 'primary_key',
+	fks: 'foreign key',
+} satisfies Record<RenamedEntityType, RenameCreateHintKind>;
+
+export const resolverOf = (hints?: HintsHandler): RenameResolverOf => (entityType) =>
+	resolver(hintKinds[entityType], hints);
 
 const applySelection = <T extends PromptEntityBase>(
 	selection: RenamePromptItem<T> | T,

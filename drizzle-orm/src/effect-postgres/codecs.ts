@@ -3,7 +3,6 @@ import { makePgArray } from '~/pg-core/array.ts';
 import {
 	arrayCompatNormalize,
 	arrayCompatNormalizeInput,
-	castToTextArr,
 	genericPgCodecs,
 	makeBoxArray,
 	makeGeometryArray,
@@ -94,7 +93,6 @@ export const effectPgCodecs = refineGenericPgCodecs({
 		normalizeArray: unsupportedCodec('macaddr', driver, binaryReason),
 	},
 	macaddr8: {
-		castArrayInJson: castToTextArr,
 		normalizeParamArray: (v) => makePgArray(v),
 		normalize: unsupportedCodec('macaddr8', driver, binaryReason),
 		normalizeArray: unsupportedCodec('macaddr8', driver, binaryReason),

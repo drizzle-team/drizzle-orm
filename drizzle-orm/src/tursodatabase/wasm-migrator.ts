@@ -1,5 +1,4 @@
-import type { MigrationMeta } from '~/migrator.ts';
-import { formatToMillis } from '~/migrator.utils.ts';
+import { formatToMillis, type MigrationMeta } from '~/migrator.utils.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { migrateAsync } from '~/sqlite-core/async/session.ts';
 import type { TursoDatabaseDatabase } from './driver-core.ts';

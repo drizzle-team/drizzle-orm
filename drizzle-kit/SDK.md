@@ -228,6 +228,7 @@ Notes:
 
 - `hints` is a raw `Hint[]` (the CLI `--hints` flag is the JSON-string form of the same array). For long hint sets, use `hintsFile` with a path to a JSON file instead.
 - A second `missing_hints` response after providing hints means the hint set was incomplete or invalid — see [JSON_CONTRACT.md Error codes](./JSON_CONTRACT.md#error-codes) for `invalid_hints` diagnostics.
+- For postgresql, `generate` and `push` also return `type: "concurrently"` items: whether an index statement on an existing table runs `CONCURRENTLY`. The hint repeats the item with `value: true` or `value: false`. See [HINTS.md `concurrently`](./HINTS.md#concurrently).
 - The same flow applies to `push` — substitute `push` and its inferred `Awaited<ReturnType<typeof push>>` response everywhere.
 
 ## Handling migration conflicts

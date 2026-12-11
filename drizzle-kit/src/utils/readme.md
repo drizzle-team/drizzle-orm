@@ -1,6 +1,6 @@
 # How commutativity works
 
-`check`, `generate` and `migrate` call `detectNonCommutative` of the dialect with every `snapshot.json` in the migrations folder, parsed, in folder-name order. It returns a report with the conflicts between branches and the ids of the leaves. A leaf is a snapshot that no other snapshot lists in its `prevIds`.
+`check`, `generate` and `migrate` call the branch check of the dialect with every `snapshot.json` in the migrations folder, parsed, in folder-name order. It returns a report with the conflicts between branches and the ids of the leaves. A leaf is a snapshot that no other snapshot lists in its `prevIds`.
 
 Every migration has its own folder, `<out>/<YYYYMMDDHHMMSS>_<name>/`, with `migration.sql` and `snapshot.json`. Every snapshot has an `id` and a `prevIds` array. The first snapshot has the origin id `00000000-0000-0000-0000-000000000000` as its only parent.
 
@@ -8,11 +8,11 @@ Postgres, mysql, sqlite and turso have a branch check. The other dialects have n
 
 ## Postgres: compare the footprints of two branches
 
-Postgres snapshots use format 9. The first snapshot is a base snapshot with the full state, and a folder holds one base snapshot. Every later snapshot is a diff snapshot with the deltas of its own migration: one `create`, `drop`, `alter` or `rename` for each changed entity. A delta names its entity by key. Every snapshot also stores a footprint for each statement of its migration in `footprints`, as `generate`, `pull` or `up` computed them. A footprint names the kind and the target of its statement and the nodes that the statement writes, reads and shares a write of.
+Postgres snapshots use format 11. The first snapshot is a base snapshot with the full state, and a folder holds one base snapshot. Every later snapshot is a diff snapshot with the deltas of its own migration: one `create`, `drop`, `alter` or `rename` for each changed entity. A delta names its entity by key. Except for a base snapshot from the programmatic API, every snapshot also stores a footprint for each statement of its migration in `footprints`, as `generate`, `pull` or `up` computed them. A base snapshot from the programmatic API stores an empty list, because every branch shares the base and the check never compares its footprints. A footprint names the kind and the target of its statement and the nodes that the statement writes, reads and shares a write of.
 
 drizzle-kit reconstructs the state with the installed version, so the result depends on three things in that version: the edges with their conditions (`edges` in `src/dialects/postgres/ddl.ts`), the key functions (`identity` in the same file), and the engine code that follows the edges (`update` in `src/dialects/dialect.ts`). A later change to one of them can give another state for an existing folder. This is a drift. drizzle-kit does not detect a drift. After a drift, the next `generate` writes SQL for the difference.
 
-The format number changes only when the stored shape of a snapshot changes: its fields and their types. A change to the edges, the key functions, the engine code or the code that applies deltas is no new format, and existing folders are not converted.
+The format number changes when `up` must rewrite the stored snapshots. This happens when the stored shape changes: format 10 removed `concurrently` from indexes. It also happens when stored strings must change so that the next `generate` finds no difference: format 11 rewrote some column types and index `with` options. A change to the edges, the key functions, the engine code or the code that applies deltas is no new format, and existing folders are not converted.
 
 `generate` reconstructs every leaf before it writes, and `up` reconstructs when it converts an older folder. `check` and `migrate` reconstruct no state: they read the shape of the snapshots, the parent links and the stored footprints. `check` with a schema path reconstructs a state to compare it with the schema, and a failed reconstruct there is a warning.
 
@@ -30,9 +30,9 @@ An index is keyed by schema and name, without its table: `DROP INDEX` and `ALTER
 
 ### How a state is reconstructed
 
-`src/dialects/postgres/reconstruct.ts` holds the code that applies deltas: `applyDeltas` applies a list of deltas to a state, `reconstruct` gives the state after a snapshot, and `startingState` gives the state that the deltas of a new snapshot start from. For a merge snapshot that state is the combined state.
+`src/migrations/reconstruct.ts` holds the code that applies deltas: `applyDeltas` applies a list of deltas to a state, `reconstruct` gives the state after a snapshot, and `startingState` gives the state that the deltas of a new snapshot start from. For a merge snapshot that state is the combined state.
 
-`src/dialects/postgres/folder.ts` reads the snapshot files of a migrations folder one time, runs the history rules and the status check, and gives the loaded folder: the snapshots by id in folder-name order, their files, and the ids of the leaves. `generate`, `check`, `pull` and the programmatic `reconstruct` use it. Its functions `stateOf` and `combinedState` call `reconstruct` and `startingState`, and they turn a failure into the `malformed` error that names the migration.
+`src/migrations/history.ts` reads the snapshot files of a migrations folder one time, runs the history rules and the status check, and gives the loaded folder: the snapshots by id in folder-name order, their files, and the ids of the leaves. `generate`, `check`, `pull` and the programmatic `reconstruct` use it. Its functions `stateOf` and `combinedState` call `reconstruct` and `startingState`, and they turn a failure into the `malformed` error that names the migration.
 
 `applyDeltas` applies each delta through one call to the DDL engine in `src/dialects/dialect.ts`, which `ddlDiff` uses too. A `create` adds the entity. A `drop` removes that one entity and follows no edge. An `alter` or a `rename` goes through `update` for the entity that the key names. `ddlDiff` turns each rename decision into one rename delta with the `rename` method of the DDL, which applies the delta to the old state through the same `update`. A decision that changes nothing gives no delta. The final comparison of the two states gives the `create`, `drop` and `alter` deltas.
 
@@ -52,11 +52,11 @@ Example: `p1` is the base, and two git branches each add one migration on top of
 
 ```jsonc
 // 20260101120001_init/snapshot.json
-{ "type": "base", "version": "9", "dialect": "postgres", "id": "p1",
+{ "type": "base", "version": "11", "dialect": "postgres", "id": "p1",
   "prevIds": ["00000000-0000-0000-0000-000000000000"], "ddl": [], "footprints": [] }
 
 // 20260101120002_a/snapshot.json (branch a)
-{ "type": "diff", "version": "9", "dialect": "postgres", "id": "a1", "prevIds": ["p1"],
+{ "type": "diff", "version": "11", "dialect": "postgres", "id": "a1", "prevIds": ["p1"],
   "deltas": [
     { "op": "create", "row": { "schema": "public", "name": "users", "isRlsEnabled": false, "entityType": "tables" } },
     { "op": "create", "row": { "schema": "public", "table": "users", "name": "email", "type": "varchar", "typeSchema": null,
@@ -71,11 +71,11 @@ Example: `p1` is the base, and two git branches each add one migration on top of
 // 20260101120003_b/snapshot.json (branch b): the same deltas and footprints, with "id": "b1" and "prevIds": ["p1"]
 ```
 
-`PostgresCommutativity.detectNonCommutative` builds the snapshot graph and calls `detectBranchConflicts` in `src/commutativity/engine.ts`:
+`checkSnapshots` calls `detectBranchConflicts` in `src/commutativity/engine.ts` for every dialect with the delta format:
 
 1. For each pair of leaves X and Y, the branch of X is every snapshot in the history of X that is missing from the history of Y. The branch of Y is the reverse. Here the branch of `a1` is `[a1]`, and the branch of `b1` is `[b1]`.
 2. For each snapshot in a branch, the check reads the stored `footprints`. It runs no diff and reconstructs no state for them, so the result for an old migration does not depend on the current diff code or the current rules. A custom migration stores no footprints, and a base snapshot stores the footprints of the create statements of its state.
-3. Every footprint of one branch is compared with every footprint of the other. `buildFootprint` in `src/dialects/postgres/commutativity.ts` builds the footprint of each statement when the snapshot is written. Two footprints conflict when one writes a node that the other writes, reads or shares a write of. A shared write also conflicts with a read, and never with another shared write: only a drop of a primary key, a unique constraint or a unique index shares a write of the uniqueness of its columns, which a new foreign key reads. One pair is left out: two footprints with the same `sqlHash`. Only a statement whose SQL is idempotent (`isIdempotent`) gets a `sqlHash`, which is a hash of its SQL. The nodes name the object that a statement changes, and not what it changes the object to, so the hash tells whether two changes are equal. A statement kind is idempotent only if every SQL statement that its writer can give is idempotent. So `alter_column` is not idempotent when it adds or drops an identity, drops a generated expression, creates or drops the sequence of a serial column, or changes a column between a scalar type and an array type. For that last change the user writes the conversion into the `USING` clause, so nothing says that it is idempotent.
+3. Every footprint of one branch is compared with every footprint of the other. `footprintsOf` in `src/dialects/postgres/commutativity.ts` builds the footprint of each statement when the snapshot is written. Two footprints conflict when one writes a node that the other writes, reads or shares a write of. A shared write also conflicts with a read, and never with another shared write: only a drop of a primary key, a unique constraint or a unique index shares a write of the uniqueness of its columns, which a new foreign key reads. One pair is left out: two footprints with the same `sqlHash`. Only a statement whose SQL is idempotent (`idempotent` in its rule) gets a `sqlHash`, which is a hash of its SQL. The nodes name the object that a statement changes, and not what it changes the object to, so the hash tells whether two changes are equal. A statement kind is idempotent only if every SQL statement that its writer can give is idempotent. So `alter_column` is not idempotent when it adds or drops an identity, drops a generated expression, creates or drops the sequence of a serial column, or changes a column between a scalar type and an array type. For that last change the user writes the conversion into the `USING` clause, so nothing says that it is idempotent.
 
    This comparison is one statement against one statement, and a statement does not know its migration. So a change that is stored as several footprints is one change only if each statement is idempotent alone. A new expression for a generated column with a foreign key is stored as `drop_fk`, `recreate_column` and `create_fk`. The SQL of the three together is idempotent. `check` still reports the same three footprints on two branches, because a `drop_fk` or a `create_fk` is idempotent only in the migration that also recreates the column. The same holds for the `create_index` or the `add_unique` that is stored for an index or a unique constraint of the column.
 

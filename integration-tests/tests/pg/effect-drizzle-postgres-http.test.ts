@@ -22,6 +22,8 @@ import * as Layer from 'effect/Layer';
 import * as Predicate from 'effect/Predicate';
 import * as Result from 'effect/Result';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import * as PostgresHttpDrizzleRc6 from 'ormRc6/postgres/effect/http';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/effect/http/migrator';
 import { Client as PgPeerClient } from 'pg';
 import { beforeAll } from 'vitest';
 import { randomString } from '~/utils';
@@ -45,6 +47,7 @@ import {
 	runCommonEffectPgTests,
 } from './effect-common';
 import { recreateDatabases, testDatabase } from './instrumentation';
+import { effectMigratorTests } from './migrator-effect';
 import { usersMigratorTable } from './schema';
 
 const DATABASE = testDatabase('db26');
@@ -86,7 +89,7 @@ const relations = defineRelations({ usersTable, postsTable }, (r) => ({
 	usersTable: { posts: r.many.postsTable() },
 	postsTable: { owner: r.one.usersTable({ from: r.postsTable.ownerId, to: r.usersTable.id }) },
 }));
-/** A post whose owner does not exist: fails it's foreign key */
+/** A post whose owner does not exist: fails its foreign key */
 const orphanPost = { id: 1, content: 'orphan', ownerId: 9999 };
 
 const createDB = <
@@ -96,8 +99,7 @@ const createDB = <
 >(
 	schema: TSchema,
 	relationsOf: (helpers: RelationsBuilder<TTables>) => TConfig,
-	useJitMappers?: boolean,
-) => PostgresHttpDrizzle.makeWithDefaults({ relations: defineRelations(schema, relationsOf), jit: useJitMappers });
+) => PostgresHttpDrizzle.makeWithDefaults({ relations: defineRelations(schema, relationsOf) });
 
 /** The messages along an error's `reason` / `cause` chain */
 const errorMessages = (error: unknown): string => {
@@ -155,6 +157,31 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 	push,
 	// No interactive transactions, and no session to set a time zone in
 	skipTests: [
+		// Rows are mapped by driver-side shapes, drivers have no `jit` option
+		'Mappers: - correct mappers enabled',
+		"No nullification on non-joined table's all-null object - Jit mappers",
+		'Cross-table group never nullified - Jit mappers',
+		'SQL field groups are never nullified - Jit mappers',
+		'Nullify all-null group from from nullable join - Jit mappers',
+		"Don't disregard added SQL field during join nullification - Jit mappers",
+		'Mappers: deep nullification - Jit mappers',
+		'Mappers: simple select - no rows - Jit mappers',
+		'Mappers: select - nothing to decode - text - Jit mappers',
+		'Mappers: select - nothing to decode - null - Jit mappers',
+		'Mappers: insert returning all + select + update returning + delete returning - Jit mappers',
+		'Mappers: select complex selections - Jit mappers',
+		'Mappers: relational - Jit mappers',
+		'Mappers - JsonObject: field kinds - Jit mappers',
+		'Mappers - JsonObject: join nullability - Jit mappers',
+		'Mappers - JsonObject: automatic selection - Jit mappers',
+		'Mappers: SQL fields of joined subquery are nullable with it - Jit mappers',
+		'Mappers: nullability of nested selections - Jit mappers',
+		'Mappers - JsonObject: selection from subquery - Jit mappers',
+		'Mappers - JsonObject: selection from $with subquery - Jit mappers',
+		'Mappers - JsonObject: joined subquery - Jit mappers',
+		'Mappers - JsonArray: field kinds - Jit mappers',
+		'Mappers - JsonArray: subqueries - Jit mappers',
+		'Column as decoder applies codecs - Jit mappers',
 		'transaction',
 		'transaction rollback',
 		'nested transaction',
@@ -705,7 +732,7 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				expect(migratorRes.failure.exitCode).toBe('databaseMigrations');
 			}));
 
-		it.effect('migrator : a failing migration leaves nothing applied', () =>
+		it.effect('migrator : a failing migration leaves broken migration unapplied', () =>
 			Effect.gen(function*() {
 				const db = yield* DBTag;
 
@@ -725,12 +752,27 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				const present = yield* db.execute<{ present: boolean }>(
 					sql`select to_regclass('public.http_mig_ok') is not null as present`,
 				);
-				expect(present.rows[0]!.present).toBe(false);
+				expect(present.rows[0]!.present).toBe(true);
 
 				const applied = yield* db.execute<{ n: number }>(
 					sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
 				);
-				expect(applied.rows[0]!.n).toBe(0);
+				expect(applied.rows[0]!.n).toBe(1);
 			}));
 	},
+});
+
+/** The suite's database, with the client rc.6's driver looks up */
+const MigratorLive = Layer.merge(
+	ClientLive,
+	Layer.effect(CommonDB, PostgresHttpDrizzle.makeWithDefaults({ relations: commonRelations })).pipe(
+		Layer.provide(ClientLive),
+	),
+);
+
+// drizzle-orm 0.45 has no `postgres/effect/http`. rc.6 runs on the gateway client of `ClientLive`
+effectMigratorTests(MigratorLive, {
+	migrate,
+	migrateV1: (config) =>
+		PostgresHttpDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
 });

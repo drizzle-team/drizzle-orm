@@ -42,10 +42,11 @@ function getArrayFromDataApi(value: ArrayValue): unknown[] {
 		return value.booleanValues;
 	}
 	if (value.arrayValues !== undefined) {
-		return value.arrayValues.map(getArrayFromDataApi);
+		return value.arrayValues.map((v) => v === null ? null : getArrayFromDataApi(v));
 	}
 
-	throw new Error('Unknown array type');
+	// Data API returns some empty arrays (`numeric[]`) as an `arrayValue` with no values field
+	return [];
 }
 
 export function toValueParam(value: any): Field {

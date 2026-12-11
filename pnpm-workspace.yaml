@@ -35,6 +35,13 @@ allowBuilds:
   utf-8-validate: true
   workerd: true
 
+# drizzle-kit 0.31 doesn't declare drizzle-orm. Without this it would load the one of this repo instead of the one it
+# was made for (integration-tests generate the old migration folders with it)
+packageExtensions:
+  drizzle-kit@0.31.11:
+    dependencies:
+      drizzle-orm: 0.45.4
+
 peerDependencyRules:
   allowedVersions:
     # tsconfck (via vite-tsconfig-paths) still declares typescript ^5; it only reads tsconfig files
