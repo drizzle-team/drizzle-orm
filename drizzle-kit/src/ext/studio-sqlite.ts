@@ -134,8 +134,7 @@ export const diffSqlite = async (
 	const { sqlStatements, statements, groupedStatements } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'default',
 	);
 

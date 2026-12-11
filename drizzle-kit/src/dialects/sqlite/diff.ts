@@ -1,13 +1,12 @@
-import { prepareMigrationRenames } from '../../utils';
+import type { RenameResolverOf } from '../../migrations/convert';
 import { mockResolver } from '../../utils/mocks';
-import type { Resolver } from '../common';
-import { diff } from '../dialect';
-import { groupDiffs, preserveEntityNames, sortCreateViews } from '../utils';
+import { type Delta, delta, diff } from '../dialect';
+import { entityDiffer, groupDiffs, preserveEntityNames, sortCreateViews } from '../utils';
 import type { SchemaMetadata } from '../utils';
 import { fromJson } from './convertor';
-import type { Column, ForeignKey, SQLiteDDL, SqliteEntities } from './ddl';
+import type { Column, ForeignKey, SQLiteDDL, View } from './ddl';
 import { tableFromDDL } from './ddl';
-import { defaultsCommutative, isNonConstantDefault } from './grammar';
+import { defaultsCommutative, isNonConstantDefault, viewDependencies } from './grammar';
 import type {
 	JsonCreateViewStatement,
 	JsonDropTableStatement,
@@ -21,16 +20,12 @@ export const ddlDiffDry = async (
 	right: SQLiteDDL,
 	mode: 'push' | 'default',
 	$metadata?: SchemaMetadata,
-) => {
-	const empty = new Set<string>();
-	return ddlDiff(left, right, mockResolver(empty), mockResolver(empty), mode, $metadata);
-};
+) => ddlDiff(left, right, () => mockResolver(new Set()), mode, $metadata);
 
 export const ddlDiff = async (
 	ddl1: SQLiteDDL,
 	ddl2: SQLiteDDL,
-	tablesResolver: Resolver<SqliteEntities['tables']>,
-	columnsResolver: Resolver<Column>,
+	resolverOf: RenameResolverOf,
 	mode: 'push' | 'default',
 	$metadata?: SchemaMetadata,
 ): Promise<{
@@ -40,50 +35,16 @@ export const ddlDiff = async (
 		jsonStatement: JsonStatement;
 		sqlStatements: string[];
 	}[];
-	renames: string[];
+	deltas: Delta[];
 	warnings: string[];
 }> => {
-	const tablesDiff = diff(ddl1, ddl2, 'tables');
+	const entities = entityDiffer(ddl1, ddl2, resolverOf);
 
-	const { created: createdTables, deleted: deletedTables, renamedOrMoved: renamedTables } = await tablesResolver({
-		created: tablesDiff.filter((it) => it.$diffType === 'create'),
-		deleted: tablesDiff.filter((it) => it.$diffType === 'drop'),
-	});
+	const { created: createdTables, deleted: deletedTables, renamed: renamedTables } = await entities.diff('tables');
 
-	for (const renamed of renamedTables) {
-		ddl1.tables.update({
-			set: { name: renamed.to.name },
-			where: { name: renamed.from.name },
-		});
-	}
-
-	const columnsDiff = diff(ddl1, ddl2, 'columns').filter((it) =>
-		!createdTables.some((table) => table.name === it.table)
-	); // filter out columns for newly created tables
-
-	const groupedByTable = groupDiffs(columnsDiff);
-
-	const columnRenames = [] as { from: Column; to: Column }[];
-	const columnsToCreate = [] as Column[];
-	const columnsToDelete = [] as Column[];
-
-	for (let it of groupedByTable) {
-		const { renamedOrMoved: renamed, created, deleted } = await columnsResolver({
-			deleted: it.deleted,
-			created: it.inserted,
-		});
-
-		columnsToCreate.push(...created);
-		columnsToDelete.push(...deleted);
-		columnRenames.push(...renamed);
-	}
-
-	for (const rename of columnRenames) {
-		ddl1.columns.update({
-			set: { name: rename.to.name },
-			where: { table: rename.from.table, name: rename.from.name },
-		});
-	}
+	const { created: createdColumns, deleted: columnsToDelete, renamed: columnRenames } = await entities.diff('columns');
+	// The columns of a new table are in its create statement
+	const columnsToCreate = createdColumns.filter((it) => !createdTables.some((table) => table.name === it.table));
 
 	const createdFilteredColumns = columnsToCreate.filter((it) =>
 		(!it.generated || it.generated.type === 'virtual') && !isNonConstantDefault(it.default)
@@ -117,6 +78,7 @@ export const ddlDiff = async (
 	const deletedViews = viewsDiff.filter((it) => it.$diffType === 'drop');
 
 	const updates = diff.alters(ddl1, ddl2);
+	const deltas: Delta[] = [...entities.renameDeltas, ...delta(ddl1, ddl2)];
 
 	const uniquesAlters = updates.filter((it) => it.entityType === 'uniques').filter((it) => {
 		if (it.nameExplicit) {
@@ -308,14 +270,23 @@ export const ddlDiff = async (
 	const createViews: JsonCreateViewStatement[] = [];
 	const dropViews: JsonDropViewStatement[] = [];
 
-	createViews.push(...createdViews.map((it) => prepareStatement('create_view', { view: it })));
+	const createView = (view: View) =>
+		prepareStatement('create_view', {
+			view,
+			dependencies: viewDependencies(view.definition, {
+				tables: ddl2.tables.list(),
+				views: ddl2.views.list().filter((it) => it.name !== view.name),
+				columns: ddl2.columns.list(),
+			}),
+		});
+	createViews.push(...createdViews.map(createView));
 	dropViews.push(...deletedViews.map((it) => prepareStatement('drop_view', { view: it })));
 
 	for (const view of updates.filter((it) => it.entityType === 'views')) {
 		if (view.isExisting || (view.definition && mode !== 'push')) {
 			const entity = ddl2.views.one({ name: view.name })!;
 			dropViews.push(prepareStatement('drop_view', { view: entity }));
-			createViews.push(prepareStatement('create_view', { view: entity }));
+			createViews.push(createView(entity));
 		}
 	}
 
@@ -350,16 +321,11 @@ export const ddlDiff = async (
 
 	const { sqlStatements, groupedStatements } = fromJson(jsonStatements);
 
-	const renames = prepareMigrationRenames([
-		...renamedTables,
-		...columnRenames,
-	]);
-
 	return {
 		statements: jsonStatements,
 		sqlStatements,
 		groupedStatements,
-		renames,
+		deltas,
 		warnings,
 	};
 };

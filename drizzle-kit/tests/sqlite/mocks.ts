@@ -21,7 +21,7 @@ import { mockResolver } from 'src/utils/mocks';
 import { tsc } from 'tests/utils';
 import 'zx/globals';
 import { relationsToTypeScript } from 'src/cli/commands/pull-common';
-import { updateToV7 } from 'src/cli/commands/up-sqlite';
+import { updateToV7 } from 'src/dialects/sqlite/versions';
 import { serializeSQLite } from 'src/legacy/sqlite-v6/serializer';
 import { diff as legacyDiff } from 'src/legacy/sqlite-v6/sqliteDiff';
 import { loadModule } from 'src/utils/utils-node';
@@ -65,8 +65,7 @@ export const diff = async (
 	const { sqlStatements, statements } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'default',
 		metadata,
 	);
@@ -230,8 +229,7 @@ export const push = async (config: {
 	const { sqlStatements, statements } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'push',
 		metadata,
 	);
@@ -273,8 +271,7 @@ export const push = async (config: {
 		const { sqlStatements, statements } = await ddlDiff(
 			ddl1,
 			ddl2,
-			mockResolver(renames),
-			mockResolver(renames),
+			() => mockResolver(renames),
 			'push',
 		);
 		if (sqlStatements.length > 0) {

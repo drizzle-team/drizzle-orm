@@ -6,9 +6,9 @@ Every migration has its own folder, `<out>/<YYYYMMDDHHMMSS>_<name>/`, with `migr
 
 Postgres, cockroach, mysql, sqlite and turso have a branch check. The other dialects have none.
 
-## Postgres, cockroach and mysql: compare the footprints of two branches
+## Postgres, cockroach, mysql, sqlite and turso: compare the footprints of two branches
 
-Cockroach (format 2) and mysql (format 7) store the same base and diff snapshots as postgres, and `check` compares their footprints in the same way. This section uses postgres for its examples. Mysql has no schemas, so its keys have no schema part, and its footprint targets keep an empty string at the place of the schema.
+Cockroach (format 2), mysql (format 7), and sqlite and turso (format 8) store the same base and diff snapshots as postgres, and `check` compares their footprints in the same way. This section uses postgres for its examples. Mysql and sqlite have no schemas, so their keys have no schema part, and their footprint targets keep an empty string at the place of the schema. Sqlite and turso share one `DeltaFormat`, and their snapshots have `dialect: "sqlite"`. In the sqlite rules, tables, views and indexes share the `rel` namespace, and an index is named by its name only, because index names are unique in a sqlite database. A primary key, a unique constraint, a foreign key and a check have no nodes of their own. They exist only inside the definition of their table, so a change of one of them is a `recreate_table`. It writes the table node, which every statement on the table reads, and the columns that it removes. A foreign key of another table reads the `rel` name of its target, which a recreate does not write, so the two commute. A `drop_index` reads the name of its table, because the drop delta is stored under the table name, so it conflicts with a rename of the table although SQLite runs both orders.
 
 Postgres snapshots use format 11. The first snapshot is a base snapshot with the full state, and a folder holds one base snapshot. Every later snapshot is a diff snapshot with the deltas of its own migration: one `create`, `drop`, `alter` or `rename` for each changed entity. A delta names its entity by key. Except for a base snapshot from the programmatic API, every snapshot also stores a footprint for each statement of its migration in `footprints`, as `generate`, `pull` or `up` computed them. A base snapshot from the programmatic API stores an empty list, because every branch shares the base and the check never compares its footprints. A footprint names the kind and the target of its statement and the nodes that the statement writes, reads and shares a write of.
 
@@ -126,24 +126,3 @@ The footprint rules are also the source of the commutativity matrix. `tests/post
 - `impossible` has the same layout. A `1` marks a conflict that no folder can have: one statement creates an object, and the other statement needs that object to exist at the fork point.
 
 The file stores verdicts only. A rule change that keeps every verdict leaves no diff in the file. The same test writes the reason for each conflict to a JSON file for the visualizer page: `GEN_MATRIX=<out.json> pnpm vitest run tests/postgres/commutativity.matrix-gen.test.ts`.
-
-## sqlite and turso: compare full states at each fork
-
-These dialects store the full state in every snapshot: `{ version, dialect, id, prevIds, ddl, renames }`. Their check uses the conflict-list walk, `ConflictListCommutativity.detectNonCommutative`:
-
-1. `buildSnapshotGraph` maps each snapshot id to its node.
-2. `buildPrevToChildren` maps each parent id to the ids of the snapshots that list it in `prevIds`. A parent with more than one child is a fork:
-
-   ```ts
-   prevToChildren = {
-     '00000000-0000-0000-0000-000000000000': ['p1'],
-     p1: ['a1', 'b1'], // fork
-   };
-   ```
-
-3. For each fork, `collectLeaves` finds the leaves below every child. `diffSnapshots` diffs the full state of the fork parent against the full state of each leaf.
-4. The statements of each pair of leaves under different children are compared through the `conflicts` lists in `getStatementDefinitions` of the dialect. The first match becomes a conflict with the same shape as above. `statementDescription` has no folder name here.
-
-This walk compares only the net effect of each branch, so a change that a branch later reverts does not count.
-
-When no branches conflict and several leaves are open, `detectNonCommutative` adds `commutativeBranches`: the statements of every leaf, diffed from the newest snapshot in the history of all leaves. `generate` replays these statements on that snapshot to get the state that the merge migration starts from.
