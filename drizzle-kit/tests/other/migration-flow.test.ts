@@ -28,8 +28,6 @@ const generateLinear = async (flow: Flow, count: number) => {
 	for (const state of linear.slice(0, count)) await flow.generate('main', state);
 };
 
-const renameName = rename('column', 'public.users.name', 'public.users.full_name');
-
 // Postgres asks whether a new index on a table that exists runs CONCURRENTLY. Cockroach asks nothing and ignores
 // the hint.
 const indexAsUsual = (name: string) =>
@@ -37,9 +35,17 @@ const indexAsUsual = (name: string) =>
 
 const conflictMarkers = '<<<<<<< HEAD\n{ "id": "a" }\n=======\n{ "id": "b" }\n>>>>>>> feature\n';
 
-// Mysql and sqlite have no schemas, so their footprints and their migrations tables have no schema part.
-const hasSchemas = (dialect: DeltaFormatDialect) => dialect === 'postgresql' || dialect === 'cockroach';
-const schemaOf = (dialect: DeltaFormatDialect) => (hasSchemas(dialect) ? 'public' : '');
+// Mysql and sqlite have no schemas, so their footprints and their migrations tables have no schema part. The
+// default schema of mssql is dbo.
+const hasSchemas = (dialect: DeltaFormatDialect) =>
+	dialect === 'postgresql' || dialect === 'cockroach' || dialect === 'mssql';
+const schemaOf = (dialect: DeltaFormatDialect) => (dialect === 'mssql' ? 'dbo' : hasSchemas(dialect) ? 'public' : '');
+
+// A hint without a schema names the schema public, so mysql and sqlite take public too.
+const renameName = (dialect: DeltaFormatDialect) => {
+	const schema = schemaOf(dialect) || 'public';
+	return rename('column', `${schema}.users.name`, `${schema}.users.full_name`);
+};
 
 const migrationsTableText = (dialect: DeltaFormatDialect) =>
 	hasSchemas(dialect)
@@ -125,7 +131,7 @@ describe.each(deltaFormatDialects)('migration flow for %s', (dialect) => {
 		await flow.generate('main', base);
 		flow.branch('a', 'main');
 		flow.branch('b', 'main');
-		await flow.generate('a', { columns: ['id', 'full_name'] }, { hints: [renameName] });
+		await flow.generate('a', { columns: ['id', 'full_name'] }, { hints: [renameName(dialect)] });
 		await flow.generate('b', { columns: ['id', 'name'], indexOn: 'name' }, { hints: [indexAsUsual('name_ix')] });
 		flow.merge('main', 'a', 'b');
 
@@ -136,7 +142,7 @@ describe.each(deltaFormatDialects)('migration flow for %s', (dialect) => {
 		const fixed = await flow.generate(
 			'main',
 			{ columns: ['id', 'full_name'], indexOn: 'full_name' },
-			{ fixConflicts: true, hints: [renameName, indexAsUsual('full_name_ix')] },
+			{ fixConflicts: true, hints: [renameName(dialect), indexAsUsual('full_name_ix')] },
 		);
 		expect([...fixed.deleted].sort()).toStrictEqual([...before.fix.migrations].sort());
 		expect((await flow.check('main')).status).toBe('passed');

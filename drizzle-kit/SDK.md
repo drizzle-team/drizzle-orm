@@ -113,7 +113,7 @@ if (response.status === 'ok') {
 }
 ```
 
-For postgresql, `check` compares the schema with the migrations when it gets a schema path, from `schema` or from the config file. An `ok` response then can have `warnings`, each `{ kind, message }`. The kinds `schema_changed` and `merge_needed` mean that `generate` would write a migration: the schema differs from the migrations, or the branches of the folder need a merge migration. The kind `not_compared` means that the schema could not be loaded or compared. `warnings` is absent when there is nothing to report.
+For postgresql, cockroach, mysql, mssql, sqlite and turso, `check` compares the schema with the migrations when it gets a schema path, from `schema` or from the config file. An `ok` response then can have `warnings`, each `{ kind, message }`. The kinds `schema_changed` and `merge_needed` mean that `generate` would write a migration: the schema differs from the migrations, or the branches of the folder need a merge migration. The kind `not_compared` means that the schema could not be loaded or compared. `warnings` is absent when there is nothing to report.
 
 ## Minimal `pull` example
 
@@ -233,11 +233,11 @@ Notes:
 
 ## Handling migration conflicts
 
-For postgresql, cockroach, mysql, sqlite and turso, `generate` and `check` return an `error` envelope with `code: 'check_error'` and `kind: 'conflicts'` when two migration branches conflict. The other dialects have no branch check. `error.fix` lists the folders that `fixConflicts` would delete.
+For postgresql, cockroach, mysql, mssql, sqlite and turso, `generate` and `check` return an `error` envelope with `code: 'check_error'` and `kind: 'conflicts'` when two migration branches conflict. The other dialects have no branch check. `error.fix` lists the folders that `fixConflicts` would delete.
 
 `fixConflicts` (`generate` only) deletes the conflicting migrations and all their children, then generates one new migration. It is the SDK form of `--fix-conflicts`. With `explain: true`, it deletes nothing. If the folder has conflicts, the result has `fix` in place of `deleted_migrations`. Every database that ran a deleted migration must be reset.
 
-`fixConflicts` with any other dialect, or `ignoreConflicts` with postgresql, cockroach, mysql, sqlite or turso, returns `unsupported_command_dialect_error`. The full rules are in [JSON_CONTRACT.md `check` conflicts](./JSON_CONTRACT.md#check-conflicts).
+`fixConflicts` with any other dialect, or `ignoreConflicts` with postgresql, cockroach, mysql, mssql, sqlite or turso, returns `unsupported_command_dialect_error`. The full rules are in [JSON_CONTRACT.md `check` conflicts](./JSON_CONTRACT.md#check-conflicts).
 
 ## Cross-references
 

@@ -60,7 +60,7 @@ export const writeUnreachablePullConfig = (out: string): { configPath: string } 
  * `schemaPath` it writes an empty schema file, because `check` fails when no file matches the schema path.
  * Uses a plain export default object (no `defineConfig` import) so jiti can load it without a built dist.
  */
-export const writeDrizzleConfig = (out: string, schemaPath?: string): string => {
+export const writeDrizzleConfig = (out: string, schemaPath?: string, dialect = 'postgresql'): string => {
 	const configPath = resolve(join(out, 'drizzle.config.ts'));
 	if (!schemaPath) {
 		schemaPath = resolve(join(out, 'schema.ts'));
@@ -71,7 +71,7 @@ export const writeDrizzleConfig = (out: string, schemaPath?: string): string => 
 		configPath,
 		[
 			'export default {',
-			"  dialect: 'postgresql',",
+			`  dialect: '${dialect}',`,
 			schemaLine,
 			`  out: ${JSON.stringify(out)},`,
 			'};',

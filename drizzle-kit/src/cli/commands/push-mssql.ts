@@ -1,30 +1,19 @@
 import chalk from 'chalk';
 import { render } from 'hanji';
 import { extractMssqlExisting } from '../../dialects/drizzle';
-import type {
-	CheckConstraint,
-	Column,
-	DefaultConstraint,
-	ForeignKey,
-	Index,
-	MssqlDDL,
-	MssqlEntities,
-	PrimaryKey,
-	Schema,
-	UniqueConstraint,
-	View,
-} from '../../dialects/mssql/ddl';
+import type { MssqlDDL } from '../../dialects/mssql/ddl';
 import { interimToDDL } from '../../dialects/mssql/ddl';
 import { ddlDiff } from '../../dialects/mssql/diff';
 import { fromDrizzleSchema, prepareFromSchemaFiles } from '../../dialects/mssql/drizzle';
+import { unsupportedChangeOf } from '../../dialects/mssql/format';
 import type { JsonStatement } from '../../dialects/mssql/statements';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
 import type { DB } from '../../utils';
 import { isInteractive, outputFormat } from '../context';
-import { CommandOutputCliError, UnsupportedSchemaChangeError } from '../errors';
+import { CommandOutputCliError } from '../errors';
 import { highlightSQL } from '../highlighter';
 import type { HintsHandler } from '../hints';
-import { resolver } from '../prompts';
+import { resolverOf } from '../prompts';
 import { Select } from '../selector-ui';
 import type { EntitiesFilterConfig } from '../validations/common';
 import type { MssqlCredentials } from '../validations/mssql';
@@ -93,16 +82,7 @@ export const handle = async (
 	const { sqlStatements, statements: jsonStatements, groupedStatements } = await ddlDiff(
 		ddl1,
 		ddl2,
-		resolver<Schema>('schema', hints, 'dbo'),
-		resolver<MssqlEntities['tables']>('table', hints, 'dbo'),
-		resolver<Column>('column', hints, 'dbo'),
-		resolver<View>('view', hints, 'dbo'),
-		resolver<UniqueConstraint>('unique', hints, 'dbo'),
-		resolver<Index>('index', hints, 'dbo'),
-		resolver<CheckConstraint>('check', hints, 'dbo'),
-		resolver<PrimaryKey>('primary_key', hints, 'dbo'),
-		resolver<ForeignKey>('foreign key', hints, 'dbo'),
-		resolver<DefaultConstraint>('default', hints, 'dbo'),
+		resolverOf(hints, 'dbo'),
 		'push',
 		metadata,
 	);
@@ -252,39 +232,21 @@ export const suggestions = async (db: DB, jsonStatements: JsonStatement[], ddl2:
 			continue;
 		}
 
-		if (
-			statement.type === 'rename_column'
-			&& ddl2.checks.one({ schema: statement.to.schema, table: statement.to.table })
-		) {
-			if (useHints) {
-				throw new UnsupportedSchemaChangeError({
-					kind: 'rename_blocked_by_check_constraint',
-					schema: statement.to.schema ?? 'dbo',
-					table: statement.to.table,
-					from: statement.from.name,
-					to: statement.to.name,
+		const unsupported = unsupportedChangeOf(statement, ddl2);
+		if (unsupported) {
+			if (useHints) throw unsupported;
+			const { meta } = unsupported;
+			if (meta.kind === 'rename_blocked_by_check_constraint') {
+				grouped.push({
+					hint:
+						`You are trying to rename column from ${meta.from} to ${meta.to}, but it is not possible to rename a column if it is used in a check constraint on the table.\nTo rename the column, first drop the check constraint, then rename the column, and finally recreate the check constraint`,
+				});
+			} else if (meta.kind === 'rename_schema_unsupported') {
+				grouped.push({
+					hint:
+						`You are trying to rename schema ${meta.from} to ${meta.to}, but it is not supported to rename a schema in mssql.\nYou should create new schema and transfer everything to it`,
 				});
 			}
-			grouped.push({
-				hint:
-					`You are trying to rename column from ${statement.from.name} to ${statement.to.name}, but it is not possible to rename a column if it is used in a check constraint on the table.\nTo rename the column, first drop the check constraint, then rename the column, and finally recreate the check constraint`,
-			});
-			continue;
-		}
-
-		if (statement.type === 'rename_schema') {
-			if (useHints) {
-				throw new UnsupportedSchemaChangeError({
-					kind: 'rename_schema_unsupported',
-					from: statement.from.name,
-					to: statement.to.name,
-					dialect: 'mssql',
-				});
-			}
-			grouped.push({
-				hint:
-					`You are trying to rename schema ${statement.from.name} to ${statement.to.name}, but it is not supported to rename a schema in mssql.\nYou should create new schema and transfer everything to it`,
-			});
 			continue;
 		}
 	}

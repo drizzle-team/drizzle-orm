@@ -40,7 +40,7 @@ When the CLI is non-interactive and a command reaches a decision it cannot resol
 
 Before an interactive `push` runs data-loss statements, it asks one yes/no question about the items that no `confirm_data_loss` hint covers. If hints cover every item, `push` does not ask. `--force` skips the question.
 
-When postgres `generate` finds conflicting branches, it does not prompt. Without `--fix-conflicts` it returns `check_error` with `kind: "conflicts"`, and hints cannot change that. With `--fix-conflicts`, an `--explain` run deletes nothing. Under `--output text` it prints the planned statements and the folders that the fix would delete, and under `--output json` it returns them as `statements` and `fix`.
+When `generate` for postgresql, cockroach, mysql, mssql, sqlite or turso finds conflicting branches, it does not prompt. Without `--fix-conflicts` it returns `check_error` with `kind: "conflicts"`, and hints cannot change that. With `--fix-conflicts`, an `--explain` run deletes nothing. Under `--output text` it prints the planned statements and the folders that the fix would delete, and under `--output json` it returns them as `statements` and `fix`.
 
 ## Missing-decisions text report
 

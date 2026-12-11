@@ -2,6 +2,7 @@
 // dialect has the delta format.
 
 import { cockroachFormat } from '../dialects/cockroach/format';
+import { mssqlFormat } from '../dialects/mssql/format';
 import { mysqlFormat } from '../dialects/mysql/format';
 import { postgresFormat } from '../dialects/postgres/format';
 import { sqliteFormat, tursoFormat } from '../dialects/sqlite/format';
@@ -16,6 +17,7 @@ const formats = {
 	mysql: mysqlFormat,
 	sqlite: sqliteFormat,
 	turso: tursoFormat,
+	mssql: mssqlFormat,
 };
 
 export type DeltaFormatDialect = keyof typeof formats;
