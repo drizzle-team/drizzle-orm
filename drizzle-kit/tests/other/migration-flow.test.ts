@@ -2,7 +2,7 @@
 // the snapshots, merges, history errors and up conversions.
 
 import { join } from 'path';
-import { assertConflictOptions } from 'src/cli/commands/check';
+import { assertFixConflictsSupported } from 'src/cli/commands/check';
 import { errorToEnvelope } from 'src/cli/errors';
 import { type DeltaFormatDialect, deltaFormatDialects, deltaFormats } from 'src/migrations/registry';
 import { afterAll, describe, expect, test } from 'vitest';
@@ -37,23 +37,22 @@ const indexAsUsual = (name: string) =>
 
 const conflictMarkers = '<<<<<<< HEAD\n{ "id": "a" }\n=======\n{ "id": "b" }\n>>>>>>> feature\n';
 
-// Mysql has no schemas, so its footprints and its migrations table have no schema part.
-const schemaOf = (dialect: DeltaFormatDialect) => (dialect === 'mysql' ? '' : 'public');
+// Mysql and sqlite have no schemas, so their footprints and their migrations tables have no schema part.
+const hasSchemas = (dialect: DeltaFormatDialect) => dialect === 'postgresql' || dialect === 'cockroach';
+const schemaOf = (dialect: DeltaFormatDialect) => (hasSchemas(dialect) ? 'public' : '');
 
-const migrationsTableText: Record<DeltaFormatDialect, string> = {
-	postgresql: 'The migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and '
-		+ '`migrations.schema` in the config name another table.',
-	cockroach: 'The migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and '
-		+ '`migrations.schema` in the config name another table.',
-	mysql: 'The migrations table is __drizzle_migrations, unless `migrations.table` in the config names another table.',
-};
+const migrationsTableText = (dialect: DeltaFormatDialect) =>
+	hasSchemas(dialect)
+		? 'The migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and '
+			+ '`migrations.schema` in the config name another table.'
+		: 'The migrations table is __drizzle_migrations, unless `migrations.table` in the config names another table.';
 
 const sortsBeforeMessage = (dialect: DeltaFormatDialect) =>
 	'Migration 20260101115959_main sorts before its parent 20260101120001_main, so migrate can run it first. '
 	+ 'Rename the folders so that 20260101115959_main sorts after 20260101120001_main. migrate finds the migrations '
 	+ 'that a database already ran by folder name. So in each database that already ran a renamed migration, set '
 	+ '`name` of its row in the migrations table to the new folder name, or migrate runs that migration again. '
-	+ migrationsTableText[dialect];
+	+ migrationsTableText(dialect);
 
 const sortsBeforeEnvelope = {
 	status: 'error',
@@ -165,11 +164,8 @@ describe.each(deltaFormatDialects)('migration flow for %s', (dialect) => {
 		expect(warnings.map((it) => it.kind)).toStrictEqual(['schema_changed']);
 	});
 
-	test('--ignore-conflicts fails and names --fix-conflicts', () => {
-		expect(() => assertConflictOptions('generate', dialect, { ignoreConflicts: true })).toThrow(
-			/generate --fix-conflicts/,
-		);
-		expect(() => assertConflictOptions('generate', dialect, { fixConflicts: true })).not.toThrow();
+	test('--fix-conflicts is supported', () => {
+		expect(() => assertFixConflictsSupported(dialect, true)).not.toThrow();
 	});
 
 	test('an old snapshot asks for drizzle-kit up, and a newer snapshot is unsupported', async () => {
@@ -420,6 +416,8 @@ describe.each(deltaFormatDialects)('migration flow for %s', (dialect) => {
 	});
 });
 
-test('--fix-conflicts fails for a dialect without the delta format and names --ignore-conflicts', () => {
-	expect(() => assertConflictOptions('generate', 'sqlite', { fixConflicts: true })).toThrow(/--ignore-conflicts/);
+test('--fix-conflicts fails for a dialect without the delta format', () => {
+	expect(() => assertFixConflictsSupported('singlestore', true)).toThrow(
+		'--fix-conflicts is not supported for singlestore',
+	);
 });

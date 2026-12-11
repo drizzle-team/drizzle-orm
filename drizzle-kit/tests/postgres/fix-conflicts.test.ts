@@ -9,7 +9,7 @@ import type { PostgresSchema } from './mocks';
 // Verifies `generate --fix-conflicts`. `check` and a plain `generate` stop on a conflict and name the migrations
 // that the fix deletes. The fix deletes the conflicting migrations and their children, keeps the migrations
 // before them, and writes one migration from the remaining state to the schema. Explain mode and missing rename
-// hints delete nothing, and `generate` rejects the option for sqlite. `migrate` runs the folder on PGlite to
+// hints delete nothing, and `generate` rejects the option for singlestore, which has no conflict check. `migrate` runs the folder on PGlite to
 // compare the database with the schema.
 
 const tags = pgTable('tags', { id: integer() });
@@ -182,17 +182,17 @@ test('--fix-conflicts deletes nothing while generate still needs rename hints', 
 	expect(await flow.migrate('main', renamed)).toStrictEqual([]);
 });
 
-test('generate rejects --fix-conflicts for sqlite', async () => {
-	const out = tempDir('dk-fix-conflicts-sqlite-');
+test('generate rejects --fix-conflicts for singlestore', async () => {
+	const out = tempDir('dk-fix-conflicts-singlestore-');
 
-	const error = await runGenerate({ dialect: 'sqlite', out, fixConflicts: true } as never).catch((e) => e);
+	const error = await runGenerate({ dialect: 'singlestore', out, fixConflicts: true } as never).catch((e) => e);
 
 	expect(errorToEnvelope(error)).toStrictEqual({
 		status: 'error',
 		error: {
 			code: 'unsupported_command_dialect_error',
 			command: 'generate',
-			dialect: 'sqlite',
+			dialect: 'singlestore',
 			option: 'fix-conflicts',
 		},
 	});

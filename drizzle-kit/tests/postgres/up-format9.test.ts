@@ -308,7 +308,7 @@ const unsupportedMergeFix = 'Snapshot format 11 does not support a merge of such
 	+ 'After that, run drizzle-kit up again, and then run drizzle-kit generate. A database that ran a deleted migration '
 	+ 'must be reset.';
 
-// drizzle-kit 1.0.0-rc.4 could merge two branches with --ignore-conflicts. Here branch a renames the schema
+// drizzle-kit 1.0.0-rc.4 could merge two branches that conflict. Here branch a renames the schema
 // `old` to `archive`, and branch b adds a schema `archive`. The merge starts from b, its newest leaf, and
 // the rename of branch a then moves `old` onto the name that b took.
 test('up refuses an old merge whose branches gave one name to two entities, and changes no file', async () => {
