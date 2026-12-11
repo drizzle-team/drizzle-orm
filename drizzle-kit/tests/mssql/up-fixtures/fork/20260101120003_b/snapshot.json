@@ -1,0 +1,98 @@
+{
+  "version": "2",
+  "dialect": "mssql",
+  "id": "b8eb9cb6-37fd-4035-882f-adf0be8d1ec8",
+  "prevIds": [
+    "ad7a531e-752c-45fc-9d8b-fb27e515567a"
+  ],
+  "ddl": [
+    {
+      "schema": "dbo",
+      "name": "posts",
+      "entityType": "tables"
+    },
+    {
+      "schema": "dbo",
+      "name": "users",
+      "entityType": "tables"
+    },
+    {
+      "schema": "dbo",
+      "table": "posts",
+      "name": "id",
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "posts",
+      "name": "authorId",
+      "type": "int",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "id",
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "name",
+      "type": "text",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "posts",
+      "name": "posts_pkey",
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "entityType": "pks"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "users_pkey",
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "entityType": "pks"
+    },
+    {
+      "schema": "dbo",
+      "table": "posts",
+      "name": "posts_authorId_users_id_fk",
+      "columns": [
+        "authorId"
+      ],
+      "nameExplicit": false,
+      "schemaTo": "dbo",
+      "tableTo": "users",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    }
+  ],
+  "renames": []
+}

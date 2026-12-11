@@ -1,33 +1,23 @@
 import chalk from 'chalk';
+import { randomUUID } from 'crypto';
 import { writeFileSync } from 'fs';
 import type { TaskView } from 'hanji';
 import { render, renderWithTask } from 'hanji';
 import { join } from 'path';
-import type {
-	CheckConstraint,
-	Column,
-	DefaultConstraint,
-	ForeignKey,
-	Index,
-	MssqlEntities,
-	PrimaryKey,
-	Schema,
-	UniqueConstraint,
-	View,
-} from '../../dialects/mssql/ddl';
+import { footprintsOf } from '../../dialects/mssql/commutativity';
 import { createDDL, interimToDDL } from '../../dialects/mssql/ddl';
-import { ddlDiff } from '../../dialects/mssql/diff';
+import { ddlDiffDry } from '../../dialects/mssql/diff';
+import { mssqlFormat } from '../../dialects/mssql/format';
 import { fromDatabaseForDrizzle } from '../../dialects/mssql/introspect';
-import { toJsonSnapshot } from '../../dialects/mssql/snapshot';
 import { ddlToTypeScript } from '../../dialects/mssql/typescript';
 import type { EntityFilter } from '../../dialects/pull-utils';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
+import { baseSnapshot } from '../../migrations/delta-format';
+import { assertHistory, readEntries } from '../../migrations/history';
 import { type DB, originUUID } from '../../utils';
-import { prepareOutFolder } from '../../utils/utils-node';
 import type { connectToMsSQL } from '../connections';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
-import { resolver } from '../prompts';
 import type { Casing, EntitiesFilterConfig } from '../validations/common';
 import type { MssqlCredentials } from '../validations/mssql';
 import { humanLog, IntrospectProgress } from '../views';
@@ -47,6 +37,10 @@ export const handle = async (
 	init: boolean,
 	db?: Awaited<ReturnType<typeof connectToMsSQL>>,
 ) => {
+	const entries = readEntries(out);
+	assertHistory(entries, mssqlFormat);
+	const snapshots = entries.map((it) => it.path);
+
 	if (!db) {
 		const { connectToMsSQL } = await import('../connections');
 		db = await connectToMsSQL(credentials);
@@ -90,28 +84,18 @@ export const handle = async (
 
 	let snapshotPath: string;
 	let migrationPath: string | undefined;
-	const { snapshots } = prepareOutFolder(out);
 	if (snapshots.length === 0) {
-		const { sqlStatements, renames } = await ddlDiff(
-			createDDL(), // dry ddl
-			ddl2,
-			resolver<Schema>('schema'),
-			resolver<MssqlEntities['tables']>('table'),
-			resolver<Column>('column'),
-			resolver<View>('view'),
-			resolver<UniqueConstraint>('unique', undefined, 'dbo'), // uniques
-			resolver<Index>('index', undefined, 'dbo'), // indexes
-			resolver<CheckConstraint>('check', undefined, 'dbo'), // checks
-			resolver<PrimaryKey>('primary_key', undefined, 'dbo'), // pks
-			resolver<ForeignKey>('foreign key', undefined, 'dbo'), // fks
-			resolver<DefaultConstraint>('default', undefined, 'dbo'), // defaults
-			'default',
-		);
+		const { sqlStatements, groupedStatements } = await ddlDiffDry(createDDL(), ddl2, 'default');
 
 		({ snapshotPath, migrationPath } = writeResult({
-			snapshot: toJsonSnapshot(ddl2, [originUUID], renames),
+			snapshot: baseSnapshot(
+				mssqlFormat,
+				randomUUID(),
+				[originUUID],
+				footprintsOf(groupedStatements),
+				ddl2.entities.list(),
+			),
 			sqlStatements,
-			renames,
 			outFolder: out,
 			init,
 			breakpoints,

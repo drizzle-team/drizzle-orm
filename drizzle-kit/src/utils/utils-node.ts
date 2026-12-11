@@ -8,7 +8,6 @@ import {
 	SchemaFilesNotFoundCliError,
 	UnsupportedSnapshotVersionCliError,
 } from '../cli/errors';
-import { snapshotValidator as mssqlValidatorSnapshot } from '../dialects/mssql/snapshot';
 import { snapshotValidator as singlestoreSnapshotValidator } from '../dialects/singlestore/snapshot';
 import type { DeltaFormatDialect } from '../migrations/registry';
 import { assertUnreachable } from '.';
@@ -160,16 +159,6 @@ const assertVersion = (
 	return null;
 };
 
-const mssqlSnapshotValidator = (snapshot: object): ValidationResult => {
-	const versionError = assertVersion(snapshot, 2);
-	if (versionError) return { status: versionError };
-
-	const res = mssqlValidatorSnapshot.parse(snapshot);
-	if (!res.success) return { status: 'malformed', errors: res.errors ?? [] };
-
-	return { status: 'valid' };
-};
-
 const singlestoreValidator = (snapshot: object): ValidationResult => {
 	const versionError = assertVersion(snapshot, 2);
 	if (versionError) return { status: versionError };
@@ -214,8 +203,6 @@ export const validatorForDialect = (
 	switch (dialect) {
 		case 'singlestore':
 			return singlestoreValidator;
-		case 'mssql':
-			return mssqlSnapshotValidator;
 		case 'duckdb':
 			throw Error('duckdb validator is not implemented yet'); // TODO
 		default:

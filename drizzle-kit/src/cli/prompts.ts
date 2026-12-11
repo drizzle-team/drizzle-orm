@@ -241,8 +241,9 @@ const hintKinds = {
 	fks: 'foreign key',
 } satisfies Record<RenamedEntityType, RenameCreateHintKind>;
 
-export const resolverOf = (hints?: HintsHandler): RenameResolverOf => (entityType) =>
-	resolver(hintKinds[entityType], hints);
+export const resolverOf =
+	(hints?: HintsHandler, defaultSchema: 'public' | 'dbo' = 'public'): RenameResolverOf => (entityType) =>
+		resolver(hintKinds[entityType], hints, defaultSchema);
 
 const applySelection = <T extends PromptEntityBase>(
 	selection: RenamePromptItem<T> | T,

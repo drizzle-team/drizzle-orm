@@ -20,17 +20,17 @@ See your MCP client's documentation for how to register a stdio server. As an ex
 
 | Tool | Parameters | Annotations |
 |------|-----------|-------------|
-| `generate` | `config?`, `hints?`, `name?`, `custom?`, `ignoreConflicts?` (not for postgresql) | non-destructive |
-| `fix_conflicts` | `config?`, `hints?`, `name?`, `custom?` | destructive (postgresql only; see below) |
+| `generate` | `config?`, `hints?`, `name?`, `custom?`, `ignoreConflicts?` (not for postgresql, cockroach, mysql, mssql, sqlite or turso) | non-destructive |
+| `fix_conflicts` | `config?`, `hints?`, `name?`, `custom?` | destructive (postgresql, cockroach, mysql, mssql, sqlite and turso; see below) |
 | `push` | `config?`, `hints?` | destructive |
-| `check` | `config?`, `ignoreConflicts?` (not for postgresql) | read-only, idempotent |
+| `check` | `config?`, `ignoreConflicts?` (not for postgresql, cockroach, mysql, mssql, sqlite or turso) | read-only, idempotent |
 | `export` | `config?` | read-only, idempotent |
 | `up` | `config?` | idempotent (not read-only — rewrites snapshots in place) |
 | `pull` | `config?`, `init?` | `destructiveHint: false` (static — see the `--init` signal below) |
 
 Each tool returns the same JSON envelope as the CLI `--output json` / SDK contract — see [JSON_CONTRACT.md](./JSON_CONTRACT.md) for the full envelope spec. For postgresql, two error kinds tell an agent that the migrations folder itself needs a fix. `check_error` with `kind: "order"` means that a migration folder sorts before its parent. `command_output_error` from `up` with `kind: "history"` means that `up` cannot convert the history of the folder, and that it changed no file.
 
-For postgresql, `check` loads the schema of the config and compares it with the migrations, so an `ok` result can have `warnings`, each `{ kind, message }`. With `schema_changed` or `merge_needed`, `generate` would write a migration, which is a merge migration when the folder has several leaves. With `not_compared`, the schema could not be loaded or compared, and `generate` would fail in the same way. `isError` stays `false`.
+For postgresql, cockroach, mysql, mssql, sqlite and turso, `check` loads the schema of the config and compares it with the migrations, so an `ok` result can have `warnings`, each `{ kind, message }`. With `schema_changed` or `merge_needed`, `generate` would write a migration, which is a merge migration when the folder has several leaves. With `not_compared`, the schema could not be loaded or compared, and `generate` would fail in the same way. `isError` stays `false`.
 
 ## Consent round-trip (`missing_hints`)
 
@@ -48,7 +48,7 @@ The `_meta` key is set whenever `init: true`, derived from the input alone and i
 
 ## `fix_conflicts`
 
-`fix_conflicts` is the MCP form of `drizzle-kit generate --fix-conflicts`, for postgresql only. It deletes the migrations that hold the conflicting statements that check reports, with all their children. It then generates one new migration from the schema. The `check_error` response of `check` or `generate` lists these folders in `error.fix` before anything is deleted. The tool deletes nothing while it returns `missing_hints`. Every database that ran a deleted migration must be reset.
+`fix_conflicts` is the MCP form of `drizzle-kit generate --fix-conflicts`, for postgresql, cockroach, mysql, mssql, sqlite and turso. It deletes the migrations that hold the conflicting statements that check reports, with all their children. It then generates one new migration from the schema. The `check_error` response of `check` or `generate` lists these folders in `error.fix` before anything is deleted. The tool deletes nothing while it returns `missing_hints`. Every database that ran a deleted migration must be reset.
 
 The tool is separate from `generate`, so that the static annotation of each tool holds for every call.
 

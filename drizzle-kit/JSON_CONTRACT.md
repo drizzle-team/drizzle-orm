@@ -112,6 +112,25 @@ const { sqlStatements, snapshot } = await generateMigration(prev, cur);
 
 The helpers work as described for mysql above, with one difference: `generateMigration(prev, cur, options?)` takes a schema state, or a full state in format 5, 6 or 7, in each argument. To keep the renames of a format 7 or older folder as rename deltas, run `drizzle-kit up` on the folder.
 
+### Schema states in `drizzle-kit/payload/mssql`
+
+`drizzle-kit/payload/mssql` exports the same helpers for mssql. An mssql schema state has `version: '3'` and `dialect: 'mssql'`, and its `ddl` holds the entities of [Mssql snapshot format 3](#mssql-snapshot-format-3):
+
+```typescript
+import { generateDrizzleJson, generateMigration, reconstruct } from 'drizzle-kit/payload/mssql';
+
+// `files` maps each migration folder name to the parsed JSON of its snapshot.json.
+const prev = await reconstruct(files);
+const cur = await generateDrizzleJson(schema);
+const { sqlStatements, snapshot } = await generateMigration(prev, cur);
+// Write `sqlStatements` to migration.sql and `snapshot` to snapshot.json of a new migration folder.
+```
+
+The helpers work as described for mysql above, with these differences:
+
+- `generateDrizzleJson(imports, prevId?, schemaFilters?)` takes schema filters, as in postgres.
+- `generateMigration(prev, cur, options?)` takes a schema state, or a full state in format 1 or 2, in each argument. To keep the renames of a format 2 or older folder as rename deltas, run `drizzle-kit up` on the folder.
+
 ## Hints
 
 The hint vocabulary — the rename-vs-create disambiguation, `confirm_data_loss` approvals, the `kind` / `reason` catalogs, and the identifier-tuple formats — is output-agnostic and documented in [HINTS.md](./HINTS.md). In JSON mode there are no prompts: callers either supply hints up front, or receive a `status: "missing_hints"` response (exit code 2) and reply with hints via `--hints` / `--hints-file`. The `missing_hints` envelope shape is documented in [`status: "missing_hints"`](#status-missing_hints) below; the `invalid_hints` error path is in [Error codes](#error-codes).
@@ -141,7 +160,7 @@ Examples:
 
 For postgresql, when a `concurrently` hint (or the user, in a TTY) made an index statement run `CONCURRENTLY`, the `migration.sql` starts with `-- drizzle:no-transaction` and runs without a transaction. The envelope is the same. See [HINTS.md](./HINTS.md#concurrently).
 
-When `generate --fix-conflicts` (postgresql, cockroach, mysql, sqlite and turso) deletes migrations, the `ok` or `no_changes` envelope also has `deleted_migrations`: the migration folders that the fix deleted. `no_changes` then means that the remaining migrations already matched the schema, so the fix wrote no new migration. If some of them were custom migrations, `deleted_custom_migrations` lists those folders too. If the folder has no conflict, the fix deletes nothing, and the envelope has no `deleted_migrations`. With `--explain`, the fix deletes nothing. If the folder has conflicts, the envelope has `fix` in place of `deleted_migrations`. See [`--explain` in JSON mode](#--explain-in-json-mode) and [`check` conflicts](#check-conflicts).
+When `generate --fix-conflicts` (postgresql, cockroach, mysql, mssql, sqlite and turso) deletes migrations, the `ok` or `no_changes` envelope also has `deleted_migrations`: the migration folders that the fix deleted. `no_changes` then means that the remaining migrations already matched the schema, so the fix wrote no new migration. If some of them were custom migrations, `deleted_custom_migrations` lists those folders too. If the folder has no conflict, the fix deletes nothing, and the envelope has no `deleted_migrations`. With `--explain`, the fix deletes nothing. If the folder has conflicts, the envelope has `fix` in place of `deleted_migrations`. See [`--explain` in JSON mode](#--explain-in-json-mode) and [`check` conflicts](#check-conflicts).
 
 `generate --output json --explain` and `push --output json --explain` success (non-empty diff):
 
@@ -265,13 +284,13 @@ The example payloads in each variant sub-table show only the `error` object; the
 
 ### `unsupported_schema_change`
 
-`unsupported_schema_change` is emitted by several push handlers, and by `generate` and `push` for `rename_cycle`, when the schema diff would produce a DDL operation that the target dialect cannot execute or rejects. The `meta.kind` discriminator selects which of the five variants the response carries; the rest of the meta object follows the variant.
+`unsupported_schema_change` is emitted by several push handlers, by `generate` and `push` for `rename_cycle`, and by mssql `generate` and `push` for `rename_blocked_by_check_constraint` and `rename_schema_unsupported`, when the schema diff would produce a DDL operation that the target dialect cannot execute or rejects. The `meta.kind` discriminator selects which of the five variants the response carries; the rest of the meta object follows the variant.
 
 | `meta.kind` | Meta keys | Dialect(s) | When it fires |
 |-------------|-----------|------------|---------------|
 | `drop_pk_dependency` | `kind`, `table`, `columns`, `blocking_fks` | `mysql`, `singlestore` | `ALTER TABLE … DROP PRIMARY KEY` would be rejected because a foreign key references the dropped columns and no covering UNIQUE index exists |
 | `fk_target_not_unique` | `kind`, `table`, `columns`, `table_to`, `columns_to` | `mysql`, `singlestore` | `CREATE FOREIGN KEY` would be rejected because the referenced columns are neither unique nor a primary key |
-| `rename_blocked_by_check_constraint` | `kind`, `schema`, `table`, `from`, `to` | `mssql` | `sp_rename` of a column would be rejected because the column appears in a `CHECK` constraint |
+| `rename_blocked_by_check_constraint` | `kind`, `schema`, `table`, `from`, `to` | `mssql` | A column of a table that has a `CHECK` constraint would be renamed. `sp_rename` fails when the check uses the column, and the rename is refused for any check of the table, also one that does not use the column. `generate` writes no file |
 | `rename_schema_unsupported` | `kind`, `from`, `to`, `dialect` | `mssql` | A `rename_schema` operation was requested — MSSQL does not support schema rename at all |
 | `rename_cycle` | `kind`, `names` | `postgresql` | Renames or moves take each other's names in a circle, for example a table and a view that swap their names, so no order of the statements works. `names` lists the taken names as `"schema"."name"`. Split the change into two migrations |
 
@@ -404,7 +423,7 @@ When the diff is empty, `push --output json --explain` and `generate --output js
 
 `--explain` resolves the same decisions as a real run before it shows the plan. Without the hints it returns `status: "missing_hints"`, as the run would. For postgresql that includes the `concurrently` items, and the `create_index`, `drop_index` and `recreate_index` statements of the plan have `concurrently: true` for a `true` hint.
 
-`generate --fix-conflicts --explain` (postgresql, cockroach, mysql, sqlite and turso) deletes nothing. The statements are the ones that the new migration would hold after the fix. If the folder has conflicts, the `ok` payload and the `no_changes` envelope also have `fix`, with the same shape as `fix` in the [`check` conflicts](#check-conflicts) error: `migrations` lists the folders that the fix would delete, and `customMigrations` lists the custom migrations among them. If the folder has no conflict, the result has no `fix`.
+`generate --fix-conflicts --explain` (postgresql, cockroach, mysql, mssql, sqlite and turso) deletes nothing. The statements are the ones that the new migration would hold after the fix. If the folder has conflicts, the `ok` payload and the `no_changes` envelope also have `fix`, with the same shape as `fix` in the [`check` conflicts](#check-conflicts) error: `migrations` lists the folders that the fix would delete, and `customMigrations` lists the custom migrations among them. If the folder has no conflict, the result has no `fix`.
 
 `generate` rejects `--explain` together with `--custom`, because a custom migration has no SQL to explain. The error has `code: "unsupported_command_dialect_error"` and the meta `{ command: "generate", option: "explain", conflictsWith: "custom" }`, and `generate` writes nothing.
 
@@ -466,7 +485,7 @@ Older drizzle-kit versions wrote `meta/_journal.json` and `meta/<n>_snapshot.jso
 
 ### Folder order
 
-Each folder name must sort after the names of all its parents, because migrate runs the SQL in folder-name order. `generate` names a new folder after the current time. For postgresql, cockroach, mysql, sqlite and turso, if the clock is behind the newest parent, `generate` uses the time of that parent plus one second. The other dialects always name the folder from the local clock. In a postgres, cockroach, mysql, sqlite or turso folder, a folder that sorts before one of its parents stops every command with `check_error` kind `order`. See [`check` integrity errors](#check-integrity-errors).
+Each folder name must sort after the names of all its parents, because migrate runs the SQL in folder-name order. `generate` names a new folder after the current time. For postgresql, cockroach, mysql, mssql, sqlite and turso, if the clock is behind the newest parent, `generate` uses the time of that parent plus one second. The other dialects always name the folder from the local clock. In a postgres, cockroach, mysql, mssql, sqlite or turso folder, a folder that sorts before one of its parents stops every command with `check_error` kind `order`. See [`check` integrity errors](#check-integrity-errors).
 
 ### Migrations without a transaction (postgresql)
 
@@ -477,18 +496,18 @@ The migrations table records how far such a migration got. When a statement fail
 
 ### Snapshot formats per dialect
 
-Postgres uses snapshot format 11, cockroach uses snapshot format 2, mysql uses snapshot format 7, and sqlite and turso use snapshot format 8. The other dialects store the full schema state in every snapshot.
+Postgres uses snapshot format 11, cockroach uses snapshot format 2, mysql uses snapshot format 7, sqlite and turso use snapshot format 8, and mssql uses snapshot format 3. Singlestore stores the full schema state in every snapshot.
 
 | dialect | `version` | content |
 | --- | --- | --- |
 | `postgresql` | `"11"` | base and diff snapshots, described below |
 | `mysql` | `"7"` | base and diff snapshots, described below |
 | `sqlite`, `turso` | `"8"` | base and diff snapshots, described below |
-| `mssql` | `"2"` | full state |
+| `mssql` | `"3"` | base and diff snapshots, described below |
 | `singlestore` | `"2"` | full state |
 | `cockroach` | `"2"` | base and diff snapshots, described below |
 
-A full-state format snapshot has the shape `{ version, dialect, id, prevIds, ddl, renames }`. `ddl` holds every entity of the schema after the migration. `renames` lists the renames of that migration as `"<old name>-><new name>"` strings. A cockroach folder from an older drizzle-kit has this shape with version `"1"`, and `up` converts it to format 2. A mysql folder from an older drizzle-kit has this shape with version `"6"`, and `up` converts it to format 7. drizzle-kit 1.0.0-beta.1 wrote mysql format 6 files with one parent in `prevId` in place of `prevIds`, and `up` reads them too. A sqlite or turso folder from an older drizzle-kit has this shape with version `"7"`, and `up` converts it to format 8.
+A full-state format snapshot has the shape `{ version, dialect, id, prevIds, ddl, renames }`. `ddl` holds every entity of the schema after the migration. `renames` lists the renames of that migration as `"<old name>-><new name>"` strings. A cockroach folder from an older drizzle-kit has this shape with version `"1"`, and `up` converts it to format 2. A mysql folder from an older drizzle-kit has this shape with version `"6"`, and `up` converts it to format 7. drizzle-kit 1.0.0-beta.1 wrote mysql format 6 files with one parent in `prevId` in place of `prevIds`, and `up` reads them too. A sqlite or turso folder from an older drizzle-kit has this shape with version `"7"`, and `up` converts it to format 8. An mssql folder from an older drizzle-kit has this shape with version `"1"` or `"2"`, and `up` converts it to format 3.
 
 ### Postgres snapshot format 11
 
@@ -791,9 +810,41 @@ Sqlite has no schemas, so keys and footprint targets have the same form as in my
 
 In sqlite, tables, views and indexes share one namespace, and an index name is unique in the database. `check` reports a conflict when two branches add an index with the same name, also on two different tables, or when one branch adds a table and the other branch adds an index or a view with the same name. A primary key, a unique constraint, a foreign key and a check exist only inside the definition of their table. So a change of one of them recreates the table. The recreate conflicts with every change of that table, of its columns or of its indexes on the other branch, and with a new view that reads the table. A new foreign key from another table to the recreated table does not conflict, unless the recreate removes the referenced column. A drop of an index on one branch conflicts with a rename of its table on the other branch.
 
+### Mssql snapshot format 3
+
+Mssql uses the same base, diff and merge snapshots as postgres, with `version: "3"`, `dialect: "mssql"` and mssql entities:
+
+```typescript
+type BaseSnapshot = {
+  type: 'base';
+  version: '3';
+  dialect: 'mssql';
+  id: string;
+  prevIds: ['00000000-0000-0000-0000-000000000000'];
+  footprints: Footprint[];
+  ddl: Entity[];
+};
+
+type DiffSnapshot = {
+  type: 'diff';
+  version: '3';
+  dialect: 'mssql';
+  id: string;
+  prevIds: string[]; // at least one parent
+  footprints: Footprint[];
+  deltas: Delta[];
+};
+```
+
+A merge snapshot is a diff snapshot with every leaf of its fork in `prevIds`, the leaf with the newest folder name first. The `deltas` of a merge start from the combined state, so they hold only the change of the merge. `up` computes the `deltas` and the `footprints` when it converts a format 1 or 2 folder. An mssql entity has the `entityType` field, with the mssql entity types: `schemas`, `tables`, `columns`, `pks`, `fks`, `indexes`, `uniques`, `checks`, `defaults` and `views`.
+
+Mssql has schemas, so keys have the same form as in postgres: a table key is `"tables\u0000[\"dbo\",\"users\"]"`, and a column key is `"columns\u0000[\"dbo\",\"users\",\"email\"]"`. The default schema is `dbo`.
+
+In mssql, tables, views and the primary key, foreign key, unique, check and default constraints share one namespace in a schema. `check` reports a conflict when two branches add two of them with the same name in one schema, also on two different tables. Index names are per table, and a primary key and a unique constraint also take an index name on their table. A move of a table to another schema also moves the names of its constraints, so it conflicts with a new object of the same name in the target schema on the other branch. An index, a constraint or a view `WITH SCHEMABINDING` conflicts with a change of a column that it uses on the other branch.
+
 ## `check`
 
-`drizzle-kit check --output json` validates the migrations folder — snapshot integrity plus conflicts between branches — and emits one of three envelopes. For postgresql, cockroach, mysql, sqlite and turso, it also compares the schema with the migrations and reports a difference as a warning in the `ok` envelope. It never prompts and takes no hints. The `check()` SDK export returns the same envelopes verbatim.
+`drizzle-kit check --output json` validates the migrations folder — snapshot integrity plus conflicts between branches — and emits one of three envelopes. For postgresql, cockroach, mysql, mssql, sqlite and turso, it also compares the schema with the migrations and reports a difference as a warning in the `ok` envelope. It never prompts and takes no hints. The `check()` SDK export returns the same envelopes verbatim.
 
 ### `check` success
 
@@ -808,7 +859,7 @@ When every snapshot is valid and the branches commute, `check` emits the `ok` en
 
 `dialect` is always present, consistent with every other `status: "ok"` response.
 
-For postgresql, cockroach, mysql, sqlite and turso, `check` also compares the schema with the migrations folder when it has a schema path: the `schema` field of the config file, or the `--schema` option. The schema equals the migrations when `generate` would write no SQL. If they differ, the `ok` envelope has `warnings`, and the exit code is still `0`:
+For postgresql, cockroach, mysql, mssql, sqlite and turso, `check` also compares the schema with the migrations folder when it has a schema path: the `schema` field of the config file, or the `--schema` option. The schema equals the migrations when `generate` would write no SQL. If they differ, the `ok` envelope has `warnings`, and the exit code is still `0`:
 
 ```json
 {
@@ -853,17 +904,17 @@ When a snapshot fails integrity validation, `check` emits an `error` envelope wi
 `kind` is one of:
 
 - `unsupported`: the snapshot was written by a Drizzle Kit version that this binary cannot read.
-- `malformed`: the snapshot cannot be read, or the history of a postgres, cockroach, mysql, sqlite or turso folder is broken. The cases are listed below.
+- `malformed`: the snapshot cannot be read, or the history of a postgres, cockroach, mysql, mssql, sqlite or turso folder is broken. The cases are listed below.
 - `non_latest`: the snapshot is in an older format. Run `drizzle-kit up`.
-- `order`: postgres, cockroach, mysql, sqlite and turso. A migration folder sorts before the folder of one of its parents. `parentSnapshot` is the path of the parent's `snapshot.json`.
+- `order`: postgres, cockroach, mysql, mssql, sqlite and turso. A migration folder sorts before the folder of one of its parents. `parentSnapshot` is the path of the parent's `snapshot.json`.
 
 `snapshot` is the path of the snapshot file that has the problem.
 
 `generate`, `migrate` and `pull` read the migrations folder through the same loader, so they return the same `check_error` envelopes. `generate` and `migrate` also run the full `check` first. `up` checks only a folder that it converts. See [`up` errors](#up-errors).
 
-For postgres, cockroach, mysql, sqlite and turso, `check` and `migrate` read only the shape of the snapshots, their parent links and their stored footprints. They reconstruct no state, so a snapshot whose deltas do not apply does not stop them. `generate` reconstructs the state of every leaf before it writes, and `check` with a schema path reconstructs a state to compare it with the schema. A failed reconstruct stops `generate` with `kind: "malformed"`, and in `check` it gives a warning of kind `not_compared`.
+For postgres, cockroach, mysql, mssql, sqlite and turso, `check` and `migrate` read only the shape of the snapshots, their parent links and their stored footprints. They reconstruct no state, so a snapshot whose deltas do not apply does not stop them. `generate` reconstructs the state of every leaf before it writes, and `check` with a schema path reconstructs a state to compare it with the schema. A failed reconstruct stops `generate` with `kind: "malformed"`, and in `check` it gives a warning of kind `not_compared`.
 
-In a postgres, cockroach, mysql, sqlite or turso folder, the loader checks the history before anything else. The JSON envelope carries no message. The last column shows the message that `--output text` prints, with the fix. Each case below stops the command with `kind: "malformed"`:
+In a postgres, cockroach, mysql, mssql, sqlite or turso folder, the loader checks the history before anything else. The JSON envelope carries no message. The last column shows the message that `--output text` prints, with the fix. Each case below stops the command with `kind: "malformed"`:
 
 | case | extra keys | message and fix |
 | --- | --- | --- |
@@ -905,7 +956,7 @@ For the snapshot history, deleting the newest migration folder is safe, and so i
 
 ### `check` conflicts
 
-When the branches do not commute, `check` emits an `error` envelope with `code: "check_error"`, `kind: "conflicts"`, a `conflicts` count, a `details` array and a `fix` object, and exits with code `1`. Only postgresql, cockroach, mysql, sqlite and turso have a branch check, so only they return this error:
+When the branches do not commute, `check` emits an `error` envelope with `code: "check_error"`, `kind: "conflicts"`, a `conflicts` count, a `details` array and a `fix` object, and exits with code `1`. Only postgresql, cockroach, mysql, mssql, sqlite and turso have a branch check, so only they return this error:
 
 ```json
 {
@@ -951,25 +1002,25 @@ Key semantics:
   - `parentId`: the id of the fork point, the newest snapshot in the history of both leaves. It is the origin id `00000000-0000-0000-0000-000000000000` when the two leaves have no common snapshot.
   - `parentPath`: the folder of the fork point, present only when the conflict has one.
   - `branches`: always a two-element array, one entry for each branch. Each entry is `{ leafId, leafPath, statementDescription, target, action }`. `leafId` and `leafPath` are the id and the folder of the last migration in that branch (`null` when the branch is empty). `statementDescription` describes the conflicting statement. `target` is `{ kind, name, schema?, table? }` for the entity that the statement changes, and `action` is the statement type. For mysql, sqlite and turso, `schema` is always `""`, because these dialects have no schemas.
-- `fix`: postgresql, cockroach, mysql, sqlite and turso. `migrations` lists the folders that `generate --fix-conflicts` deletes, in folder-name order: the migrations that hold the conflicting statements that check reports, on both branches, and all their children. Check reports one conflict for each pair of branches, so the fix checks the rest again and repeats until no conflict is left. A migration that conflicts only with a deleted migration stays. `customMigrations` lists the custom migrations among them (diff snapshots with `deltas: []`), whose SQL the fix loses.
+- `fix`: postgresql, cockroach, mysql, mssql, sqlite and turso. `migrations` lists the folders that `generate --fix-conflicts` deletes, in folder-name order: the migrations that hold the conflicting statements that check reports, on both branches, and all their children. Check reports one conflict for each pair of branches, so the fix checks the rest again and repeats until no conflict is left. A migration that conflicts only with a deleted migration stays. `customMigrations` lists the custom migrations among them (diff snapshots with `deltas: []`), whose SQL the fix loses.
 
-For postgresql, cockroach, mysql, sqlite and turso, `check` compares every pair of leaves. A leaf's branch is the set of snapshots in its history that are missing from the other leaf's history. `check` reads the stored `footprints` of each snapshot in a branch, and compares every footprint of one branch with every footprint of the other. A change and its later reversal on the same branch still count, and `statementDescription` ends with the folder that the statement comes from. A merge snapshot adds only the footprints of its own change. Two equal statements on two branches are one change, and no conflict, when their SQL is idempotent: for example `SET NOT NULL` on one column in both branches. Two different changes of one object conflict, and so do two equal statements whose SQL fails on a second run, such as a new column. A `DISABLE ROW LEVEL SECURITY` on one branch also conflicts with a new policy for the same table on the other branch. This SQL runs in either order, but postgres does not enforce a policy on a table without row level security. The other dialects have no branch check.
+For postgresql, cockroach, mysql, mssql, sqlite and turso, `check` compares every pair of leaves. A leaf's branch is the set of snapshots in its history that are missing from the other leaf's history. `check` reads the stored `footprints` of each snapshot in a branch, and compares every footprint of one branch with every footprint of the other. A change and its later reversal on the same branch still count, and `statementDescription` ends with the folder that the statement comes from. A merge snapshot adds only the footprints of its own change. Two equal statements on two branches are one change, and no conflict, when their SQL is idempotent: for example `SET NOT NULL` on one column in both branches. Two different changes of one object conflict, and so do two equal statements whose SQL fails on a second run, such as a new column. A `DISABLE ROW LEVEL SECURITY` on one branch also conflicts with a new policy for the same table on the other branch. This SQL runs in either order, but postgres does not enforce a policy on a table without row level security. The other dialects have no branch check.
 
-If `check` passes and the folder has several leaves, the next `generate` writes a merge migration, unless the combined state of the leaves already equals the schema. For postgresql, cockroach, mysql, sqlite and turso, `check` returns a warning when the merge migration is needed. See [Postgres snapshot format 11](#postgres-snapshot-format-11) for what a postgres merge stores.
+If `check` passes and the folder has several leaves, the next `generate` writes a merge migration, unless the combined state of the leaves already equals the schema. For postgresql, cockroach, mysql, mssql, sqlite and turso, `check` returns a warning when the merge migration is needed. See [Postgres snapshot format 11](#postgres-snapshot-format-11) for what a postgres merge stores.
 
-For postgresql, cockroach, mysql, sqlite and turso, `generate --fix-conflicts` resolves conflicts. It deletes the folders in `fix.migrations` and generates one new migration from the schema. If the remaining history has several leaves, that migration merges them. The fix deletes nothing while `generate` still returns `missing_hints`. It also deletes nothing in explain mode, where the result lists the folders that it would delete in `fix`. Every database that ran a deleted migration must be reset.
+For postgresql, cockroach, mysql, mssql, sqlite and turso, `generate --fix-conflicts` resolves conflicts. It deletes the folders in `fix.migrations` and generates one new migration from the schema. If the remaining history has several leaves, that migration merges them. The fix deletes nothing while `generate` still returns `missing_hints`. It also deletes nothing in explain mode, where the result lists the folders that it would delete in `fix`. Every database that ran a deleted migration must be reset.
 
-postgresql, cockroach, mysql, sqlite and turso reject `--ignore-conflicts`, and the other dialects reject `--fix-conflicts`, with `code: "unsupported_command_dialect_error"` and the meta `{ command, dialect, option }`.
+postgresql, cockroach, mysql, mssql, sqlite and turso reject `--ignore-conflicts`, and the other dialects reject `--fix-conflicts`, with `code: "unsupported_command_dialect_error"` and the meta `{ command, dialect, option }`.
 
 ### `check` exit codes
 
 | outcome | envelope | exit code |
 | --- | --- | --- |
 | valid (snapshots intact, branches commute) | `{ status: "ok", dialect }` | `0` |
-| valid, and the schema differs from the migrations (postgresql, cockroach, mysql, sqlite and turso) | `{ status: "ok", dialect, warnings }` | `0` |
+| valid, and the schema differs from the migrations (postgresql, cockroach, mysql, mssql, sqlite and turso) | `{ status: "ok", dialect, warnings }` | `0` |
 | integrity error (`unsupported` / `malformed` / `non_latest` / `order`) | `{ status: "error", error: { code: "check_error", kind, snapshot, parentId?, parentSnapshot?, baseSnapshot? } }` | `1` |
 | conflicts | `{ status: "error", error: { code: "check_error", kind: "conflicts", conflicts, details, fix? } }` | `1` |
-| `--ignore-conflicts` with postgresql, cockroach, mysql, sqlite or turso | `{ status: "error", error: { code: "unsupported_command_dialect_error", command, dialect, option } }` | `1` |
+| `--ignore-conflicts` with postgresql, cockroach, mysql, mssql, sqlite or turso | `{ status: "error", error: { code: "unsupported_command_dialect_error", command, dialect, option } }` | `1` |
 
 ## `pull`
 
@@ -993,7 +1044,7 @@ Keys:
 
 - `dialect` — always present, consistent with every other `status: "ok"` response.
 - `schemaPath` — the written `schema.ts`. Always present.
-- `snapshotPath` — the snapshot of the pulled schema. Always present. In an empty folder, `pull` writes a new migration folder, and for postgres, cockroach, mysql, sqlite and turso its snapshot is a base snapshot. In a folder that already has migrations, `pull` writes no snapshot, and `snapshotPath` is the newest existing `snapshot.json`.
+- `snapshotPath` — the snapshot of the pulled schema. Always present. In an empty folder, `pull` writes a new migration folder, and for postgres, cockroach, mysql, mssql, sqlite and turso its snapshot is a base snapshot. In a folder that already has migrations, `pull` writes no snapshot, and `snapshotPath` is the newest existing `snapshot.json`.
 - `relationsPath?` — the written `relations.ts`. **Optional**: present for `postgresql`, `mysql`, `sqlite`, `turso`, `cockroach`, and `singlestore`; omitted for `mssql` (it does not generate a relations file).
 - `migrationPath?` — **Optional**: the `migration.sql` of the new migration folder. Present when `pull` wrote a new migration folder, which happens when `out` has no migrations yet. Absent when the folder already had migrations. With `--init`, `pull` also records this migration as applied in the migrations table of the database, so that `migrate` does not run it again.
 
@@ -1035,7 +1086,9 @@ For mysql, step 2 brings every file older than format 6 to format 6, and then co
 
 For sqlite and turso, step 2 brings every file of format 5 or 6 to format 7, and then converts every format 7 snapshot to format 8, in one run. The conversion works as for mysql. When step 1 moves the migrations and the folder has a `migrations.js` file, which the expo and durable-sqlite drivers import, `up` writes that file again with the new paths.
 
-For postgres, cockroach, mysql, sqlite and turso, `up` does both steps in memory first. It converts every snapshot. For each snapshot of a full-state format (format 8 or older for postgres, format 1 for cockroach, format 6 or older for mysql, format 7 or older for sqlite and turso), it reconstructs the state from the new snapshots and compares it with the state in the old file. Only then it moves and writes files. If one step fails, `up` moves no file and writes no file, so the folder stays as it was. `up` writes no backup, because git keeps the old files. A folder that holds only snapshots of the newest format (11 for postgres, 2 for cockroach, 7 for mysql, 8 for sqlite and turso) stays as it is. `up` does not validate such a folder, and `check` does.
+For mssql, step 2 brings every format 1 file to format 2, and then converts every format 2 snapshot to format 3, in one run. The conversion works as for mysql.
+
+For postgres, cockroach, mysql, mssql, sqlite and turso, `up` does both steps in memory first. It converts every snapshot. For each snapshot of a full-state format (format 8 or older for postgres, format 1 for cockroach, format 6 or older for mysql, format 7 or older for sqlite and turso, format 2 or older for mssql), it reconstructs the state from the new snapshots and compares it with the state in the old file. Only then it moves and writes files. If one step fails, `up` moves no file and writes no file, so the folder stays as it was. `up` writes no backup, because git keeps the old files. A folder that holds only snapshots of the newest format (11 for postgres, 2 for cockroach, 7 for mysql, 8 for sqlite and turso, 3 for mssql) stays as it is. `up` does not validate such a folder, and `check` does.
 
 ### `up` success
 
@@ -1054,7 +1107,7 @@ For postgres, cockroach, mysql, sqlite and turso, `up` does both steps in memory
 
 ### `up` errors
 
-A postgres, cockroach, mysql, sqlite or turso conversion that fails returns `command_output_error` with `command: "up"` and a `kind`. No file is changed. `snapshot` is the path of the snapshot that failed, where the file is now:
+A postgres, cockroach, mysql, mssql, sqlite or turso conversion that fails returns `command_output_error` with `command: "up"` and a `kind`. No file is changed. `snapshot` is the path of the snapshot that failed, where the file is now:
 
 | `kind` | extra keys | when |
 | --- | --- | --- |
@@ -1064,7 +1117,7 @@ A postgres, cockroach, mysql, sqlite or turso conversion that fails returns `com
 | `history` | `snapshot`: the merge that cannot be reconstructed | An old merge joins branches that gave one name to two different entities, for example one branch renamed a schema to a name that the other branch created. The new snapshot format does not support such a merge. Delete the merge migration, every later migration, and the migrations of one of its branches after the fork point. After that, run `up` again, and then run `generate`. A database that ran a deleted migration must be reset. |
 | `history` | `snapshot`: the merge that cannot be reconstructed | An old merge joins branches that each created an entity with the same key and other values, for example a column with one name and two types. The new snapshot format does not support such a merge. A merge whose branches created equal entities converts. The fix is the same: delete the merge migration, every later migration, and the migrations of one of its branches after the fork point. After that, run `up` again, and then run `generate`. A database that ran a deleted migration must be reset. |
 | `history` | none | Another step of the conversion failed. The message of `--output text` names the reason. |
-| `malformed` | none | A format 11 `snapshot.json` does not pass the format 11 validator while the folder also has a snapshot to convert. Or a format 9 or 10 file has no `prevIds` array, or no `ddl` array in a base snapshot or `deltas` array in a diff snapshot. Or a format 8 file has no `ddl` or `prevIds` array. Restore it from git and run `up` again. A broken snapshot of format 4 to 7 gives `internal_error` instead. If every snapshot is already format 11, `up` does not validate them and returns `upgraded: []`. In a mysql folder, a format 7 file that does not pass the format 7 validator, or a format 6 file with a broken shape, gives this kind too. In a sqlite or turso folder, a format 8 file that does not pass the format 8 validator, or a format 7 file with a broken shape, gives this kind too. |
+| `malformed` | none | A format 11 `snapshot.json` does not pass the format 11 validator while the folder also has a snapshot to convert. Or a format 9 or 10 file has no `prevIds` array, or no `ddl` array in a base snapshot or `deltas` array in a diff snapshot. Or a format 8 file has no `ddl` or `prevIds` array. Restore it from git and run `up` again. A broken snapshot of format 4 to 7 gives `internal_error` instead. If every snapshot is already format 11, `up` does not validate them and returns `upgraded: []`. In a mysql folder, a format 7 file that does not pass the format 7 validator, or a format 6 file with a broken shape, gives this kind too. In a sqlite or turso folder, a format 8 file that does not pass the format 8 validator, or a format 7 file with a broken shape, gives this kind too. In an mssql folder, a format 3 file that does not pass the format 3 validator, or a format 1 or 2 file with a broken shape, gives this kind too. |
 | `invalid_snapshot` | none | The converted snapshot does not pass the format 11 validator, or its deltas do not apply to the state of its parents. A format 9 or 10 file that has the lists above but is broken in another way gives this kind, for example a file without `footprints`. Restore it from git and run `up` again. If the file was not broken, this is a bug in drizzle-kit. Keep the old files and report the issue. |
 | `state_mismatch` | `entity`: the first entity that differs, as `<entity type> <schema>.<table>.<name>` | The reconstructed state of the converted snapshot differs from the state in the old file. This is a bug in drizzle-kit. Keep the old files and report the issue. |
 
@@ -1081,9 +1134,9 @@ A postgres, cockroach, mysql, sqlite or turso conversion that fails returns `com
 }
 ```
 
-In a postgres, cockroach, mysql, sqlite or turso folder that it converts, `up` also returns `check_error` for a `snapshot.json` that is not valid JSON (`kind: "malformed"`) and for a folder that sorts before one of its parents (`kind: "order"`). See [`check` integrity errors](#check-integrity-errors). In a folder with `meta/_journal.json`, the migration folders do not exist yet. The `malformed` message names the file under `meta/`. The `order` message and the messages of the conversion errors name the journal entries, for example `0001_posts`. The `order` error then means that the time in `when` of a journal entry is not at least one second after the time of its parent, and the fix is to correct `when` in `meta/_journal.json`.
+In a postgres, cockroach, mysql, mssql, sqlite or turso folder that it converts, `up` also returns `check_error` for a `snapshot.json` that is not valid JSON (`kind: "malformed"`) and for a folder that sorts before one of its parents (`kind: "order"`). See [`check` integrity errors](#check-integrity-errors). In a folder with `meta/_journal.json`, the migration folders do not exist yet. The `malformed` message names the file under `meta/`. The `order` message and the messages of the conversion errors name the journal entries, for example `0001_posts`. The `order` error then means that the time in `when` of a journal entry is not at least one second after the time of its parent, and the fix is to correct `when` in `meta/_journal.json`.
 
-The move out of `meta/_journal.json` can also fail. It returns `migration_snapshot_not_found_error` when the journal lists a migration whose `meta/<n>_snapshot.json` is missing. If `<tag>.sql` is missing, `up` moves the one SQL file whose name starts with the `<NNNN>_` prefix of the tag. It returns `migration_sql_files_conflict_error` (meta `prefix`) when several SQL files have that prefix. If no SQL file has that prefix, postgres, cockroach, mysql, sqlite and turso return the `history` error above. The other dialects skip the migration, and its snapshot is deleted with the `meta/` folder.
+The move out of `meta/_journal.json` can also fail. It returns `migration_snapshot_not_found_error` when the journal lists a migration whose `meta/<n>_snapshot.json` is missing. If `<tag>.sql` is missing, `up` moves the one SQL file whose name starts with the `<NNNN>_` prefix of the tag. It returns `migration_sql_files_conflict_error` (meta `prefix`) when several SQL files have that prefix. If no SQL file has that prefix, postgres, cockroach, mysql, mssql, sqlite and turso return the `history` error above. The other dialects skip the migration, and its snapshot is deleted with the `meta/` folder.
 
 ## `export`
 

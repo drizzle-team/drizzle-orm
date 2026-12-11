@@ -24,7 +24,7 @@ import { EntitiesFilter, EntitiesFilterConfig } from 'src/cli/validations/common
 import { hash } from 'src/dialects/common';
 import { extractMssqlExisting } from 'src/dialects/drizzle';
 import { prepareEntityFilter } from 'src/dialects/pull-utils';
-import { tsc } from 'tests/utils';
+import { expectDeltasRebuildState, tsc } from 'tests/utils';
 import { expect } from 'vitest';
 
 export type MssqlDBSchema = Record<
@@ -84,24 +84,17 @@ export const diff = async (
 
 	const renames = new Set(renamesArr);
 
-	const { sqlStatements, statements, groupedStatements } = await ddlDiff(
+	const parent = ddl1.clone();
+	const { sqlStatements, statements, groupedStatements, deltas } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames), // uniques
-		mockResolver(renames), // indexes
-		mockResolver(renames), // checks
-		mockResolver(renames), // pks
-		mockResolver(renames), // fks
-		mockResolver(renames), // defaults
+		() => mockResolver(renames),
 		'default',
 		metadata,
 	);
+	expectDeltasRebuildState(parent, deltas, ddl2);
 
-	return { sqlStatements, statements, groupedStatements, next: ddl2 };
+	return { sqlStatements, statements, groupedStatements, deltas, next: ddl2 };
 };
 
 export const diffIntrospect = async (
@@ -245,22 +238,15 @@ export const push = async (config: {
 
 	const renames = new Set(config.renames ?? []);
 
-	const { sqlStatements, statements, groupedStatements } = await ddlDiff(
+	const parent = ddl1.clone();
+	const { sqlStatements, statements, groupedStatements, deltas } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames), // views
-		mockResolver(renames), // uniques
-		mockResolver(renames), // indexes
-		mockResolver(renames), // checks
-		mockResolver(renames), // pks
-		mockResolver(renames), // fks
-		mockResolver(renames), // defaults
+		() => mockResolver(renames),
 		'push',
 		metadata,
 	);
+	expectDeltasRebuildState(parent, deltas, ddl2);
 
 	const hints = await runWithCliContext(
 		{ output: 'text', interactive: true },
@@ -296,21 +282,14 @@ export const push = async (config: {
 			);
 			const { ddl: ddl1, errors: err3 } = interimToDDL(schema);
 
-			const { sqlStatements, statements } = await ddlDiff(
+			const parent = ddl1.clone();
+			const { sqlStatements, deltas } = await ddlDiff(
 				ddl1,
 				ddl2,
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
+				() => mockResolver(renames),
 				'push',
 			);
+			expectDeltasRebuildState(parent, deltas, ddl2);
 			if (sqlStatements.length > 0) {
 				console.error('---- subsequent push is not empty ----');
 				expect(sqlStatements.join('\n')).toBe('');

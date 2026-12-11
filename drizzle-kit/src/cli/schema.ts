@@ -16,7 +16,6 @@ import { assertV3OutFolder, prepareFilenames } from '../utils/utils-node';
 import { assertConflictOptions, checkDeltaMigrations, checkHandler } from './commands/check';
 import type { Setup } from './commands/studio';
 import { upToDeltaFormat } from './commands/up-delta';
-import { upMssqlHandler } from './commands/up-mssql';
 import { upSinglestoreHandler } from './commands/up-singlestore';
 import {
 	type CheckConfig,
@@ -119,9 +118,6 @@ export const runGenerate = async (
 
 	if (dialect === 'singlestore') {
 		const { handle } = await import('./commands/generate-singlestore');
-		return await handle(config);
-	} else if (dialect === 'mssql') {
-		const { handle } = await import('./commands/generate-mssql');
 		return await handle(config);
 	} else if (dialect === 'duckdb') {
 		throw new UnsupportedCommandCliError(
@@ -667,8 +663,6 @@ export const runUp = async (
 		upgraded = await upToDeltaFormat(out, deltaFormats[dialect]);
 	} else if (dialect === 'singlestore') {
 		upgraded = upSinglestoreHandler(out);
-	} else if (dialect === 'mssql') {
-		upgraded = upMssqlHandler(out);
 	} else if (dialect === 'duckdb') {
 		throw new UnsupportedCommandDialectCliError('up', 'duckdb');
 	} else {
@@ -1230,9 +1224,6 @@ export const runExport = async (
 		({ statements, warnings } = await handleExport(config, deltaFormats[dialect]));
 	} else if (dialect === 'singlestore') {
 		const { handleExport } = await import('./commands/generate-singlestore');
-		({ statements, warnings } = await handleExport(config));
-	} else if (dialect === 'mssql') {
-		const { handleExport } = await import('./commands/generate-mssql');
 		({ statements, warnings } = await handleExport(config));
 	} else if (dialect === 'duckdb') {
 		throw new UnsupportedCommandDialectCliError('export', 'duckdb');
