@@ -198,11 +198,11 @@ test('mysql hint ids use the public schema', async () => {
 		missingHints: [{ type: 'rename_or_create', kind: 'table', entity: ['public', 'b'] }],
 	});
 
-	const sql = await mysqlMigration(prev, cur, {
+	const { sqlStatements } = await mysqlMigration(prev, cur, {
 		hints: [{ type: 'rename', kind: 'table', from: ['public', 'a'], to: ['public', 'b'] }],
 	});
 
-	expect(sql).toEqual(['RENAME TABLE `a` TO `b`;']);
+	expect(sqlStatements).toEqual(['RENAME TABLE `a` TO `b`;']);
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/6053

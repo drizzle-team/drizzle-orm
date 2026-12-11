@@ -1,8 +1,7 @@
-import { randomUUID } from 'crypto';
 import { any, array as zArray, boolean, enum as enumType, literal, object, record, string, type TypeOf } from 'zod';
-import { originUUID } from '../../utils';
+import { type BaseSnapshot, deltaFormatValidator, type DiffSnapshot } from '../../migrations/delta-format';
 import { array, validator } from '../simpleValidator';
-import type { MysqlDDL } from './ddl';
+import type { MysqlEntity } from './ddl';
 import { createDDL } from './ddl';
 
 // ------- V3 --------
@@ -226,6 +225,8 @@ export type MysqlSchemaV6 = SchemaV6;
 export type MysqlSchema = Schema;
 
 const ddl = createDDL();
+// The snapshots of format 6 store the full state and the rename strings of their migration. `up` reads them and
+// writes format 7.
 export const snapshotValidator = validator({
 	version: ['6'],
 	dialect: ['mysql'],
@@ -237,17 +238,22 @@ export const snapshotValidator = validator({
 
 export type MysqlSnapshot = typeof snapshotValidator.shape;
 
-export const toJsonSnapshot = (ddl: MysqlDDL, prevIds: string[], renames: string[]): MysqlSnapshot => {
-	return { dialect: 'mysql', id: randomUUID(), prevIds, version: '6', ddl: ddl.entities.list(), renames };
-};
+export const validateSnapshot = deltaFormatValidator('7', 'mysql', ddl);
 
-export const drySnapshot = snapshotValidator.strict(
-	{
-		version: '6',
-		dialect: 'mysql',
-		id: originUUID,
-		prevIds: [],
-		ddl: [],
-		renames: [],
-	} satisfies MysqlSnapshot,
-);
+export type MysqlBaseSnapshot = BaseSnapshot<MysqlEntity, '7', 'mysql'>;
+export type MysqlDiffSnapshot = DiffSnapshot<'7', 'mysql'>;
+// A merge snapshot is a diff snapshot with several parents, so it needs no shape of its own.
+export type MysqlDeltaSnapshot = MysqlBaseSnapshot | MysqlDiffSnapshot;
+
+// The full state that the programmatic API returns and takes. It has the id and the parents of a snapshot,
+// and a migrations folder never holds it.
+export type MysqlSchemaState = {
+	version: '7';
+	dialect: 'mysql';
+	id: string;
+	prevIds: string[];
+	ddl: MysqlEntity[];
+	// The parents of the next migration, with the newest folder name first. `reconstruct` sets them when it gets no
+	// snapshot id. With several leaves, `ddl` is their combined state, and `id` is the id of the first leaf.
+	leafIds?: string[];
+};

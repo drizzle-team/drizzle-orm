@@ -8,10 +8,8 @@ import {
 	MySqlTable as MysqlTableOld,
 	MySqlView as MysqlViewOld,
 } from 'orm044/mysql-core';
-import { suggestions as diffSuggestions } from '../../src/cli/commands/generate-mysql';
 import { introspect } from '../../src/cli/commands/pull-mysql';
 import { suggestions } from '../../src/cli/commands/push-mysql';
-import { upToV6 } from '../../src/cli/commands/up-mysql';
 import { runWithCliContext } from '../../src/cli/context';
 import { HintsHandler } from '../../src/cli/hints';
 import { configMigrations } from '../../src/cli/validations/common';
@@ -23,17 +21,18 @@ import { createDDL, interimToDDL } from '../../src/dialects/mysql/ddl';
 import { ddlDiff, ddlDiffDry } from '../../src/dialects/mysql/diff';
 import { defaultFromColumn } from '../../src/dialects/mysql/drizzle';
 import { fromDrizzleSchema, prepareFromSchemaFiles } from '../../src/dialects/mysql/drizzle';
+import { statementErrors } from '../../src/dialects/mysql/format';
 import { fromDatabaseForDrizzle } from '../../src/dialects/mysql/introspect';
 import { ddlToTypeScript } from '../../src/dialects/mysql/typescript';
+import { upToV6 } from '../../src/dialects/mysql/versions';
 import { diff as legacyDiff } from '../../src/legacy/mysql-v5/mysqlDiff';
 import { serializeMysql } from '../../src/legacy/mysql-v5/serializer';
 import { DB } from '../../src/utils';
 import { mockResolver } from '../../src/utils/mocks';
 import { loadModule } from '../../src/utils/utils-node';
-import { tsc } from '../utils';
+import { expectDeltasRebuildState, tsc } from '../utils';
 import 'zx/globals';
 import { relationsToTypeScript } from 'src/cli/commands/pull-common';
-import { mysqlCommutativity } from 'src/dialects/mysql/commutativity';
 import { expect } from 'vitest';
 
 mkdirSync('tests/mysql/tmp', { recursive: true });
@@ -80,21 +79,22 @@ export const diff = async (
 	const mappedErrors1 = err1.map((it: any) => schemaError(it));
 	const mappedErrors2 = err2.map((it: any) => schemaError(it));
 
-	const { sqlStatements, statements } = await ddlDiff(
+	const parent = ddl1.clone();
+	const { sqlStatements, statements, deltas } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'default',
 		metadata,
 	);
+	expectDeltasRebuildState(parent, deltas, ddl2);
 
-	const { errors } = diffSuggestions(statements, ddl2);
+	const errors = statementErrors(statements, ddl2);
 
 	return {
 		sqlStatements,
 		statements,
+		deltas,
 		next: ddl2,
 		ddl1Err: err1,
 		ddl2Err: err2,
@@ -246,15 +246,15 @@ export const push = async (config: {
 	}
 
 	const renames = new Set(config.renames ?? []);
-	const { sqlStatements, statements } = await ddlDiff(
+	const parent = ddl1.clone();
+	const { sqlStatements, statements, deltas } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'push',
 		metadata,
 	);
+	expectDeltasRebuildState(parent, deltas, ddl2);
 
 	const res = await runWithCliContext(
 		{ output: 'text', interactive: true },
@@ -279,14 +279,14 @@ export const push = async (config: {
 				migrations,
 			});
 			const { ddl: ddl1, errors: err3 } = interimToDDL(schema);
-			const { sqlStatements, statements } = await ddlDiff(
+			const parent = ddl1.clone();
+			const { sqlStatements, deltas } = await ddlDiff(
 				ddl1,
 				ddl2,
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
+				() => mockResolver(renames),
 				'push',
 			);
+			expectDeltasRebuildState(parent, deltas, ddl2);
 			if (sqlStatements.length > 0) {
 				console.error('---- subsequent push is not empty ----');
 				expect(sqlStatements.join('\n')).toBe('');
@@ -471,22 +471,3 @@ export const diffSnapshotV5 = async (db: DB, schema: MysqlSchema, oldSchema: Mys
 		all: [...st, ...pst, ...st1, ...pst1],
 	};
 };
-
-type SchemaShape = {
-	id: string;
-	prevId?: string;
-	schema: Record<string, MySqlTable>;
-};
-
-export async function conflictsFromSchema(
-	{ parent, child1, child2 }: {
-		parent: SchemaShape;
-		child1: SchemaShape;
-		child2: SchemaShape;
-	},
-) {
-	const { statements: st1 } = await diff(parent.schema, child1.schema, []);
-	const { statements: st2 } = await diff(parent.schema, child2.schema, []);
-
-	return await mysqlCommutativity.getReasonsFromStatements(st1, st2);
-}

@@ -1,7 +1,7 @@
 import chalk from 'chalk';
 import { render } from 'hanji';
 import { extractMysqlExisting } from '../../dialects/drizzle';
-import type { Column, MysqlDDL, Table, View } from '../../dialects/mysql/ddl';
+import type { MysqlDDL } from '../../dialects/mysql/ddl';
 import { interimToDDL } from '../../dialects/mysql/ddl';
 import { ddlDiff } from '../../dialects/mysql/diff';
 import type { JsonStatement } from '../../dialects/mysql/statements';
@@ -12,7 +12,7 @@ import { isInteractive, outputFormat } from '../context';
 import { CommandOutputCliError, UnsupportedSchemaChangeError } from '../errors';
 import { highlightSQL } from '../highlighter';
 import type { HintsHandler } from '../hints';
-import { resolver } from '../prompts';
+import { resolverOf } from '../prompts';
 import { Select } from '../selector-ui';
 import type { EntitiesFilterConfig } from '../validations/common';
 import type { MysqlCredentials } from '../validations/mysql';
@@ -82,9 +82,7 @@ export const handle = async (
 	const { sqlStatements, statements, groupedStatements } = await ddlDiff(
 		ddl1,
 		ddl2,
-		resolver<Table>('table', hints),
-		resolver<Column>('column', hints),
-		resolver<View>('view', hints),
+		resolverOf(hints),
 		'push',
 		metadata,
 	);

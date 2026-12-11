@@ -148,9 +148,7 @@ export const diffMySql = async (ddl1: MysqlDDL, ddl2: MysqlDDL, renamesArr: stri
 	const { sqlStatements, groupedStatements, statements } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'default',
 	);
 
