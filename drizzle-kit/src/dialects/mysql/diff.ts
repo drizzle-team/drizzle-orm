@@ -1,13 +1,13 @@
+import type { RenameResolverOf } from '../../migrations/convert';
 import { trimChar } from '../../utils';
 import { mockResolver } from '../../utils/mocks';
-import type { Resolver } from '../common';
-import { diff } from '../dialect';
-import { groupDiffs, preserveEntityNames, sortCreateViews } from '../utils';
+import { type Delta, delta, diff } from '../dialect';
+import { entityDiffer, preserveEntityNames, sortCreateViews } from '../utils';
 import type { SchemaMetadata } from '../utils';
 import { fromJson } from './convertor';
-import type { Column, DiffEntities, MysqlDDL, Table, View } from './ddl';
+import type { CheckConstraint, DiffEntities, ForeignKey, MysqlDDL, View } from './ddl';
 import { fullTableFromDDL } from './ddl';
-import { charSetAndCollationCommutative, commutative } from './grammar';
+import { charSetAndCollationCommutative, columnsIn, commutative, viewDependencies } from './grammar';
 import { prepareStatement } from './statements';
 import type { JsonStatement } from './statements';
 
@@ -16,38 +16,28 @@ export const ddlDiffDry = async (
 	to: MysqlDDL,
 	mode: 'default' | 'push' = 'default',
 	$metadata?: SchemaMetadata,
-) => {
-	const s = new Set<string>();
-	return ddlDiff(from, to, mockResolver(s), mockResolver(s), mockResolver(s), mode, $metadata);
-};
+) => ddlDiff(from, to, () => mockResolver(new Set()), mode, $metadata);
 
 export const ddlDiff = async (
 	ddl1: MysqlDDL,
 	ddl2: MysqlDDL,
-	tablesResolver: Resolver<Table>,
-	columnsResolver: Resolver<Column>,
-	viewsResolver: Resolver<View>,
+	resolverOf: RenameResolverOf,
 	mode: 'default' | 'push',
 	$metadata?: SchemaMetadata,
 ): Promise<{
 	statements: JsonStatement[];
 	sqlStatements: string[];
 	groupedStatements: { jsonStatement: JsonStatement; sqlStatements: string[] }[];
-	renames: string[];
+	deltas: Delta[];
 }> => {
-	const tablesDiff = diff(ddl1, ddl2, 'tables');
+	const entities = entityDiffer(ddl1, ddl2, resolverOf);
 
-	const { created: createdTables, deleted: deletedTables, renamedOrMoved: renamedTables } = await tablesResolver({
-		created: tablesDiff.filter((it) => it.$diffType === 'create'),
-		deleted: tablesDiff.filter((it) => it.$diffType === 'drop'),
-	});
+	const { created: createdTables, deleted: deletedTables, renamed: renamedTables } = await entities.diff('tables');
 
+	// A rename delta does not change the text of a check, so the rewrite of the check text below gets its own
+	// alter delta.
+	const beforeCheckRewrite = renamedTables.length ? ddl1.clone() : null;
 	for (const renamed of renamedTables) {
-		ddl1.tables.update({
-			set: { name: renamed.to.name },
-			where: { name: renamed.from.name },
-		});
-
 		// A check from the schema file names its columns with the table name. Single- and double-quoted strings and
 		// quoted names are matched whole, so a quote inside one of them does not start another, and the text of a
 		// string does not change. Under ANSI_QUOTES a double-quoted text is a name, and it is skipped the same way.
@@ -65,51 +55,16 @@ export const ddlDiff = async (
 			});
 		}
 	}
+	const checkRewriteDeltas = beforeCheckRewrite ? delta(beforeCheckRewrite, ddl1) : [];
 
-	const columnsDiff = diff(ddl1, ddl2, 'columns').filter((it) =>
-		!createdTables.some((table) => table.name === it.table)
-	); // filter out columns for newly created tables
-
-	const groupedByTable = groupDiffs(columnsDiff);
-
-	const columnRenames = [] as { from: Column; to: Column }[];
-	const columnCreates = [] as Column[];
-	const columnDeletes = [] as Column[];
-
-	for (let it of groupedByTable) {
-		const { renamedOrMoved: renamed, created, deleted } = await columnsResolver({
-			deleted: it.deleted,
-			created: it.inserted,
-		});
-
-		columnCreates.push(...created);
-		columnDeletes.push(...deleted);
-		columnRenames.push(...renamed);
-	}
-
-	for (const rename of columnRenames) {
-		ddl1.columns.update({
-			set: { name: rename.to.name },
-			where: { table: rename.from.table, name: rename.from.name },
-		});
-	}
+	const { created: createdColumns, deleted: columnDeletes, renamed: columnRenames } = await entities.diff('columns');
+	// The columns of a new table are in its create statement
+	const columnCreates = createdColumns.filter((it) => !createdTables.some((table) => table.name === it.table));
 
 	preserveEntityNames(ddl1.fks, ddl2.fks, mode);
 	preserveEntityNames(ddl1.indexes, ddl2.indexes, mode);
 
-	const viewsDiff = diff(ddl1, ddl2, 'views');
-
-	const { created: createdViews, deleted: deletedViews, renamedOrMoved: renamedViews } = await viewsResolver({
-		created: viewsDiff.filter((it) => it.$diffType === 'create'),
-		deleted: viewsDiff.filter((it) => it.$diffType === 'drop'),
-	});
-
-	for (const rename of renamedViews) {
-		ddl1.views.update({
-			set: { name: rename.to.name },
-			where: { name: rename.from.name },
-		});
-	}
+	const { created: createdViews, deleted: deletedViews, renamed: renamedViews } = await entities.diff('views');
 
 	const checksDiff = diff(ddl1, ddl2, 'checks');
 	const indexesDiff = diff(ddl1, ddl2, 'indexes');
@@ -117,6 +72,32 @@ export const ddlDiff = async (
 	const pksDiff = diff(ddl1, ddl2, 'pks');
 
 	const alters = diff.alters(ddl1, ddl2);
+	const deltas: Delta[] = [...entities.renameDeltas, ...checkRewriteDeltas, ...delta(ddl1, ddl2)];
+
+	const checkColumns = (ddl: MysqlDDL, check: { table: string; value: string }) =>
+		columnsIn(check.value, ddl.columns.list({ table: check.table }).map((it) => it.name));
+	const dependenciesOf = (view: View) =>
+		viewDependencies(view.definition, {
+			tables: ddl2.tables.list(),
+			views: ddl2.views.list(),
+			columns: ddl2.columns.list(),
+		});
+	const dropCheck = (check: CheckConstraint) =>
+		prepareStatement('drop_constraint', {
+			constraint: check.name,
+			table: check.table,
+			dropAutoIndex: false,
+			kind: 'check',
+			columns: checkColumns(ddl1, check),
+		});
+	const dropFk = (fk: ForeignKey, dropAutoIndex = false) =>
+		prepareStatement('drop_constraint', {
+			table: fk.table,
+			constraint: fk.name,
+			dropAutoIndex,
+			kind: 'fk',
+			columns: fk.columns,
+		});
 
 	const createTableStatements = createdTables.map((it) => {
 		const full = fullTableFromDDL(it, ddl2);
@@ -139,7 +120,9 @@ export const ddlDiff = async (
 		});
 	});
 
-	const createViewStatements = createdViews.map((it) => prepareStatement('create_view', { view: it, replace: false }));
+	const createViewStatements = createdViews.map((it) =>
+		prepareStatement('create_view', { view: it, replace: false, dependencies: dependenciesOf(it) })
+	);
 
 	const dropViewStatements = deletedViews.map((it) => {
 		return prepareStatement('drop_view', { name: it.name });
@@ -172,13 +155,15 @@ export const ddlDiff = async (
 		.filter((it) => ddl2.views.hasDiff(it))
 		.map((it) => {
 			const view = ddl2.views.one({ name: it.name })!;
-			if (it.definition) return prepareStatement('create_view', { view, replace: true });
-			return prepareStatement('alter_view', { diff: it, view });
+			if (it.definition) {
+				return prepareStatement('create_view', { view, replace: true, dependencies: dependenciesOf(view) });
+			}
+			return prepareStatement('alter_view', { diff: it, view, dependencies: dependenciesOf(view) });
 		});
 
 	const dropCheckStatements = checksDiff.filter((it) => it.$diffType === 'drop')
 		.filter((it) => !deletedTables.some((x) => x.name === it.table))
-		.map((it) => prepareStatement('drop_constraint', { constraint: it.name, table: it.table, dropAutoIndex: false }));
+		.map((it) => dropCheck(it));
 
 	const dropIndexeStatements = indexesDiff.filter((it) => it.$diffType === 'drop').filter((it) =>
 		!deletedTables.some((x) => x.name === it.table)
@@ -193,7 +178,7 @@ export const ddlDiff = async (
 		.map((it) => {
 			let dropAutoIndex = ddl2.indexes.one({ table: it.table, name: it.name }) === null;
 			dropAutoIndex &&= !deletedTables.some((x) => x.name === it.table);
-			return prepareStatement('drop_constraint', { table: it.table, constraint: it.name, dropAutoIndex });
+			return dropFk(it, dropAutoIndex);
 		});
 
 	const dropPKStatements = pksDiff.filter((it) => it.$diffType === 'drop')
@@ -213,17 +198,17 @@ export const ddlDiff = async (
 
 	const createCheckStatements = checksDiff.filter((it) => it.$diffType === 'create')
 		.filter((it) => !createdTables.some((x) => x.name === it.table))
-		.map((it) => prepareStatement('create_check', { check: it }));
+		.map((it) => prepareStatement('create_check', { check: it, columns: checkColumns(ddl2, it) }));
 
 	// MySQL returns a rewritten check text on introspection, so push cannot compare expressions
 	if (mode !== 'push') {
 		for (const it of alters.filter((x) => x.entityType === 'checks')) {
 			if (!it.value) continue;
 
-			dropCheckStatements.push(
-				prepareStatement('drop_constraint', { constraint: it.name, table: it.table, dropAutoIndex: false }),
+			dropCheckStatements.push(dropCheck(it.$left));
+			createCheckStatements.push(
+				prepareStatement('create_check', { check: it.$right, columns: checkColumns(ddl2, it.$right) }),
 			);
-			createCheckStatements.push(prepareStatement('create_check', { check: it.$right }));
 		}
 	}
 
@@ -236,10 +221,8 @@ export const ddlDiff = async (
 			if (!next) continue;
 			if (dropCheckStatements.some((it) => it.table === check.table && it.constraint === check.name)) continue;
 
-			dropCheckStatements.push(
-				prepareStatement('drop_constraint', { constraint: check.name, table: check.table, dropAutoIndex: false }),
-			);
-			createCheckStatements.push(prepareStatement('create_check', { check: next }));
+			dropCheckStatements.push(dropCheck(check));
+			createCheckStatements.push(prepareStatement('create_check', { check: next, columns: checkColumns(ddl2, next) }));
 		}
 	}
 
@@ -385,7 +368,7 @@ export const ddlDiff = async (
 			});
 
 			for (const fk of fksFound) {
-				dropFKStatements.push({ type: 'drop_constraint', table: fk.table, constraint: fk.name, dropAutoIndex: false });
+				dropFKStatements.push(dropFk(fk));
 				createFKsStatements.push({ type: 'create_fk', fk: fk, cause: 'alter_pk' });
 			}
 
@@ -396,8 +379,7 @@ export const ddlDiff = async (
 
 	for (const fk of alters.filter((x) => x.entityType === 'fks')) {
 		if (fk.onDelete || fk.onUpdate) {
-			const dropAutoIndex = false;
-			dropFKStatements.push({ type: 'drop_constraint', table: fk.table, constraint: fk.name, dropAutoIndex });
+			dropFKStatements.push(dropFk(fk.$left));
 			createFKsStatements.push({ type: 'create_fk', fk: fk.$right });
 		}
 	}
@@ -445,6 +427,6 @@ export const ddlDiff = async (
 		statements: statements,
 		sqlStatements: res.sqlStatements,
 		groupedStatements: res.groupedStatements,
-		renames: [],
+		deltas,
 	};
 };

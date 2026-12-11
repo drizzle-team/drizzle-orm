@@ -1,19 +1,23 @@
 import chalk from 'chalk';
+import { randomUUID } from 'crypto';
 import { writeFileSync } from 'fs';
 import type { TaskView } from 'hanji';
 import { renderWithTask } from 'hanji';
 import { render } from 'hanji';
 import { join } from 'path';
+import { footprintsOf } from '../../dialects/mysql/commutativity';
 import { createDDL, interimToDDL, mysqlToRelationsPull } from '../../dialects/mysql/ddl';
 import { ddlDiff } from '../../dialects/mysql/diff';
+import { mysqlFormat } from '../../dialects/mysql/format';
 import { fromDatabaseForDrizzle } from '../../dialects/mysql/introspect';
-import { toJsonSnapshot } from '../../dialects/mysql/snapshot';
 import { ddlToTypeScript } from '../../dialects/mysql/typescript';
 import type { EntityFilter } from '../../dialects/pull-utils';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
+import { baseSnapshot } from '../../migrations/delta-format';
+import { assertHistory, readEntries } from '../../migrations/history';
+import { originUUID } from '../../utils';
 import type { DB } from '../../utils';
 import { mockResolver } from '../../utils/mocks';
-import { prepareOutFolder } from '../../utils/utils-node';
 import type { connectToMySQL } from '../connections';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
@@ -38,6 +42,10 @@ export const handle = async (
 	init: boolean,
 	db?: Awaited<ReturnType<typeof connectToMySQL>>,
 ) => {
+	const entries = readEntries(out);
+	assertHistory(entries, mysqlFormat);
+	const snapshots = entries.map((it) => it.path);
+
 	if (!db) {
 		const { connectToMySQL } = await import('../connections');
 		db = await connectToMySQL(credentials);
@@ -81,22 +89,23 @@ export const handle = async (
 
 	let snapshotPath: string;
 	let migrationPath: string | undefined;
-	const { snapshots } = prepareOutFolder(out);
-
 	if (snapshots.length === 0) {
-		const { sqlStatements } = await ddlDiff(
+		const { sqlStatements, groupedStatements } = await ddlDiff(
 			createDDL(),
 			ddl,
-			mockResolver(new Set()),
-			mockResolver(new Set()),
-			mockResolver(new Set()),
+			() => mockResolver(new Set()),
 			'push',
 		);
 
 		({ snapshotPath, migrationPath } = writeResult({
-			snapshot: toJsonSnapshot(ddl, [], []),
+			snapshot: baseSnapshot(
+				mysqlFormat,
+				randomUUID(),
+				[originUUID],
+				footprintsOf(groupedStatements),
+				ddl.entities.list(),
+			),
 			sqlStatements,
-			renames: [],
 			init,
 			outFolder: out,
 			breakpoints,

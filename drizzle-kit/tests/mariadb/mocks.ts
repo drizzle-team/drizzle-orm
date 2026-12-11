@@ -8,10 +8,8 @@ import {
 	MySqlTable as MysqlTableOld,
 	MySqlView as MysqlViewOld,
 } from 'orm044/mysql-core';
-import { suggestions as diffSuggestions } from '../../src/cli/commands/generate-mysql';
 import { introspect } from '../../src/cli/commands/pull-mysql';
 import { suggestions } from '../../src/cli/commands/push-mysql';
-import { upToV6 } from '../../src/cli/commands/up-mysql';
 import { runWithCliContext } from '../../src/cli/context';
 import { HintsHandler } from '../../src/cli/hints';
 import { CasingType, configMigrations } from '../../src/cli/validations/common';
@@ -23,8 +21,10 @@ import { createDDL, interimToDDL } from '../../src/dialects/mysql/ddl';
 import { ddlDiff, ddlDiffDry } from '../../src/dialects/mysql/diff';
 import { defaultFromColumn } from '../../src/dialects/mysql/drizzle';
 import { fromDrizzleSchema, prepareFromSchemaFiles } from '../../src/dialects/mysql/drizzle';
+import { statementErrors } from '../../src/dialects/mysql/format';
 import { fromDatabaseForDrizzle } from '../../src/dialects/mysql/introspect';
 import { ddlToTypeScript } from '../../src/dialects/mysql/typescript';
+import { upToV6 } from '../../src/dialects/mysql/versions';
 import { diff as legacyDiff } from '../../src/legacy/mysql-v5/mysqlDiff';
 import { serializeMysql } from '../../src/legacy/mysql-v5/serializer';
 import { DB } from '../../src/utils';
@@ -32,7 +32,6 @@ import { mockResolver } from '../../src/utils/mocks';
 import { tsc } from '../utils';
 import 'zx/globals';
 import { relationsToTypeScript } from 'src/cli/commands/pull-common';
-import { mysqlCommutativity } from 'src/dialects/mysql/commutativity';
 import type { MysqlSnapshot } from 'src/dialects/mysql/snapshot';
 import { expect } from 'vitest';
 
@@ -83,14 +82,12 @@ export const diff = async (
 	const { sqlStatements, statements } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'default',
 		metadata,
 	);
 
-	const { errors } = diffSuggestions(statements, ddl2);
+	const errors = statementErrors(statements, ddl2);
 
 	return {
 		sqlStatements,
@@ -153,9 +150,7 @@ export const diffIntrospect = async (
 	} = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'push',
 	);
 
@@ -215,9 +210,7 @@ export const push = async (config: {
 	const { sqlStatements, statements } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'push',
 		metadata,
 	);
@@ -248,9 +241,7 @@ export const push = async (config: {
 			const { sqlStatements, statements } = await ddlDiff(
 				ddl1,
 				ddl2,
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
+				() => mockResolver(renames),
 				'push',
 			);
 			if (sqlStatements.length > 0) {

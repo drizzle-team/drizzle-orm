@@ -233,12 +233,12 @@ Notes:
 
 ## Handling migration conflicts
 
-For postgresql, mysql, sqlite and turso, `generate` and `check` return an `error` envelope with `code: 'check_error'` and `kind: 'conflicts'` when two migration branches conflict. The other dialects have no branch check. For postgresql, `error.fix` lists the folders that `fixConflicts` would delete. Two options change this behavior:
+For postgresql, cockroach, mysql, sqlite and turso, `generate` and `check` return an `error` envelope with `code: 'check_error'` and `kind: 'conflicts'` when two migration branches conflict. The other dialects have no branch check. For postgresql, cockroach and mysql, `error.fix` lists the folders that `fixConflicts` would delete. Two options change this behavior:
 
-- `fixConflicts` (`generate` only, postgresql only) deletes the conflicting migrations and all their children, then generates one new migration. It is the SDK form of `--fix-conflicts`. With `explain: true`, it deletes nothing. If the folder has conflicts, the result has `fix` in place of `deleted_migrations`. Every database that ran a deleted migration must be reset.
-- `ignoreConflicts` (`generate` and `check`) skips the conflict error for mysql, sqlite and turso. `generate` writes the merge migration anyway, and `check` returns `ok`. It is the SDK form of `--ignore-conflicts`.
+- `fixConflicts` (`generate` only; postgresql, cockroach and mysql) deletes the conflicting migrations and all their children, then generates one new migration. It is the SDK form of `--fix-conflicts`. With `explain: true`, it deletes nothing. If the folder has conflicts, the result has `fix` in place of `deleted_migrations`. Every database that ran a deleted migration must be reset.
+- `ignoreConflicts` (`generate` and `check`) skips the conflict error for sqlite and turso. `generate` writes the merge migration anyway, and `check` returns `ok`. It is the SDK form of `--ignore-conflicts`.
 
-`fixConflicts` with any dialect except postgresql, or `ignoreConflicts` with postgresql, returns `unsupported_command_dialect_error`. The full rules are in [JSON_CONTRACT.md `check` conflicts](./JSON_CONTRACT.md#check-conflicts).
+`fixConflicts` with any dialect except postgresql, cockroach and mysql, or `ignoreConflicts` with postgresql, cockroach or mysql, returns `unsupported_command_dialect_error`. The full rules are in [JSON_CONTRACT.md `check` conflicts](./JSON_CONTRACT.md#check-conflicts).
 
 ## Cross-references
 

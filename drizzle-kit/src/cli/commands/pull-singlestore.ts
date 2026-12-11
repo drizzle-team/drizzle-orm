@@ -78,9 +78,7 @@ export const handle = async (
 		const { sqlStatements } = await ddlDiff(
 			createDDL(),
 			ddl,
-			mockResolver(new Set()),
-			mockResolver(new Set()),
-			mockResolver(new Set()),
+			() => mockResolver(new Set()),
 			'push',
 		);
 
