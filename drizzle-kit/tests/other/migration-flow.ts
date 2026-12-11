@@ -20,6 +20,7 @@ import { generateMigration } from 'src/cli/commands/generate-delta';
 import { handle as pullCockroach } from 'src/cli/commands/pull-cockroach';
 import { handle as pullMysql } from 'src/cli/commands/pull-mysql';
 import { handle as pullPostgres } from 'src/cli/commands/pull-postgres';
+import { handle as pullSqlite } from 'src/cli/commands/pull-sqlite';
 import { upToDeltaFormat } from 'src/cli/commands/up-delta';
 import { type CliContext, runWithCliContext } from 'src/cli/context';
 import { CheckCliError } from 'src/cli/errors';
@@ -28,6 +29,7 @@ import { runCheck } from 'src/cli/schema';
 import type { Footprint } from 'src/commutativity/engine';
 import { normalizeDDL } from 'src/dialects/ddl-canonical';
 import { SchemaSource } from 'src/dialects/postgres/drizzle';
+import { SchemaSource as SqliteSchemaSource } from 'src/dialects/sqlite/drizzle';
 import type { DeltaSnapshot } from 'src/migrations/delta-format';
 import { readMigrations, stateOf } from 'src/migrations/history';
 import { type DeltaFormatDialect, deltaFormats } from 'src/migrations/registry';
@@ -220,6 +222,8 @@ const schemaModules: Record<DeltaFormatDialect, [string, string, string]> = {
 	postgresql: ['pg-core', 'pgTable', 'integer'],
 	cockroach: ['cockroach-core', 'cockroachTable', 'int4'],
 	mysql: ['mysql-core', 'mysqlTable', 'int'],
+	sqlite: ['sqlite-core', 'sqliteTable', 'integer'],
+	turso: ['sqlite-core', 'sqliteTable', 'integer'],
 };
 
 // Writes a schema file of the state and returns its path, because `check` reads a schema only from files. The
@@ -246,10 +250,15 @@ const writeSchemaFile = (dialect: DeltaFormatDialect, state: TestSchema) => {
 	return path;
 };
 
+// The sqlite handler takes the dialect as one more argument. Pull throws before it reads the argument, so the
+// tests do not pass it.
+const pullSqliteFolder = pullSqlite as unknown as typeof pullMysql;
 const pullHandlers: Record<DeltaFormatDialect, typeof pullPostgres | typeof pullCockroach | typeof pullMysql> = {
 	postgresql: pullPostgres,
 	cockroach: pullCockroach,
 	mysql: pullMysql,
+	sqlite: pullSqliteFolder,
+	turso: pullSqliteFolder,
 };
 
 // Runs the CLI commands of a delta-format dialect on the migration folders of several git branches. Each schema
@@ -274,7 +283,8 @@ export const createFlow = (dialect: DeltaFormatDialect) => {
 			generateMigration({
 				dialect,
 				filenames,
-				schemaSource: SchemaSource.fromFilenames(filenames),
+				schemaSource: (dialect === 'sqlite' || dialect === 'turso' ? SqliteSchemaSource : SchemaSource)
+					.fromFilenames(filenames),
 				out: dirOf(branch),
 				breakpoints: true,
 				name: branch,

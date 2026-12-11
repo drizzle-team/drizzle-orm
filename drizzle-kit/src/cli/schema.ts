@@ -18,7 +18,6 @@ import type { Setup } from './commands/studio';
 import { upToDeltaFormat } from './commands/up-delta';
 import { upMssqlHandler } from './commands/up-mssql';
 import { upSinglestoreHandler } from './commands/up-singlestore';
-import { upSqliteHandler } from './commands/up-sqlite';
 import {
 	type CheckConfig,
 	prepareCheckParams,
@@ -116,19 +115,9 @@ export const runGenerate = async (
 		return await generateMigration(config as Parameters<typeof generateMigration>[0], deltaFormats[dialect]);
 	}
 
-	const checkResult = await checkHandler(
-		config.out,
-		dialect,
-		config.ignoreConflicts,
-	);
+	await checkHandler(config.out, dialect);
 
-	if (dialect === 'sqlite') {
-		const { handle } = await import('./commands/generate-sqlite');
-		return await handle(config as Parameters<typeof handle>[0], checkResult);
-	} else if (dialect === 'turso') {
-		const { handle } = await import('./commands/generate-libsql');
-		return await handle(config as Parameters<typeof handle>[0], checkResult);
-	} else if (dialect === 'singlestore') {
+	if (dialect === 'singlestore') {
 		const { handle } = await import('./commands/generate-singlestore');
 		return await handle(config);
 	} else if (dialect === 'mssql') {
@@ -411,7 +400,7 @@ export const migrate = command({
 		// A status only reads, so it also works on a folder with conflicts
 		if (!status) {
 			if (usesDeltaFormat(dialect)) checkDeltaMigrations(out, deltaFormats[dialect]);
-			else await checkHandler(out, dialect, ignoreConflicts);
+			else await checkHandler(out, dialect);
 		}
 
 		if (dialect === 'postgresql') {
@@ -631,7 +620,7 @@ export const runCheck = async (
 			warnings = await schemaWarnings(stored, format, prepareFilenames(schema));
 		}
 	} else {
-		await checkHandler(out, dialect, ignoreConflicts);
+		await checkHandler(out, dialect);
 	}
 	return { status: 'ok' as const, dialect, ...(warnings.length > 0 && { warnings }) };
 };
@@ -676,8 +665,6 @@ export const runUp = async (
 	let upgraded: string[];
 	if (usesDeltaFormat(dialect)) {
 		upgraded = await upToDeltaFormat(out, deltaFormats[dialect]);
-	} else if (dialect === 'sqlite' || dialect === 'turso') {
-		upgraded = upSqliteHandler(out);
 	} else if (dialect === 'singlestore') {
 		upgraded = upSinglestoreHandler(out);
 	} else if (dialect === 'mssql') {
@@ -1241,12 +1228,6 @@ export const runExport = async (
 	if (usesDeltaFormat(dialect)) {
 		const { handleExport } = await import('./commands/generate-delta');
 		({ statements, warnings } = await handleExport(config, deltaFormats[dialect]));
-	} else if (dialect === 'sqlite') {
-		const { handleExport } = await import('./commands/generate-sqlite');
-		({ statements, warnings } = await handleExport(config));
-	} else if (dialect === 'turso') {
-		const { handleExport } = await import('./commands/generate-libsql');
-		({ statements, warnings } = await handleExport(config));
 	} else if (dialect === 'singlestore') {
 		const { handleExport } = await import('./commands/generate-singlestore');
 		({ statements, warnings } = await handleExport(config));

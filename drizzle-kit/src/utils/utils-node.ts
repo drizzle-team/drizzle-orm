@@ -10,7 +10,6 @@ import {
 } from '../cli/errors';
 import { snapshotValidator as mssqlValidatorSnapshot } from '../dialects/mssql/snapshot';
 import { snapshotValidator as singlestoreSnapshotValidator } from '../dialects/singlestore/snapshot';
-import { snapshotValidator as sqliteStapshotValidator } from '../dialects/sqlite/snapshot';
 import type { DeltaFormatDialect } from '../migrations/registry';
 import { assertUnreachable } from '.';
 import type { Journal } from '.';
@@ -171,18 +170,6 @@ const mssqlSnapshotValidator = (snapshot: object): ValidationResult => {
 	return { status: 'valid' };
 };
 
-const sqliteValidator = (snapshot: object): ValidationResult => {
-	const versionError = assertVersion(snapshot, 7);
-	if (versionError) return { status: versionError };
-
-	const { success } = sqliteStapshotValidator.parse(snapshot);
-	if (!success) {
-		return { status: 'malformed', errors: [] };
-	}
-
-	return { status: 'valid' };
-};
-
 const singlestoreValidator = (snapshot: object): ValidationResult => {
 	const versionError = assertVersion(snapshot, 2);
 	if (versionError) return { status: versionError };
@@ -225,10 +212,6 @@ export const validatorForDialect = (
 	dialect: FullStateDialect,
 ): (snapshot: object) => ValidationResult => {
 	switch (dialect) {
-		case 'sqlite':
-			return sqliteValidator;
-		case 'turso':
-			return sqliteValidator;
 		case 'singlestore':
 			return singlestoreValidator;
 		case 'mssql':

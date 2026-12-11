@@ -36,12 +36,12 @@ export const sortsAfter = (folder: string, parent: string) => folder > parent &&
 
 type NamedFile = Pick<MigrationEntry, 'folder' | 'path'>;
 
-// Mysql has no schemas, so its migrations table has no schema part.
+// Only postgres and cockroach have schemas, so the migrations table of another dialect has no schema part.
 const migrationsTableText = ({ dialect }: DeltaFormat) =>
-	dialect === 'mysql'
-		? 'The migrations table is __drizzle_migrations, unless `migrations.table` in the config names another table.'
-		: 'The migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and `migrations.schema` in the '
-			+ 'config name another table.';
+	dialect === 'postgresql' || dialect === 'cockroach'
+		? 'The migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and `migrations.schema` in the '
+			+ 'config name another table.'
+		: 'The migrations table is __drizzle_migrations, unless `migrations.table` in the config names another table.';
 
 export const folderOrderError = (node: NamedFile, parent: NamedFile, format: DeltaFormat) =>
 	new CheckCliError(

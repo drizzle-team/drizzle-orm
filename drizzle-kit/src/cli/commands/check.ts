@@ -1,7 +1,6 @@
 import chalk from 'chalk';
 import { readFileSync } from 'fs';
-import { getCommutativityDialect } from '../../commutativity';
-import { detectBranchConflicts, type ParsedSnapshotInput, type SnapshotHeader } from '../../commutativity/engine';
+import { detectBranchConflicts } from '../../commutativity/engine';
 import type { MigrationNode, NonCommutativityReport, UnifiedBranchConflict } from '../../commutativity/types';
 import type { DeltaFormat } from '../../migrations/delta-format';
 import { readMigrations } from '../../migrations/history';
@@ -15,37 +14,7 @@ import {
 	validatorForDialect,
 } from '../../utils/utils-node';
 import { CheckCliError, UnsupportedCommandCliError } from '../errors';
-import { humanLog } from '../views';
 import { type ConflictFix, describeConflictFix, type FixableSnapshot, planConflictFix } from './fix-conflicts';
-
-export type CheckHandlerResult = {
-	statements: unknown[];
-	parentSnapshot: unknown | null;
-	parentId?: string;
-	leafIds?: string[];
-	nonCommutativityMessage?: string;
-};
-
-const emptyResult = (nonCommutativityMessage?: string): CheckHandlerResult => ({
-	statements: [],
-	parentSnapshot: null,
-	nonCommutativityMessage,
-});
-
-const selectOpenCommutativeBranch = (report: NonCommutativityReport) => {
-	const branches = report.commutativeBranches ?? [];
-	if (branches.length === 0) return null;
-
-	const leafSet = new Set(report.leafNodes);
-	return (
-		branches.find(
-			(branch) =>
-				branch.leafs.length > 1
-				&& branch.leafs.length === leafSet.size
-				&& branch.leafs.every((leaf) => leafSet.has(leaf.id)),
-		) ?? null
-	);
-};
 
 const countLeafs = (conflicts: UnifiedBranchConflict[]): number => {
 	const ids = new Set<string>();
@@ -162,63 +131,25 @@ export const assertConflictOptions = (
 	if (!usesDeltaFormat(dialect) && options.fixConflicts) {
 		throw new UnsupportedCommandCliError(
 			command,
-			`--fix-conflicts is not supported for ${dialect}. Resolve the conflicts by hand, `
-				+ 'or run generate with --ignore-conflicts to write the merge anyway.',
+			`--fix-conflicts is not supported for ${dialect}, because drizzle-kit does not check ${dialect} migrations for `
+				+ 'conflicts. Run generate without --fix-conflicts.',
 			{ dialect, option: 'fix-conflicts' },
 		);
 	}
 };
 
-const readSnapshots = (out: string, dialect: FullStateDialect): ParsedSnapshotInput[] => {
+// Checks the snapshots of a dialect that stores the full state in every snapshot. Such a dialect has no
+// conflict check, so the handler only validates the files.
+export const checkHandler = async (out: string, dialect: FullStateDialect) => {
 	const { snapshots } = prepareOutFolder(out);
 	const validator = validatorForDialect(dialect);
-	return snapshots.map((path) => {
+	for (const path of snapshots) {
 		let raw: unknown = null;
 		try {
 			raw = JSON.parse(readFileSync(path).toString());
 		} catch {}
 		assertSnapshotStatus(path, typeof raw === 'object' && raw !== null ? validator(raw).status : 'malformed');
-		return { path, snapshot: raw as SnapshotHeader };
-	});
-};
-
-export const checkHandler = async (
-	out: string,
-	dialect: FullStateDialect,
-	ignoreConflicts?: boolean,
-	shouldExitOnConflict = true,
-): Promise<CheckHandlerResult> => {
-	const snapshots = readSnapshots(out, dialect);
-	const commutativity = getCommutativityDialect(dialect);
-	const report: NonCommutativityReport = commutativity
-		? await commutativity.detectNonCommutative(snapshots)
-		: { conflicts: [], leafNodes: [] };
-	if (report.conflicts.length > 0 && !ignoreConflicts) {
-		if (shouldExitOnConflict) throw conflictError(report);
-		const nonCommutativityMessage = generateReportDirectory(report);
-		humanLog(nonCommutativityMessage);
-		return emptyResult(nonCommutativityMessage);
 	}
-
-	const selectedBranch = selectOpenCommutativeBranch(report);
-	if (selectedBranch) {
-		return {
-			statements: selectedBranch.statements,
-			parentSnapshot: selectedBranch.parentSnapshot,
-			parentId: selectedBranch.parentId,
-			leafIds: selectedBranch.leafs.map((leaf) => leaf.id),
-		};
-	}
-
-	if (ignoreConflicts && report.leafNodes.length > 1) {
-		return {
-			statements: [],
-			parentSnapshot: null,
-			leafIds: [...report.leafNodes].sort((left, right) => left.localeCompare(right)),
-		};
-	}
-
-	return emptyResult();
 };
 
 // Reads a delta-format folder and checks its branches. It throws on a conflict, unless `canFixConflicts` is set.
