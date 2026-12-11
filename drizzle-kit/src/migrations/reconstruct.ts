@@ -1,9 +1,17 @@
-import { originUUID } from '../../utils';
-import { type DDL, type Delta, findRow, isEqual, parseEntityKey, type Row } from '../dialect';
-import { fromEntities, type PostgresDDL } from './ddl';
-import type { AnyDeltaPostgresSnapshot, AnyPostgresDiffSnapshot } from './snapshot';
+// Rebuilds the state of any migration from base and diff snapshots. `applyDeltas` applies deltas to a state,
+// `reconstruct` gives the state after one snapshot, `startingState` gives the combined state of several parents
+// and `stateWalk` gives the states in folder-name order. `KeyCollisionError` reports a delta that gives one key
+// to two entities.
 
-type State = Pick<DDL, 'entities' | 'key' | '_'>;
+import { type Delta, findRow, isEqual, parseEntityKey, type Row } from '../dialects/dialect';
+import { originUUID } from '../utils';
+import type { State } from './history';
+
+// A snapshot as reconstruct reads it. A base snapshot holds the full state of its migration, and a diff snapshot
+// holds the deltas that turn the combined state of its parents into the state of its migration.
+export type MigrationSnapshot =
+	| { id: string; prevIds: string[]; type: 'base'; ddl: Row[] }
+	| { id: string; prevIds: string[]; type: 'diff'; deltas: Delta[] };
 
 // Thrown by `applyDeltas` when a delta gives one key to two different entities. `applySnapshot` sets
 // `snapshotId`, so that a command can name the migration folder of the delta.
@@ -51,12 +59,10 @@ export const applyDeltas = <T extends State>(state: T, deltas: Delta[]): T => {
 	return state;
 };
 
-// Every snapshot of a migrations folder by id. The map must iterate in folder-name order. The snapshots can be of
-// any format from 9 on: `upToV9` reconstructs the parents of format 8 snapshots of a merged folder, and the
-// current DDL ignores the fields that a newer format dropped.
-type Snapshots = ReadonlyMap<string, AnyDeltaPostgresSnapshot>;
+// Every snapshot of a migrations folder by id. The map must iterate in folder-name order.
+export type SnapshotMap = ReadonlyMap<string, MigrationSnapshot>;
 
-const lookup = (snapshots: Snapshots, id: string): AnyDeltaPostgresSnapshot => {
+const lookup = (snapshots: SnapshotMap, id: string): MigrationSnapshot => {
 	const snapshot = snapshots.get(id);
 	if (snapshot) return snapshot;
 	throw new Error(
@@ -65,7 +71,7 @@ const lookup = (snapshots: Snapshots, id: string): AnyDeltaPostgresSnapshot => {
 };
 
 // Collects `ids` and all their ancestors. The walk stops at the ids in `known`.
-const historyOf = (snapshots: Snapshots, ids: string[], known = new Set<string>()): Set<string> => {
+const historyOf = (snapshots: SnapshotMap, ids: string[], known = new Set<string>()): Set<string> => {
 	const found = new Set<string>();
 	const stack = [...ids];
 	while (stack.length) {
@@ -79,7 +85,8 @@ const historyOf = (snapshots: Snapshots, ids: string[], known = new Set<string>(
 
 // Applies the deltas of `snapshot`. A `KeyCollisionError` gets the snapshot id, so that a command can name the
 // migration folder.
-const applySnapshot = (state: PostgresDDL, snapshot: AnyPostgresDiffSnapshot) => {
+const applySnapshot = <T extends State>(state: T, snapshot: MigrationSnapshot) => {
+	if (snapshot.type !== 'diff') return;
 	try {
 		applyDeltas(state, snapshot.deltas);
 	} catch (e) {
@@ -91,7 +98,7 @@ const applySnapshot = (state: PostgresDDL, snapshot: AnyPostgresDiffSnapshot) =>
 // Turns the state of the first parent into the combined state of a merge. It applies the deltas of each
 // snapshot that only the other parents reach, in the order of `snapshots`. Every such snapshot is a diff
 // snapshot, because the base snapshot is in the history of the first parent.
-const applyOtherParents = (state: PostgresDDL, snapshots: Snapshots, prevIds: string[]) => {
+const applyOtherParents = <T extends State>(state: T, snapshots: SnapshotMap, prevIds: string[]) => {
 	const [first, ...others] = prevIds;
 	const rest = historyOf(snapshots, others, historyOf(snapshots, [first]));
 	for (const [id, snapshot] of snapshots) {
@@ -101,9 +108,13 @@ const applyOtherParents = (state: PostgresDDL, snapshots: Snapshots, prevIds: st
 
 // Gives the state after snapshot `id`. `snapshots` must iterate in folder-name order, because a merge applies
 // the snapshots of its other branches in that order.
-export const reconstruct = (snapshots: Snapshots, id: string): PostgresDDL => {
+export const reconstruct = <T extends State>(
+	snapshots: SnapshotMap,
+	id: string,
+	fromEntities: (entities: Row[]) => T,
+): T => {
 	// `diffs` collects the diff snapshots on the path of first parents from `id` back to the base snapshot.
-	const diffs: AnyPostgresDiffSnapshot[] = [];
+	const diffs: MigrationSnapshot[] = [];
 	let snapshot = lookup(snapshots, id);
 	while (snapshot.type === 'diff') {
 		diffs.push(snapshot);
@@ -117,11 +128,59 @@ export const reconstruct = (snapshots: Snapshots, id: string): PostgresDDL => {
 	return state;
 };
 
+// Gives the states of the snapshots of a folder to a caller that walks them in folder-name order, and gives
+// the same states as `reconstruct` and `startingState`. A snapshot must come after all of its parents.
+// `firstParents` holds the first parent of every snapshot of the walk: a stored state is dropped when the last
+// snapshot that starts from it has started.
+export const stateWalk = <T extends State & { clone: () => T }>(
+	snapshots: SnapshotMap,
+	firstParents: Iterable<string>,
+	fromEntities: (entities: Row[]) => T,
+) => {
+	const waiting = new Map<string, number>();
+	for (const id of firstParents) waiting.set(id, (waiting.get(id) ?? 0) + 1);
+	const states = new Map<string, T>();
+
+	// Gives the state that a snapshot with the parents `prevIds` starts from, as a new object.
+	const start = (prevIds: string[]): T => {
+		const [first = originUUID] = prevIds;
+		if (first === originUUID) return fromEntities([]);
+		const parent = states.get(first);
+		if (!parent) {
+			lookup(snapshots, first);
+			throw new Error(`Cannot start from snapshot ${first}: the walk did not reach it yet.`);
+		}
+		const left = waiting.get(first)! - 1;
+		waiting.set(first, left);
+		if (left === 0) states.delete(first);
+		const state = parent.clone();
+		if (prevIds.length > 1) applyOtherParents(state, snapshots, prevIds);
+		return state;
+	};
+
+	// Applies the deltas of `snapshot` to `state`, its starting state, and keeps the result for its children.
+	const finish = (snapshot: MigrationSnapshot, state: T): T => {
+		applySnapshot(state, snapshot);
+		if (waiting.get(snapshot.id)) states.set(snapshot.id, state);
+		return state;
+	};
+
+	// Gives the state after `snapshot`.
+	const next = (snapshot: MigrationSnapshot): T =>
+		finish(snapshot, snapshot.type === 'base' ? fromEntities(snapshot.ddl) : start(snapshot.prevIds));
+
+	return { start, finish, next };
+};
+
 // Gives the state that a new snapshot with the parents `prevIds` starts from. For several parents it is the
 // combined state of the merge. `snapshots` must iterate in folder-name order, as for `reconstruct`.
-export const startingState = (snapshots: Snapshots, prevIds: string[]): PostgresDDL => {
+export const startingState = <T extends State>(
+	snapshots: SnapshotMap,
+	prevIds: string[],
+	fromEntities: (entities: Row[]) => T,
+): T => {
 	if ((prevIds[0] ?? originUUID) === originUUID) return fromEntities([]);
-	const state = reconstruct(snapshots, prevIds[0]);
+	const state = reconstruct(snapshots, prevIds[0], fromEntities);
 	if (prevIds.length > 1) applyOtherParents(state, snapshots, prevIds);
 	return state;
 };

@@ -1,11 +1,7 @@
-import { randomUUID } from 'crypto';
 import type { TypeOf } from 'zod';
 import { any, array as zodArray, boolean, enum as enumType, literal, number, object, record, string } from 'zod';
-import type { Footprint } from '../../commutativity/engine';
-import { normalizeDDL } from '../ddl-canonical';
-import { type Delta, parseEntityKey } from '../dialect';
-import { array, validator } from '../simpleValidator';
-import type { PostgresDDL, PostgresEntity } from './ddl';
+import { type BaseSnapshot, deltaFormatValidator, type DiffSnapshot } from '../../migrations/delta-format';
+import type { PostgresEntity } from './ddl';
 import { createDDL } from './ddl';
 import { latestVersion } from './versions';
 
@@ -541,65 +537,10 @@ export type PostgresSnapshotV8 = {
 	renames: string[];
 };
 
-const ddl = createDDL();
-const definitions = ddl._.defs;
+export const validateSnapshot = deltaFormatValidator(latestVersion, 'postgres', createDDL());
 
-const isDelta = (it: any): it is Delta => {
-	if (it?.op === 'create') return Object.hasOwn(definitions, it.row?.entityType) && ddl.entities.validate(it.row);
-	if (!['drop', 'alter', 'rename'].includes(it?.op)) return false;
-	if (typeof it.key !== 'string' || !it.key.includes('\0')) return false;
-	const [type] = parseEntityKey(it.key);
-	if (!Object.hasOwn(definitions, type)) return false;
-	if (it.op === 'drop') return true;
-	return typeof it.set === 'object' && it.set !== null
-		&& Object.keys(it.set).every((field) => Object.hasOwn(definitions[type], field));
-};
-
-const isStringList = (it: unknown): it is string[] =>
-	Array.isArray(it) && it.every((value) => typeof value === 'string');
-const footprintFields = new Set(['statementType', 'statementTarget', 'writes', 'reads', 'sharedWrites', 'sqlHash']);
-
-export const isFootprint = (it: any): it is Footprint =>
-	typeof it === 'object' && it !== null && !Array.isArray(it)
-	&& Object.keys(it).every((field) => footprintFields.has(field))
-	&& typeof it.statementType === 'string'
-	&& isStringList(it.statementTarget) && it.statementTarget.length >= 2
-	&& isStringList(it.writes)
-	&& (it.reads === undefined || isStringList(it.reads))
-	&& (it.sharedWrites === undefined || isStringList(it.sharedWrites))
-	&& (it.sqlHash === undefined || typeof it.sqlHash === 'string');
-
-// Checks the `footprints` field of both snapshot types: one footprint for each statement of the migration.
-const footprints = array(isFootprint);
-
-const baseValidator = validator({
-	type: ['base'],
-	version: [latestVersion],
-	dialect: ['postgres'],
-	id: 'string',
-	prevIds: array((it) => typeof it === 'string'),
-	ddl: array((it) => {
-		const res = ddl.entities.validate(it);
-		if (!res) {
-			console.error(JSON.stringify(it));
-		}
-		return res;
-	}),
-	footprints,
-});
-
-const diffValidator = validator({
-	type: ['diff'],
-	version: [latestVersion],
-	dialect: ['postgres'],
-	id: 'string',
-	prevIds: array((it) => typeof it === 'string'),
-	deltas: array(isDelta),
-	footprints,
-});
-
-export type PostgresBaseSnapshot = typeof baseValidator.shape;
-export type PostgresDiffSnapshot = typeof diffValidator.shape;
+export type PostgresBaseSnapshot = BaseSnapshot<PostgresEntity, typeof latestVersion, 'postgres'>;
+export type PostgresDiffSnapshot = DiffSnapshot<typeof latestVersion, 'postgres'>;
 export type PostgresSnapshot = PostgresBaseSnapshot | PostgresDiffSnapshot;
 
 // Format 9 has the shape of the latest format, and the rows of indexes also have `concurrently`. drizzle-orm
@@ -608,11 +549,13 @@ export type PostgresSnapshotV9 =
 	| (Omit<PostgresBaseSnapshot, 'version'> & { version: '9' })
 	| (Omit<PostgresDiffSnapshot, 'version'> & { version: '9' });
 
-export type PostgresBaseSnapshotV9 = Omit<PostgresBaseSnapshot, 'version'> & { version: '9' };
+// Format 10 has the shape of the latest format. Format 11 changed only the strings that `upToV11` repairs.
+export type PostgresSnapshotV10 =
+	| (Omit<PostgresBaseSnapshot, 'version'> & { version: '10' })
+	| (Omit<PostgresDiffSnapshot, 'version'> & { version: '10' });
 
 // A snapshot of format 9 or later, which is a base or a diff snapshot. A new format adds its older format here.
-export type AnyDeltaPostgresSnapshot = PostgresSnapshotV9 | PostgresSnapshot;
-export type AnyPostgresDiffSnapshot = Extract<AnyDeltaPostgresSnapshot, { type: 'diff' }>;
+export type AnyDeltaPostgresSnapshot = PostgresSnapshotV9 | PostgresSnapshotV10 | PostgresSnapshot;
 
 // The full state that the programmatic API returns and takes. It has the id and the parents of a snapshot,
 // and a migrations folder never holds it.
@@ -625,39 +568,4 @@ export type PostgresSchemaState = {
 	// The parents of the next migration, with the newest folder name first. `reconstruct` sets them when it gets no
 	// snapshot id. With several leaves, `ddl` is their combined state, and `id` is the id of the first leaf.
 	leafIds?: string[];
-};
-
-export const snapshotValidator = {
-	parse: (it: unknown) =>
-		(it as { type?: unknown } | null)?.type === 'diff' ? diffValidator.parse(it) : baseValidator.parse(it),
-};
-
-const entityName = (json: string) => {
-	const row = JSON.parse(json);
-	return `${row.entityType} ${[row.schema, row.table, row.name].filter(Boolean).join('.')}`;
-};
-
-// Gives the name of the first entity that differs between two states, or undefined when they are equal. `up`
-// uses it to check each converted snapshot against its format 8 state.
-export const stateDifference = (expected: PostgresDDL, reconstructed: PostgresDDL): string | undefined => {
-	const [a, b] = [normalizeDDL(expected.entities.list()), normalizeDDL(reconstructed.entities.list())];
-	const [inA, inB] = [new Set(a), new Set(b)];
-	const differing = a.find((it) => !inB.has(it)) ?? b.find((it) => !inA.has(it));
-	return differing === undefined ? undefined : entityName(differing);
-};
-
-export const toJsonBaseSnapshot = (
-	ddl: PostgresDDL,
-	prevIds: string[],
-	footprints: Footprint[],
-): PostgresBaseSnapshot => {
-	return {
-		type: 'base',
-		version: latestVersion,
-		dialect: 'postgres',
-		id: randomUUID(),
-		prevIds,
-		footprints,
-		ddl: ddl.entities.list(),
-	};
 };

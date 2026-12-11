@@ -4,33 +4,17 @@ import type { PgAsyncDatabase } from 'drizzle-orm/pg-core/async';
 import type { Hint } from '../cli/hints';
 import type { EntitiesFilterConfig } from '../cli/validations/common';
 import type { PostgresCredentials } from '../cli/validations/postgres';
-import type {
-	CheckConstraint,
-	Column,
-	Enum,
-	ForeignKey,
-	Index,
-	Policy,
-	PostgresEntities,
-	PostgresEntity,
-	PrimaryKey,
-	Role,
-	Schema,
-	Sequence,
-	UniqueConstraint,
-	View,
-} from '../dialects/postgres/ddl';
+import type { PostgresEntity } from '../dialects/postgres/ddl';
 import { createDDL, fromEntities, interimToDDL } from '../dialects/postgres/ddl';
-import type { MigrationsFolder } from '../dialects/postgres/folder';
 import type {
 	AnyDeltaPostgresSnapshot,
 	PostgresBaseSnapshot,
-	PostgresBaseSnapshotV9,
 	PostgresSchemaState,
 	PostgresSnapshot,
 	PostgresSnapshotV8,
 } from '../dialects/postgres/snapshot';
-import { isDeltaSnapshot, isSnapshotV8, latestVersion, upToV10, upToV8 } from '../dialects/postgres/versions';
+import { isDeltaSnapshot, isSnapshotV8, latestVersion, upToV11, upToV8 } from '../dialects/postgres/versions';
+import type { MigrationHistory } from '../migrations/history';
 import { originUUID } from '../utils';
 import type { DB } from '../utils';
 
@@ -97,7 +81,7 @@ export const generateMigration = async (
 	options?: { hints?: Hint[]; interactive?: boolean; createSchemaIfNotExists?: boolean },
 ): Promise<{ sqlStatements: string[]; snapshot: PostgresSnapshot; hints: Hint[] }> => {
 	const { randomUUID } = await import('crypto');
-	const { resolver } = await import('../cli/prompts');
+	const { resolverOf } = await import('../cli/prompts');
 	const { runWithApiHints } = await import('../cli/hints');
 	const { ddlDiff } = await import('../dialects/postgres/diff');
 	const { fromJson } = await import('../dialects/postgres/convertor');
@@ -121,19 +105,7 @@ export const generateMigration = async (
 		const diff = await ddlDiff(
 			parent ? fromEntities(parent.ddl) : createDDL(),
 			to,
-			resolver<Schema>('schema', hints),
-			resolver<Enum>('enum', hints),
-			resolver<Sequence>('sequence', hints),
-			resolver<Policy>('policy', hints),
-			resolver<Role>('role', hints),
-			resolver<PostgresEntities['tables']>('table', hints),
-			resolver<Column>('column', hints),
-			resolver<View>('view', hints),
-			resolver<UniqueConstraint>('unique', hints),
-			resolver<Index>('index', hints),
-			resolver<CheckConstraint>('check', hints),
-			resolver<PrimaryKey>('primary_key', hints),
-			resolver<ForeignKey>('foreign key', hints),
+			resolverOf(hints),
 			'default',
 		);
 		hints.throwIfMissingHints();
@@ -167,7 +139,7 @@ export const pushSchema = async (
 	options?: { hints?: Hint[]; interactive?: boolean },
 ) => {
 	const { prepareEntityFilter } = await import('src/dialects/pull-utils');
-	const { resolver } = await import('../cli/prompts');
+	const { resolverOf } = await import('../cli/prompts');
 	const { runWithApiHints } = await import('../cli/hints');
 	const { fromDatabaseForDrizzle } = await import('src/dialects/postgres/introspect');
 	const { fromDrizzleSchema, fromExports } = await import('../dialects/postgres/drizzle');
@@ -215,19 +187,7 @@ export const pushSchema = async (
 		const { sqlStatements, statements } = await ddlDiff(
 			from,
 			to,
-			resolver<Schema>('schema', userHints),
-			resolver<Enum>('enum', userHints),
-			resolver<Sequence>('sequence', userHints),
-			resolver<Policy>('policy', userHints),
-			resolver<Role>('role', userHints),
-			resolver<PostgresEntities['tables']>('table', userHints),
-			resolver<Column>('column', userHints),
-			resolver<View>('view', userHints),
-			resolver<UniqueConstraint>('unique', userHints),
-			resolver<Index>('index', userHints),
-			resolver<CheckConstraint>('check', userHints),
-			resolver<PrimaryKey>('primary_key', userHints),
-			resolver<ForeignKey>('foreign key', userHints),
+			resolverOf(userHints),
 			'push',
 		);
 		// An unresolved rename is diffed as a drop plus a create, so a data loss check on it would report a false drop.
@@ -309,7 +269,7 @@ export const startStudioServer = async (
 // Converts one full state of any format to a schema state. `drizzle-kit up` converts a whole migrations folder,
 // and this function takes the same steps for one state as `drizzle-kit up` takes for a base snapshot: `upToV8`,
 // and then the steps from format 9 on. A base snapshot keeps its full state in format 9, so a state of format 8
-// holds the rows of a format 9 base snapshot and goes on to `upToV10` as one.
+// holds the rows of a format 9 base snapshot and goes on to `upToV11` as one.
 const upState = (it: Record<string, any>): { snapshot: PostgresSchemaState; hints: string[] } => {
 	if (it.type === 'diff') {
 		throw new Error(
@@ -326,16 +286,16 @@ const upState = (it: Record<string, any>): { snapshot: PostgresSchemaState; hint
 	}
 	// A state has no `type` and no `footprints`, so the base snapshot gets them. `schemaState` drops them again.
 	// create `base` snapshot to ba able to `up` to the latest
-	const base: PostgresBaseSnapshotV9 | PostgresBaseSnapshot = {
+	const base: Extract<AnyDeltaPostgresSnapshot, { type: 'base' }> = {
 		type: 'base',
-		version: snapshot.version === '8' ? '9' : String(snapshot.version) as '10',
+		version: snapshot.version === '8' ? '9' : String(snapshot.version) as '10' | '11',
 		dialect: 'postgres',
 		id: snapshot.id,
 		prevIds: snapshot.prevIds,
 		ddl: snapshot.ddl,
 		footprints: [],
 	};
-	const [latest] = upToV10([base]) as PostgresBaseSnapshot[];
+	const [latest] = upToV11([base]) as PostgresBaseSnapshot[];
 	return { snapshot: schemaState(latest.id, latest.prevIds, latest.ddl), hints };
 };
 
@@ -343,9 +303,8 @@ const upState = (it: Record<string, any>): { snapshot: PostgresSchemaState; hint
 // starts from: the state of the only leaf, or the combined state of several leaves. It throws when the branches of
 // the leaves conflict. `files` maps each migration folder name to the parsed JSON of its snapshot.json.
 export const reconstruct = async (files: Record<string, unknown>, id?: string): Promise<PostgresSchemaState> => {
-	const { assertHistory, combinedState, loadFolder, stateOf, validFiles } = await import(
-		'../dialects/postgres/folder'
-	);
+	const { postgresFormat } = await import('../dialects/postgres/format');
+	const { combinedState, migrationHistoryOf, stateOf } = await import('../migrations/history');
 
 	// `entries` are sorted by folder name, because a merge applies the rest of its history in that order.
 	const entries = Object.keys(files).sort().map((folder) => ({ folder, path: folder, raw: files[folder] }));
@@ -357,11 +316,10 @@ export const reconstruct = async (files: Record<string, unknown>, id?: string): 
 				+ 'Convert the folder with up, or store the snapshot that generateMigration returns.',
 		);
 	}
-	assertHistory(entries);
-	const migrations = loadFolder(validFiles(entries));
+	const migrations = migrationHistoryOf<PostgresSnapshot>(entries, postgresFormat);
 
 	if (id !== undefined) {
-		const state = stateOf(migrations, id);
+		const state = stateOf(migrations, id, postgresFormat);
 		return schemaState(id, migrations.snapshots.get(id)!.prevIds, state.entities.list());
 	}
 
@@ -370,19 +328,19 @@ export const reconstruct = async (files: Record<string, unknown>, id?: string): 
 		throw new Error('The migrations folder has no snapshots. Pass the snapshot files of at least one migration.');
 	}
 	if (leafIds.length > 1) await assertNoConflicts(migrations);
-	const state = combinedState(migrations);
+	const state = combinedState(migrations, postgresFormat);
 	const { prevIds } = migrations.snapshots.get(leafIds[0])!;
 	return { ...schemaState(leafIds[0], prevIds, state.entities.list()), leafIds };
 };
 
-const assertNoConflicts = async ({ files }: MigrationsFolder) => {
-	const { postgresCommutativity } = await import('../dialects/postgres/commutativity');
+const assertNoConflicts = async ({ files }: MigrationHistory<PostgresSnapshot>) => {
+	const { detectBranchConflicts } = await import('../commutativity/engine');
 	const { conflictError } = await import('../cli/commands/check');
 	const { CheckCliError } = await import('../cli/errors');
 
 	// The report names the directory of each `path`, so `path` must be a file in the migration folder.
 	const inputs = files.map(({ folder, snapshot }) => ({ path: `${folder}/snapshot.json`, snapshot }));
-	const report = await postgresCommutativity.detectNonCommutative(inputs);
+	const report = detectBranchConflicts(inputs);
 	if (report.conflicts.length === 0) return;
 
 	const { humanMessage, meta } = conflictError(report);
@@ -408,7 +366,7 @@ const isFullState = (raw: unknown): raw is Record<string, any> =>
 export const up = async (
 	files: Record<string, unknown>,
 ): Promise<{ snapshots: Record<string, PostgresSnapshot>; hints: string[] }> => {
-	const { upToV9 } = await import('../dialects/postgres/versions-v9');
+	const { convertToLatest } = await import('../dialects/postgres/format');
 
 	const folders = Object.keys(files).sort();
 	const folderOfId = new Map<string, string>();
@@ -441,7 +399,7 @@ export const up = async (
 		return { folder, snapshot };
 	});
 
-	const latest = upToV10(await upToV9(converted));
+	const latest = await convertToLatest(converted);
 	const snapshots = Object.fromEntries(folders.map((folder, i): [string, PostgresSnapshot] => {
 		const snapshot = latest[i];
 		// A new base gets no footprints, as in generateMigration. A base that `files` already holds stays as it is.

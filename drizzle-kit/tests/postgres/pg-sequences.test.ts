@@ -1,4 +1,5 @@
-import { pgSchema, pgSequence } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { integer, pgSchema, pgSequence } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { diff, prepareTestDatabase, push, TestDatabase } from './mocks';
 
@@ -463,6 +464,62 @@ test('Add basic sequences', async () => {
 
 	const st0: string[] = [];
 
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+});
+
+test('move a sequence with a new name when the old name is in use in the new schema', async () => {
+	const folder = pgSchema('folder');
+	const from = {
+		folder,
+		seq: pgSequence('s'),
+		table: folder.table('s', { id: integer() }),
+	};
+	const to = {
+		folder,
+		seq: folder.sequence('s2'),
+		table: folder.table('s', { id: integer() }),
+	};
+
+	const renames = ['public.s->folder.s2'];
+	const { sqlStatements: st } = await diff(from, to, renames);
+
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to, renames });
+
+	const st0 = [
+		'ALTER SEQUENCE "s" RENAME TO "s2";',
+		'ALTER SEQUENCE "s2" SET SCHEMA "folder";',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+});
+
+test('move a sequence with a new name when a new table in the new schema takes its old name', async () => {
+	const folder = pgSchema('folder');
+	const from = {
+		folder,
+		seq: pgSequence('s'),
+		seq2: pgSequence('s2'),
+	};
+	const to = {
+		folder,
+		seq: folder.sequence('s2'),
+		table: folder.table('s', { id: integer().default(sql`nextval('folder.s2'::regclass)`) }),
+	};
+
+	const renames = ['public.s->folder.s2'];
+	const { sqlStatements: st } = await diff(from, to, renames);
+
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to, renames });
+
+	const st0 = [
+		'ALTER SEQUENCE "s" SET SCHEMA "folder";',
+		'ALTER SEQUENCE "folder"."s" RENAME TO "s2";',
+		`CREATE TABLE "folder"."s" (\n\t"id" integer DEFAULT nextval('folder.s2'::regclass)\n);\n`,
+		'DROP SEQUENCE "public"."s2";',
+	];
 	expect(st).toStrictEqual(st0);
 	expect(pst).toStrictEqual(st0);
 });

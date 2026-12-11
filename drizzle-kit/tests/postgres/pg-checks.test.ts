@@ -1,5 +1,5 @@
 import { eq, gte, isNotNull, sql } from 'drizzle-orm';
-import { check, integer, pgTable, serial, varchar } from 'drizzle-orm/pg-core';
+import { check, integer, pgTable, serial, text, timestamp, varchar } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { diff, prepareTestDatabase, push, TestDatabase } from './mocks';
 
@@ -288,4 +288,30 @@ test('a check rename on one table keeps the change of a check with the same name
 		'ALTER TABLE "users" RENAME CONSTRAINT "age_check" TO "adult_check";',
 		'ALTER TABLE "pets" DROP CONSTRAINT "age_check", ADD CONSTRAINT "age_check" CHECK ("age" > 5);',
 	]);
+});
+
+// The function `date` and the type of the literal share the name of the dropped column, so the check does not
+// read that column and stays after the drop.
+test('a changed check that calls a function named like a dropped column is dropped and added again', async () => {
+	const from = {
+		events: pgTable('events', { date: text(), createdAt: timestamp('created_at') }, () => [
+			check('recent', sql`date(created_at) > date '2020-01-01'`),
+		]),
+	};
+	const to = {
+		events: pgTable('events', { createdAt: timestamp('created_at') }, () => [
+			check('recent', sql`date(created_at) > date '2021-01-01'`),
+		]),
+	};
+
+	const { sqlStatements: st } = await diff(from, to, []);
+	await push({ db, to: from });
+	for (const it of st) await db.query(it);
+	const { sqlStatements: pst } = await push({ db, to });
+
+	expect(st).toStrictEqual([
+		'ALTER TABLE "events" DROP COLUMN "date";',
+		`ALTER TABLE "events" DROP CONSTRAINT "recent", ADD CONSTRAINT "recent" CHECK (date(created_at) > date '2021-01-01');`,
+	]);
+	expect(pst).toStrictEqual([]);
 });

@@ -1,8 +1,11 @@
-import { ddlDiffDry } from '../../dialects/postgres/diff';
-import type { SchemaSource } from '../../dialects/postgres/drizzle';
-import { combinedState, leafFolders, type MigrationsFolder } from '../../dialects/postgres/folder';
-import { stateOfSchema } from '../../dialects/postgres/serializer';
-import { SchemaFilesNotFoundCliError } from '../errors';
+// Compares the schema with the migrations for `check`. `schemaWarnings` gives the `CheckWarning` list of the
+// `ok` result: a changed schema, a needed merge, or a schema that could not be compared.
+
+import type { SchemaSource } from '../dialects/postgres/drizzle';
+import { mockResolver } from '../utils/mocks';
+import type { DeltaFormat } from './delta-format';
+import { combinedState, leafFolders, type MigrationHistory } from './history';
+import type { MigrationSnapshot } from './reconstruct';
 
 // A warning that `check` reports about the schema. `schema_changed` and `merge_needed` mean that generate would
 // write SQL. `not_compared` means that `check` could not compare the schema.
@@ -12,8 +15,10 @@ export type CheckWarning = { kind: 'schema_changed' | 'merge_needed' | 'not_comp
 // result of `check`. The schema matches the folder when generate would write no SQL. A schema problem must not
 // fail `check`, so every failure here becomes a `not_compared` warning.
 export const schemaWarnings = async (
-	stored: MigrationsFolder,
-	schemaSource: SchemaSource,
+	migrations: MigrationHistory<MigrationSnapshot>,
+	format: DeltaFormat,
+	filenames: string[],
+	schemaSource?: SchemaSource,
 ): Promise<CheckWarning[]> => {
 	const notCompared = (reason: string): CheckWarning[] => [{
 		kind: 'not_compared',
@@ -21,15 +26,16 @@ export const schemaWarnings = async (
 	}];
 	const explain = 'Run drizzle-kit generate --explain to see the difference, and drizzle-kit generate to write';
 	try {
-		const { ddl: ddlCur, errors } = stateOfSchema(await schemaSource.load());
+		const { ddl: ddlCur, errors } = await format.loadSchema(filenames, schemaSource);
 		if (!ddlCur || errors.length > 0) {
 			return notCompared('the schema has errors. Run drizzle-kit generate to see them.');
 		}
 
-		const { sqlStatements } = await ddlDiffDry(combinedState(stored), ddlCur, 'default');
+		const ddlPrev = combinedState(migrations, format);
+		const { sqlStatements } = await format.diff(ddlPrev, ddlCur, () => mockResolver(new Set()));
 		if (sqlStatements.length === 0) return [];
 
-		const leaves = leafFolders(stored);
+		const leaves = leafFolders(migrations);
 		if (leaves.length === 0) {
 			return [{
 				kind: 'schema_changed',
@@ -51,12 +57,6 @@ export const schemaWarnings = async (
 				+ 'merge migration.',
 		}];
 	} catch (e) {
-		if (e instanceof SchemaFilesNotFoundCliError) {
-			return notCompared(
-				`no schema file matches ${(e.meta!.paths as string[]).join(', ')}. `
-					+ 'Correct the schema path in the config file or in the --schema option.',
-			);
-		}
 		return notCompared(
 			'the comparison failed with an error. Run drizzle-kit generate to see whether it fails in the same way. '
 				+ `The error: ${(e as Error).message}`,

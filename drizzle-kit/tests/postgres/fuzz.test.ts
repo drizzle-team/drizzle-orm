@@ -7,13 +7,12 @@ import { errorToEnvelope } from 'src/cli/errors';
 import { normalizeDDL } from 'src/dialects/ddl-canonical';
 import { fromEntities } from 'src/dialects/postgres/ddl';
 import { ddlDiff } from 'src/dialects/postgres/diff';
-import { reconstruct } from 'src/dialects/postgres/reconstruct';
+import { withStateKeyNames } from 'src/dialects/postgres/format';
 import type { PostgresSnapshotV8 } from 'src/dialects/postgres/snapshot';
-import { withStateKeyNames } from 'src/dialects/postgres/versions-v9';
+import { reconstruct } from 'src/migrations/reconstruct';
 import { originUUID, prepareMigrationRenames } from 'src/utils';
 import { mockResolver } from 'src/utils/mocks';
 import { expect, test } from 'vitest';
-import { createFolderFlow, createFormat8Flow, schemaState, tempDir } from './folder-flow';
 import {
 	applyOps,
 	checkProperty,
@@ -33,6 +32,7 @@ import {
 	toSchema,
 	withoutOne,
 } from './fuzz';
+import { createFormat8Flow, createMigrationFlow, schemaState, tempDir } from './migration-flow';
 import { diff, drizzleToDDL, type PostgresSchema } from './mocks';
 
 // Verifies three properties on random schemas and on random migration histories with forks and merges: the
@@ -66,8 +66,8 @@ const statesOf = ({ before, after }: Pair) => {
 
 type ResolvedRename = Record<'from' | 'to', { entityType: string; schema?: string; table?: string; name: string }>;
 
-// The resolver arguments of ddlDiff, which record every resolved rename in `resolved`. mockResolver keeps no
-// state between calls, so one resolver fills every argument.
+// The resolver of ddlDiff, which records every resolved rename in `resolved`. mockResolver keeps no state
+// between calls, so one resolver serves every entity type.
 const renameResolvers = (renames: string[], resolved: ResolvedRename[]) => {
 	const mock = mockResolver<any>(new Set(renames));
 	const same: typeof mock = async (it) => {
@@ -75,7 +75,7 @@ const renameResolvers = (renames: string[], resolved: ResolvedRename[]) => {
 		resolved.push(...result.renamedOrMoved);
 		return result;
 	};
-	return [same, same, same, same, same, same, same, same, same, same, same, same, same] as const;
+	return () => same;
 };
 
 test('the deltas of ddlDiff reconstruct the new state', async () => {
@@ -156,7 +156,7 @@ const writeFormat8Folder = async (steps: Step[], dir: string) => {
 			const renames = renameDecisions(start, next, step.ops).map(toRenameString);
 			const from = fromEntities(structuredClone(latest?.ddl ?? []));
 			const resolved: ResolvedRename[] = [];
-			const result = await ddlDiff(from, to, ...renameResolvers(renames, resolved), 'default');
+			const result = await ddlDiff(from, to, renameResolvers(renames, resolved), 'default');
 			if (result.sqlStatements.length === 0) return;
 			snapshot = {
 				version: '8',
@@ -187,7 +187,7 @@ test('up rebuilds every state of a format 8 folder, or refuses a merge of two en
 	await historyProperty(40, async (steps) => {
 		const dir = tempDir('dk-fuzz-format-8-');
 		const originals = await writeFormat8Folder(steps, dir);
-		const flow = createFolderFlow();
+		const flow = createMigrationFlow();
 		flow.seed('main', dir);
 		const before = flow.files('main');
 		const refusal = await flow.up('main').then(() => null, (e: Error) => e);
@@ -200,7 +200,7 @@ test('up rebuilds every state of a format 8 folder, or refuses a merge of two en
 			return;
 		}
 		for (const [folder, original] of originals) {
-			const state = reconstruct(flow.history('main'), flow.snapshot('main', folder).id);
+			const state = reconstruct(flow.history('main'), flow.snapshot('main', folder).id, fromEntities);
 			expect(flow.state('main', folder), `the state of ${folder}`).toStrictEqual(
 				normalizeDDL(fromEntities(withStateKeyNames(original.ddl, state)).entities.list()),
 			);

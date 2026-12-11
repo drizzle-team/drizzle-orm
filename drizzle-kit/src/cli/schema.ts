@@ -9,16 +9,15 @@ import { fileURLToPath } from 'node:url';
 import { dialects } from '../utils/schemaValidator';
 import '../@types/utils';
 import type { MigrationConfig, MigratorInitFailResponse } from 'drizzle-orm/migrator';
-import { readFolder } from '../dialects/postgres/folder';
+import { type CheckWarning, schemaWarnings } from '../migrations/check-schema';
+import { deltaFormatDialects, deltaFormats, usesDeltaFormat } from '../migrations/registry';
 import { assertUnreachable } from '../utils';
 import { assertV3OutFolder, prepareFilenames } from '../utils/utils-node';
-import { assertConflictOptions, checkHandler, checkSnapshots, conflictError } from './commands/check';
-import type { CheckWarning } from './commands/check-postgres';
+import { assertConflictOptions, checkDeltaMigrations, checkHandler } from './commands/check';
 import type { Setup } from './commands/studio';
-import { upCockroachHandler } from './commands/up-cockroach';
+import { upToDeltaFormat } from './commands/up-delta';
 import { upMssqlHandler } from './commands/up-mssql';
 import { upMysqlHandler } from './commands/up-mysql';
-import { upPgHandler } from './commands/up-postgres';
 import { upSinglestoreHandler } from './commands/up-singlestore';
 import { upSqliteHandler } from './commands/up-sqlite';
 import {
@@ -113,11 +112,9 @@ export const runGenerate = async (
 	const dialect = config.dialect;
 	assertConflictOptions('generate', dialect, config);
 
-	// Postgres skips `checkHandler`, which throws on a conflict. The postgres `handle` checks the folder itself,
-	// because it can delete the conflicting migrations and then generate.
-	if (dialect === 'postgresql') {
-		const { handle } = await import('./commands/generate-postgres');
-		return await handle(config as Parameters<typeof handle>[0]);
+	if (usesDeltaFormat(dialect)) {
+		const { generateMigration } = await import('./commands/generate-delta');
+		return await generateMigration(config as Parameters<typeof generateMigration>[0], deltaFormats[dialect]);
 	}
 
 	const checkResult = await checkHandler(
@@ -140,9 +137,6 @@ export const runGenerate = async (
 		return await handle(config);
 	} else if (dialect === 'mssql') {
 		const { handle } = await import('./commands/generate-mssql');
-		return await handle(config);
-	} else if (dialect === 'cockroach') {
-		const { handle } = await import('./commands/generate-cockroach');
 		return await handle(config);
 	} else if (dialect === 'duckdb') {
 		throw new UnsupportedCommandCliError(
@@ -344,7 +338,7 @@ const optionDriver = string()
 	.desc('Database driver');
 
 const optionIgnoreConflicts = boolean('ignore-conflicts').desc(
-	'Skip the conflict checks (not for postgresql)',
+	`Skip the conflict checks (not for ${deltaFormatDialects.join(' or ')})`,
 );
 const optionHints = string().desc('Inline JSON array of hints');
 const optionHintsFile = string('hints-file').desc('Path to a JSON file containing a hints array');
@@ -363,7 +357,9 @@ export const generateOptions = {
 		.default(false),
 	ignoreConflicts: optionIgnoreConflicts,
 	fixConflicts: boolean('fix-conflicts').desc(
-		'Delete the conflicting migrations and their children, then generate one new migration (postgresql only)',
+		`Delete the conflicting migrations and their children, then generate one new migration (${
+			deltaFormatDialects.join(' and ')
+		})`,
 	),
 	explain: boolean()
 		.desc('Print the planned SQL changes (dry run)')
@@ -417,7 +413,10 @@ export const migrate = command({
 
 		assertConflictOptions('migrate', dialect, { ignoreConflicts });
 		// A status only reads, so it also works on a folder with conflicts
-		if (!status) await checkHandler(out, dialect, ignoreConflicts);
+		if (!status) {
+			if (usesDeltaFormat(dialect)) checkDeltaMigrations(out, deltaFormats[dialect]);
+			else await checkHandler(out, dialect, ignoreConflicts);
+		}
 
 		if (dialect === 'postgresql') {
 			if ('driver' in credentials) {
@@ -626,20 +625,14 @@ export const runCheck = async (
 	const { out, dialect, schema, ignoreConflicts } = config;
 	assertConflictOptions('check', dialect, { ignoreConflicts });
 	let warnings: CheckWarning[] = [];
-	if (dialect === 'postgresql') {
-		// Postgres skips `checkHandler`, because `schemaWarnings` needs the `stored` folder that the check read.
-		const stored = readFolder(out);
-		const { report, fix } = await checkSnapshots(stored.files, dialect);
-		if (fix) throw conflictError(report, fix);
+	if (usesDeltaFormat(dialect)) {
+		const format = deltaFormats[dialect];
+		const { stored } = checkDeltaMigrations(out, format);
 
 		// `stored` passed the check here. A schema that differs from `stored` adds `warnings`, and `check` still
 		// succeeds.
 		if (schema) {
-			const { schemaWarnings } = await import('./commands/check-postgres');
-			const { SchemaSource } = await import('../dialects/postgres/drizzle');
-			warnings = await schemaWarnings(stored, {
-				load: async () => SchemaSource.fromFilenames(prepareFilenames(schema)).load(),
-			});
+			warnings = await schemaWarnings(stored, format, prepareFilenames(schema));
 		}
 	} else {
 		await checkHandler(out, dialect, ignoreConflicts);
@@ -685,16 +678,14 @@ export const runUp = async (
 
 	const { out, dialect } = config;
 	let upgraded: string[];
-	if (dialect === 'postgresql') {
-		upgraded = await upPgHandler(out);
+	if (usesDeltaFormat(dialect)) {
+		upgraded = await upToDeltaFormat(out, deltaFormats[dialect]);
 	} else if (dialect === 'mysql') {
 		upgraded = upMysqlHandler(out);
 	} else if (dialect === 'sqlite' || dialect === 'turso') {
 		upgraded = upSqliteHandler(out);
 	} else if (dialect === 'singlestore') {
 		upgraded = upSinglestoreHandler(out);
-	} else if (dialect === 'cockroach') {
-		upgraded = upCockroachHandler(out);
 	} else if (dialect === 'mssql') {
 		upgraded = upMssqlHandler(out);
 	} else if (dialect === 'duckdb') {
@@ -1253,9 +1244,9 @@ export const runExport = async (
 	const dialect = config.dialect;
 	let statements: string[];
 	let warnings: string[];
-	if (dialect === 'postgresql') {
-		const { handleExport } = await import('./commands/generate-postgres');
-		({ statements, warnings } = await handleExport(config));
+	if (usesDeltaFormat(dialect)) {
+		const { handleExport } = await import('./commands/generate-delta');
+		({ statements, warnings } = await handleExport(config, deltaFormats[dialect]));
 	} else if (dialect === 'mysql') {
 		const { handleExport } = await import('./commands/generate-mysql');
 		({ statements, warnings } = await handleExport(config));
@@ -1270,9 +1261,6 @@ export const runExport = async (
 		({ statements, warnings } = await handleExport(config));
 	} else if (dialect === 'mssql') {
 		const { handleExport } = await import('./commands/generate-mssql');
-		({ statements, warnings } = await handleExport(config));
-	} else if (dialect === 'cockroach') {
-		const { handleExport } = await import('./commands/generate-cockroach');
 		({ statements, warnings } = await handleExport(config));
 	} else if (dialect === 'duckdb') {
 		throw new UnsupportedCommandDialectCliError('export', 'duckdb');

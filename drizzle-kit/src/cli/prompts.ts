@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import { render } from 'hanji';
 import type { Resolver } from '../dialects/common';
 import type { ConcurrentlyResolver } from '../dialects/postgres/diff';
+import type { RenamedEntityType, RenameResolverOf } from '../migrations/convert';
 import { isInteractive } from './context';
 import { InvalidHintsCliError } from './errors';
 import { concurrentlyVerbs, tuplesEqual } from './hints';
@@ -223,6 +224,25 @@ export const concurrentlyResolver = (hints: HintsHandler): ConcurrentlyResolver 
 
 	return data?.index === 0;
 };
+
+const hintKinds = {
+	schemas: 'schema',
+	enums: 'enum',
+	sequences: 'sequence',
+	policies: 'policy',
+	roles: 'role',
+	tables: 'table',
+	columns: 'column',
+	views: 'view',
+	uniques: 'unique',
+	indexes: 'index',
+	checks: 'check',
+	pks: 'primary_key',
+	fks: 'foreign key',
+} satisfies Record<RenamedEntityType, RenameCreateHintKind>;
+
+export const resolverOf = (hints?: HintsHandler): RenameResolverOf => (entityType) =>
+	resolver(hintKinds[entityType], hints);
 
 const applySelection = <T extends PromptEntityBase>(
 	selection: RenamePromptItem<T> | T,

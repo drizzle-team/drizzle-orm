@@ -1,20 +1,20 @@
 import { index, integer, pgEnum, pgTable, text, varchar } from 'drizzle-orm/pg-core';
 import { readFileSync } from 'fs';
 import { normalizeDDL } from 'src/dialects/ddl-canonical';
-import { type PostgresSchemaState, snapshotValidator } from 'src/dialects/postgres/snapshot';
+import { type PostgresSchemaState, validateSnapshot } from 'src/dialects/postgres/snapshot';
 import { latestVersion } from 'src/dialects/postgres/versions';
 import { generateDrizzleJson, generateMigration, reconstruct, up } from 'src/ext/api-postgres';
 import { expect, test } from 'vitest';
 import { ORIGIN } from '../other/check-fixtures';
 import {
 	columnRow,
-	createFolderFlow,
-	type FolderFlow,
+	createMigrationFlow,
 	forkFlow,
+	type MigrationFlow,
 	reconstructFix,
 	schemaState,
 	step,
-} from './folder-flow';
+} from './migration-flow';
 import type { PostgresSchema } from './mocks';
 
 // Verifies the postgres functions of the `drizzle-kit/api-postgres` entry point. `generateDrizzleJson` returns
@@ -53,7 +53,7 @@ const rc5Schema = {
 	]),
 };
 
-const folderFiles = (flow: FolderFlow, branch: string) =>
+const folderFiles = (flow: MigrationFlow, branch: string) =>
 	Object.fromEntries(flow.folders(branch).map((folder) => [folder, flow.snapshot(branch, folder)]));
 
 const addEmail = ['ALTER TABLE "users" ADD COLUMN "email" varchar;'];
@@ -66,7 +66,7 @@ test('generateDrizzleJson returns a schema state, which is not a snapshot', asyn
 	expect(state).toMatchObject({ version: latestVersion, dialect: 'postgres', prevIds: [ORIGIN] });
 	expect(state.ddl).toContainEqual(expect.objectContaining({ entityType: 'tables', name: 'users' }));
 	expect(await generateDrizzleJson(v1, '')).toMatchObject({ prevIds: [ORIGIN] });
-	expect(snapshotValidator.parse(state).success).toBe(false);
+	expect(validateSnapshot(state).status).not.toBe('valid');
 });
 
 test('generateDrizzleJson with a prevId returns a schema state with that parent', async () => {
@@ -196,7 +196,7 @@ test('up converts a format 9 state of drizzle-kit 1.0.0-rc.5 and drops concurren
 
 	expect(hints).toStrictEqual([]);
 	if (snapshot.type !== 'base') throw new Error('The first snapshot of a folder must be a base snapshot.');
-	expect(snapshot).toMatchObject({ version: '10', dialect: 'postgres', id: rc5.id, prevIds: [ORIGIN] });
+	expect(snapshot).toMatchObject({ version: latestVersion, dialect: 'postgres', id: rc5.id, prevIds: [ORIGIN] });
 	expect(normalizeDDL(snapshot.ddl)).toStrictEqual(normalizeDDL(state.ddl));
 });
 
@@ -241,7 +241,7 @@ test('up rejects a state of format 8 or 9 that has no rows or no parents', async
 });
 
 test('reconstruct rebuilds any snapshot of a linear folder, and the leaf when no id is given', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 	await flow.generate('main', v2);
 	await flow.generate('main', v3);
@@ -362,7 +362,7 @@ test('reconstruct names the migrations of conflicting branches, and still rebuil
 });
 
 test('reconstruct reports a missing parent with the same message as the CLI', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 	await flow.generate('main', v2);
 	await flow.generate('main', v3);
@@ -376,7 +376,7 @@ test('reconstruct reports a missing parent with the same message as the CLI', as
 });
 
 test('reconstruct reports a second base snapshot with the same message as the CLI', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.branch('a');
 	flow.branch('b');
 	await flow.generate('a', v1);
@@ -391,7 +391,7 @@ test('reconstruct reports a second base snapshot with the same message as the CL
 });
 
 test('reconstruct reports a leaf that does not reconstruct with the same message as generate', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', v1);
 	const { folder } = await flow.generate('main', v2);
 	flow.appendDeltas('main', folder, {
@@ -411,7 +411,7 @@ test('reconstruct reports a leaf that does not reconstruct with the same message
 });
 
 test('reconstruct reports a base snapshot that lists an entity twice with the same message as generate', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const { folder } = await flow.generate('main', v1);
 	const base = flow.snapshot('main', folder);
 	if (base.type !== 'base') throw new Error('The first snapshot of a folder must be a base snapshot.');
@@ -490,7 +490,7 @@ test('reconstruct asks to convert a folder of full states', async () => {
 // The snapshots replace the ones that the CLI wrote, so `check` and the next `generate` read a folder that
 // Payload CMS writes with the programmatic API.
 test('generateMigration returns a base and a diff snapshot that the CLI accepts', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const first = await flow.generate('main', v1);
 	const second = await flow.generate('main', v2);
 
@@ -518,7 +518,7 @@ test('check finds the conflicts of two branches that start from a base without f
 
 	for (const base of [generated, converted]) {
 		const checkBranches = async (a: PostgresSchema, b: PostgresSchema) => {
-			const flow = createFolderFlow();
+			const flow = createMigrationFlow();
 			const { folder } = await flow.generate('main', v1);
 			flow.overwriteSnapshot('main', folder, JSON.stringify(base));
 			flow.branch('a', 'main');
@@ -538,7 +538,7 @@ test('check finds the conflicts of two branches that start from a base without f
 });
 
 test('up keeps the footprints of a base snapshot that the CLI wrote', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const { folder } = await flow.generate('main', v1);
 	const base = flow.snapshot('main', folder);
 
@@ -565,7 +565,7 @@ test('up converts a folder of full states of any format, and keeps a converted f
 	expect(snapshots.map((it) => it.type)).toStrictEqual(['base', 'diff', 'diff', 'diff']);
 	expect(snapshots.slice(1).map((it) => it.prevIds)).toStrictEqual(snapshots.slice(0, -1).map((it) => [it.id]));
 	for (const [i, folder] of Object.keys(files).entries()) {
-		expect(snapshotValidator.parse(converted[folder]).success).toBe(true);
+		expect(validateSnapshot(converted[folder]).status).toBe('valid');
 		const state = await reconstruct(converted, converted[folder].id);
 		const expected = states[i];
 		if (expected.type !== 'base') throw new Error('A migration without a parent must have a base snapshot.');

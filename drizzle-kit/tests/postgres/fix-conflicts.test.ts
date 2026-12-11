@@ -3,7 +3,7 @@ import { basename } from 'path';
 import { errorToEnvelope } from 'src/cli/errors';
 import { runGenerate } from 'src/cli/schema';
 import { expect, onTestFinished, test, vi } from 'vitest';
-import { forkFlow, rename, schemaState, step, tempDir } from './folder-flow';
+import { forkFlow, rename, schemaState, step, tempDir } from './migration-flow';
 import type { PostgresSchema } from './mocks';
 
 // Verifies `generate --fix-conflicts`. `check` and a plain `generate` stop on a conflict and name the migrations
