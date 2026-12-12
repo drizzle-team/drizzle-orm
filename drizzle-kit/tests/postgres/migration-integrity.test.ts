@@ -91,23 +91,23 @@ test('a merge folder sorts after its newest parent when the clock is behind', as
 });
 
 test('folders of other dialects keep loading with a broken history', async () => {
-	const out = tempDir('dk-sqlite-integrity-');
-	const sqlite = (id: string, prevIds: string[]) => ({
-		version: '7',
-		dialect: 'sqlite',
+	const out = tempDir('dk-singlestore-integrity-');
+	const singlestore = (id: string, prevIds: string[]) => ({
+		version: '2',
+		dialect: 'singlestore',
 		id,
 		prevIds,
 		ddl: [],
 		renames: [],
 	});
-	writeSnapshot(out, '20260101120001_first', sqlite('a', [ORIGIN]));
-	writeSnapshot(out, '20260101120000_second', sqlite('b', ['a']));
-	writeSnapshot(out, '20260101120002_third', sqlite('c', ['gone']));
+	writeSnapshot(out, '20260101120001_first', singlestore('a', [ORIGIN]));
+	writeSnapshot(out, '20260101120000_second', singlestore('b', ['a']));
+	writeSnapshot(out, '20260101120002_third', singlestore('c', ['gone']));
 	mkdirSync(join(out, '20260101120003_broken'));
 	writeFileSync(join(out, '20260101120003_broken', 'snapshot.json'), '<<<<<<< HEAD\n{ "id": "a" }\n');
 
 	expect(prepareOutFolder(out).snapshots).toHaveLength(4);
-	await expect(checkHandler(out, 'sqlite')).rejects.toThrow(
+	await expect(checkHandler(out, 'singlestore')).rejects.toThrow(
 		/20260101120003_broken[/\\]snapshot\.json data is malformed\. Restore the file from git, or fix the JSON in it by hand\.$/,
 	);
 });

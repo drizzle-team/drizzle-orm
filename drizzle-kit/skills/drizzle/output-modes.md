@@ -19,7 +19,7 @@ interactive = output === 'text' && !!process.stdin.isTTY
 
 When the CLI is non-interactive and reaches a decision it cannot resolve from your `--hints` / `--hints-file`, it does not prompt. Under `--output json` it returns a `missing_hints` envelope; under `--output text` it prints the missing-decisions report below. [hints.md](hints.md) covers building the reply that resolves those decisions.
 
-When `generate` for postgresql, cockroach or mysql finds conflicting branches, it does not prompt. Without `--fix-conflicts` it returns `check_error` with `kind: "conflicts"`, and hints cannot change that. With `--fix-conflicts`, an `--explain` run deletes nothing. Under `--output text` it prints the planned statements and the folders that the fix would delete, and under `--output json` it returns them as `statements` and `fix`.
+When `generate` for postgresql, cockroach, mysql, sqlite or turso finds conflicting branches, it does not prompt. Without `--fix-conflicts` it returns `check_error` with `kind: "conflicts"`, and hints cannot change that. With `--fix-conflicts`, an `--explain` run deletes nothing. Under `--output text` it prints the planned statements and the folders that the fix would delete, and under `--output json` it returns them as `statements` and `fix`.
 
 ## Missing-decisions text report
 

@@ -2,7 +2,6 @@ import chalk from 'chalk';
 import { render } from 'hanji';
 import { extractSqliteExisting } from '../../dialects/drizzle';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
-import type { Column, Table } from '../../dialects/sqlite/ddl';
 import { interimToDDL } from '../../dialects/sqlite/ddl';
 import { ddlDiff } from '../../dialects/sqlite/diff';
 import { fromDrizzleSchema } from '../../dialects/sqlite/drizzle';
@@ -13,7 +12,7 @@ import { isInteractive, outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
 import { highlightSQL } from '../highlighter';
 import type { HintsHandler } from '../hints';
-import { resolver } from '../prompts';
+import { resolverOf } from '../prompts';
 import { Select } from '../selector-ui';
 import type { EntitiesFilterConfig } from '../validations/common';
 import type { SqliteCredentials } from '../validations/sqlite';
@@ -73,8 +72,7 @@ export const handle = async (
 	const { sqlStatements, statements, groupedStatements } = await ddlDiff(
 		ddl1,
 		ddl2,
-		resolver<Table>('table', hints),
-		resolver<Column>('column', hints),
+		resolverOf(hints),
 		'push',
 		metadata,
 	);

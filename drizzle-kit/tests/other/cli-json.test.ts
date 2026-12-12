@@ -319,10 +319,12 @@ test('generate writeResult emits json payload when a migration is written in jso
 });
 
 test('generate sqlite custom emits json payload in json mode', async () => {
-	const generateSqlite = await import('../../src/cli/commands/generate-sqlite');
+	const { generateMigration } = await import('../../src/cli/commands/generate-delta');
+	const { sqliteFormat } = await import('../../src/dialects/sqlite/format');
 	const tempDir = mkdtempSync(join(tmpdir(), 'drizzle-kit-custom-json-'));
 	const env = await runWithCliContext({ output: 'json', interactive: false }, () =>
-		generateSqlite.handle({
+		generateMigration({
+			dialect: 'sqlite',
 			out: tempDir,
 			filenames: ['schema.ts'],
 			schemaSource: SqliteSchemaSource.fromSchema(
@@ -332,7 +334,8 @@ test('generate sqlite custom emits json payload in json mode', async () => {
 			custom: true,
 			name: 'test',
 			breakpoints: false,
-		} as never));
+			hints: new HintsHandler(),
+		} as never, sqliteFormat));
 
 	expect(env).toStrictEqual({
 		status: 'ok',
