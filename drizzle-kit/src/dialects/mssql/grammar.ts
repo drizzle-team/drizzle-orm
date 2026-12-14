@@ -2,13 +2,14 @@ import { assertUnreachable, trimChar } from '../../utils';
 import { parse, stringify } from '../../utils/when-json-met-bigint';
 import { hash } from '../common';
 import {
+	dependencyReader,
 	escapeForSqlDefault,
 	escapeForSqlTemplate,
 	escapeForTsLiteral,
 	parseParams,
 	unescapeFromSqlDefault,
 } from '../grammar';
-import type { DefaultConstraint, MssqlEntities } from './ddl';
+import type { DefaultConstraint, MssqlDDL, MssqlEntities, View } from './ddl';
 import type { Import } from './typescript';
 
 const getDefaultOptions = (x: keyof typeof defaults.options): string | null => {
@@ -782,4 +783,28 @@ export const typeFor = (sqlType: string): SqlType => {
 	if (Binary.is(sqlType)) return Binary;
 	if (Varbinary.is(sqlType)) return Varbinary;
 	return Custom;
+};
+
+// A string literal or a name in brackets. The group holds the bracketed name, where `]]` stands for `]`.
+const literalOrBracketed = /'(?:[^']|'')*'|\[((?:[^\]]|\]\])+)\]/g;
+const literalOrName = new RegExp(`${literalOrBracketed.source}|([A-Za-z_]\\w*)`, 'g');
+
+// The names in a text, in brackets or bare. String literals are skipped.
+export const namesIn = (text: string | null | undefined) =>
+	[...(text ?? '').matchAll(literalOrName)].flatMap(([, bracketed, bare]) =>
+		bracketed !== undefined ? [bracketed.replaceAll(']]', ']')] : bare !== undefined ? [bare] : []
+	);
+
+// The tables, views and table columns of `ddl` that a view definition names. The shared reader parses names in
+// double quotes, so the brackets of SQL Server names become double quotes first. A string literal stays as it is.
+export const viewDependencyReader = (ddl: MssqlDDL) => {
+	const reader = dependencyReader({ ...ddl, sequences: { list: () => [] } });
+	return (view: View) =>
+		reader.ofView({
+			definition: view.definition.replace(
+				literalOrBracketed,
+				(match, bracketed?: string) =>
+					bracketed === undefined ? match : `"${bracketed.replaceAll(']]', ']').replaceAll('"', '""')}"`,
+			),
+		});
 };
