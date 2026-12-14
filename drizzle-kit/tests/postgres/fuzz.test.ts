@@ -131,7 +131,7 @@ test('every snapshot of a history with forks and merges rebuilds to its schema, 
 
 // Writes the folder that drizzle-kit 1.0.0-rc.4 wrote for the history: the full state after ddlDiff, the
 // rename strings and every leaf as a parent. All branches share one folder. A merge starts from its newest
-// leaf, as rc.4 did with --ignore-conflicts.
+// leaf, as a merge of conflicting branches did in rc.4.
 const writeFormat8Folder = async (steps: Step[], dir: string) => {
 	const folders = new Map<string, string[]>([['main', []]]);
 	const snapshots = new Map<string, PostgresSnapshotV8>();

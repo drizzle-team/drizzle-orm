@@ -85,7 +85,8 @@ export const createDDL = () =>
 		identity: {
 			tables: (r) => JSON.stringify([r.name]),
 			columns: (r) => JSON.stringify([r.table, r.name]),
-			indexes: (r) => JSON.stringify([r.table, r.name]),
+			// An index name is unique in the whole database, so the table is not part of the identity.
+			indexes: (r) => JSON.stringify([r.name]),
 			fks: (r) => JSON.stringify([r.table, r.name]),
 			pks: (r) => JSON.stringify([r.table, r.name]),
 			uniques: (r) => JSON.stringify([r.table, r.name]),
@@ -191,6 +192,7 @@ export type ConflictColumn = {
 export type ConflictIndex = {
 	type: 'conflict_index';
 	name: string;
+	tables: [string, string];
 };
 
 export type ConflictFK = {
@@ -304,9 +306,9 @@ export const interimToDDL = (schema: InterimSchema): { ddl: SQLiteDDL; errors: S
 	}
 
 	for (const index of schema.indexes) {
-		const { status } = ddl.indexes.push(index, ['name']); // indexes have to have unique names across all schema
+		const { status, data } = ddl.indexes.push(index);
 		if (status === 'CONFLICT') {
-			errors.push({ type: 'conflict_index', name: index.name });
+			errors.push({ type: 'conflict_index', name: index.name, tables: [data.table, index.table] });
 		}
 	}
 
