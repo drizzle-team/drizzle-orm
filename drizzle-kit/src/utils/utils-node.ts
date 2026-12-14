@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'fs';
-import glob from 'glob';
+import { globSync } from 'glob';
 import { dirname, extname, isAbsolute, join, resolve } from 'path';
 import { parse, pathToFileURL } from 'url';
 import {
@@ -27,7 +27,7 @@ export const prepareFilenames = (path: string | string[]) => {
 	const skippedFiles: string[] = [];
 
 	const result = path.reduce((result, cur) => {
-		const globbed = glob.sync(`${prefix}${cur}`);
+		const globbed = globSync(`${prefix}${cur}`).sort((left, right) => left.localeCompare(right, 'en'));
 
 		for (const it of globbed) {
 			const stats = lstatSync(it);

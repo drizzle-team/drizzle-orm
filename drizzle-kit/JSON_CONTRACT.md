@@ -333,7 +333,7 @@ Examples:
   "error": {
     "code": "invalid_hints",
     "source": "inline",
-    "issues": [{ "path": ["0", "kind"], "message": "Invalid enum value" }]
+    "issues": [{ "path": [0], "message": "Unrecognized key: \"extra\"" }]
   }
 }
 ```

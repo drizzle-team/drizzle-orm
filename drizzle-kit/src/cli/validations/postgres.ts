@@ -75,16 +75,16 @@ const connectionFields = ['url', 'host', 'port', 'user', 'password', 'database',
 
 export const postgresCredentials = union([
 	object({
-		driver: zUndefined(),
-		client: zUndefined(),
+		driver: zUndefined().optional(),
+		client: zUndefined().optional(),
 	}).and(pgDefaultCredentials).transform((o) => {
 		delete o.driver;
 		delete o.client;
 		return o;
 	}),
 	object({
-		driver: zUndefined(),
-		...Object.fromEntries(connectionFields.map((field) => [field, zUndefined()])),
+		driver: zUndefined().optional(),
+		...Object.fromEntries(connectionFields.map((field) => [field, zUndefined().optional()])),
 	}).and(postgresClientCredentials).transform(({ client }) => ({ client })),
 	object({ driver: awsDataApiDriver }).and(awsDataApiCredentials),
 	object({ driver: pgliteDriver }).and(union([pgLiteCredentials, pgLiteClientCredentials])),

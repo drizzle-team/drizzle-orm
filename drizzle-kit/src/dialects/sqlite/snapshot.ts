@@ -114,7 +114,7 @@ export const schemaInternalV6 = object({
 		tables: record(string(), string()),
 		columns: record(string(), string()),
 	}),
-	internal: any(),
+	internal: any().optional(),
 }).strict();
 
 export const schemaV5 = schemaInternalV5.merge(schemaHashV5).strict();

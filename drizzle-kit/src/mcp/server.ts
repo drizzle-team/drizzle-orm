@@ -29,12 +29,12 @@ interface McpServerCompat {
 // Advertised as a free-form array so malformed hints reach the SDK and come back as an
 // `invalid_hints` envelope, rather than being rejected as an MCP protocol error before the
 // handler runs. The hint vocabulary is documented in the per-tool `hints` description.
-const hintsInput = z.array(z.record(z.unknown()));
+const hintsInput = z.array(z.record(z.string(), z.unknown()));
 
 const looseEnvelopeSchema = z.object({
 	status: z.enum(['ok', 'no_changes', 'missing_hints', 'error']),
 	dialect: z.string().optional(),
-	error: z.record(z.unknown()).optional(),
+	error: z.record(z.string(), z.unknown()).optional(),
 	unresolved: z.array(z.unknown()).optional(),
 }).passthrough();
 

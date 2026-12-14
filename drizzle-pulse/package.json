@@ -68,6 +68,7 @@
 	"scripts": {
 		"build": "tsc",
 		"prepack": "rm -rf dist && tsc",
+		"pack": "node ../scripts/pack.mjs",
 		"typecheck": "tsc --noEmit && tsc --noEmit --project src/__tests__/tsconfig.json && tsc --noEmit --project tests/tsconfig.json && tsc --project tests/tsconfig.portability.json",
 		"test": "bun test src",
 		"test:types": "tsc --noEmit --project type-tests/tsconfig.json",
@@ -93,21 +94,21 @@
 		"superjson": "^2.2.6"
 	},
 	"devDependencies": {
-		"@arethetypeswrong/cli": "^0.18.4",
+		"@arethetypeswrong/cli": "catalog:",
 		"@drizzle-team/postgres": "workspace:*",
-		"@types/node": "^20.11.30",
-		"@types/pg": "8.15.6",
-		"@types/react": "^18.2.0",
-		"bun-types": "^1.3.8",
+		"@types/node": "catalog:",
+		"@types/pg": "catalog:",
+		"@types/react": "catalog:",
+		"bun-types": "catalog:",
 		"drizzle-orm": "workspace:../drizzle-orm/dist",
-		"fast-check": "^3.23.2",
-		"hono": "^4.6.0",
-		"pg": "8.16.3",
-		"pkg-pr-new": "0.0.88",
-		"postgres": "4.1.1",
-		"publint": "^0.3.21",
-		"react": "^18.2.0",
-		"typescript": "^5.9.3",
-		"zod": "^4.3.6"
+		"fast-check": "catalog:",
+		"hono": "catalog:",
+		"pg": "catalog:",
+		"pkg-pr-new": "catalog:",
+		"postgres": "catalog:",
+		"publint": "catalog:",
+		"react": "catalog:",
+		"typescript": "catalog:",
+		"zod": "catalog:"
 	}
 }

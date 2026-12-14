@@ -289,16 +289,16 @@ export const prepareNeonHttpClient = async (name: string) => {
 	await ensureLocalNeonDatabase(url);
 	const client = neon(url.toString());
 
-	await resetSchemas(async (sql) => await client(sql) as any[]);
-	await client(`SET TIME ZONE 'UTC';`);
+	await resetSchemas(async (sql) => await client.query(sql) as any[]);
+	await client.query(`SET TIME ZONE 'UTC';`);
 
 	const query = async (sql: string, params: any[] = []) => {
-		const res = await client(sql, params);
+		const res = await client.query(sql, params);
 		return res as any[];
 	};
 
 	const batch = async (statements: string[]) => {
-		return Promise.all(statements.map((x) => client(x))).then((results) => [results] as any);
+		return Promise.all(statements.map((x) => client.query(x))).then((results) => [results] as any);
 	};
 
 	return { client, query, batch, database: db };

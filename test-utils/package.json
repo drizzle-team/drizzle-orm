@@ -15,8 +15,8 @@
 		"test:types": "tsc7"
 	},
 	"devDependencies": {
-		"@types/node": "^25.4.0",
-		"@electric-sql/pglite": "^0.5.15"
+		"@types/node": "catalog:",
+		"@electric-sql/pglite": "catalog:"
 	},
 	"peerDependencies": {
 		"@electric-sql/pglite": "*"

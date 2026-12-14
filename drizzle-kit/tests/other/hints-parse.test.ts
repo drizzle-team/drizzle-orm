@@ -236,6 +236,18 @@ test('HintsHandler.fromCli reports a malformed raw Hint[] as invalid_hints, not 
 	});
 });
 
+test('HintsHandler.fromCli reports a raw Hint[] that JSON cannot represent as serializable issues', async () => {
+	const circular: Record<string, unknown> = { type: 'create', kind: 'table' };
+	circular['entity'] = circular;
+
+	for (const hint of [{ type: 'create', kind: 'table', entity: 1n }, circular]) {
+		const error = await expectInvalidHintsArray([hint]);
+
+		expect(error.code).toBe('invalid_hints');
+		expect(() => JSON.stringify(error.meta)).not.toThrow();
+	}
+});
+
 test('HintsHandler.fromCli rejects non-array input', async () => {
 	const error = await expectInvalidHints({ type: 'create', kind: 'table', entity: ['public', 'orders'] });
 	const issue = firstIssue(error);
@@ -244,9 +256,9 @@ test('HintsHandler.fromCli rejects non-array input', async () => {
 	expect(issue).toMatchObject({
 		code: 'invalid_type',
 		expected: 'array',
-		received: 'object',
 		path: [],
 	});
+	expect(issue.message).toContain('received object');
 });
 
 test('HintsHandler.matchRename returns the stored rename hint', () => {
