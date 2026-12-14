@@ -1,41 +1,7 @@
-import chalk from 'chalk';
-import { writeFileSync } from 'fs';
-import { createDDL } from '../../dialects/mysql/ddl';
-import { Binary, Varbinary } from '../../dialects/mysql/grammar';
-import type { MysqlSchemaV6, MysqlSnapshot } from '../../dialects/mysql/snapshot';
 import { trimChar } from '../../utils';
-import { prepareOutFolder, validateWithReport } from '../../utils/utils-node';
-import { outputFormat } from '../context';
-import { migrateToFoldersV3 } from './utils';
-
-export const upMysqlHandler = (out: string): string[] => {
-	migrateToFoldersV3(out);
-
-	const { snapshots } = prepareOutFolder(out);
-	const report = validateWithReport(snapshots, 'mysql');
-
-	const upgraded: string[] = [];
-	report.nonLatest
-		.map((it) => ({
-			path: it,
-			raw: report.rawMap[it] as Record<string, any>,
-		}))
-		.forEach((it) => {
-			const path = it.path;
-
-			const snapshot = upToV6(it.raw);
-
-			if (outputFormat() === 'text') console.log(`[${chalk.green('✓')}] ${path}`);
-
-			writeFileSync(path, JSON.stringify(snapshot, null, 2));
-
-			upgraded.push(path);
-		});
-
-	if (outputFormat() === 'text') console.log("Everything's fine 🐶🔥");
-
-	return upgraded;
-};
+import { createDDL } from './ddl';
+import { Binary, Varbinary } from './grammar';
+import type { MysqlSchemaV6, MysqlSnapshot } from './snapshot';
 
 // drizzle-kit 0.16.9 and older stored a `Date` default as the ISO string of `JSON.stringify`, without quotes.
 const isoDateDefault = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2}\.\d{3})Z$/;

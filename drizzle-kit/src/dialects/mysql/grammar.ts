@@ -1084,3 +1084,63 @@ export const charSetAndCollationCommutative = (
 
 	return leftNorm.charSet === rightNorm.charSet && leftNorm.collation === rightNorm.collation;
 };
+
+const namePattern = '`(?:[^`]|``)+`|[A-Za-z_][\\w$]*';
+
+// The dotted names in a MySQL text, each split into its parts: `app`.`users` gives ["app", "users"]. The text of
+// a string literal is not a name. Keywords and function names are names here too, so the callers keep only the
+// names of real tables and columns.
+const pathsIn = (text: string): string[][] =>
+	[
+		...text.matchAll(
+			new RegExp(
+				`'(?:[^'\\\\]|\\\\.|'')*'|"(?:[^"\\\\]|\\\\.|"")*"|(?:${namePattern})(?:\\s*\\.\\s*(?:${namePattern}))*`,
+				'gs',
+			),
+		),
+	]
+		.map(([path]) => path)
+		.filter((path) => !path.startsWith("'") && !path.startsWith('"'))
+		.map((path) =>
+			[...path.matchAll(new RegExp(namePattern, 'g'))].map(([part]) =>
+				part.startsWith('`') ? part.slice(1, -1).replaceAll('``', '`') : part
+			)
+		);
+
+// Every name part in a MySQL text.
+export const namesIn = (text: string): string[] => [...new Set(pathsIn(text).flat())];
+
+// Returns the names in `columns` that a text of their table names, for example a CHECK expression. MySQL compares
+// column names without case.
+export const columnsIn = (text: string, columns: string[]): string[] => {
+	const names = new Set(namesIn(text).map((it) => it.toLowerCase()));
+	return columns.filter((it) => names.has(it.toLowerCase()));
+};
+
+export type ViewDependencies = { tables: string[]; views: string[]; columns: { table: string; name: string }[] };
+
+// The tables, views and table columns that a view definition names. A table or a view counts when its name ends a
+// path. A column of a named table counts when a path names it alone, after its table, or after a name that is not
+// a named table, because such a name can be an alias.
+export const viewDependencies = (
+	definition: string,
+	ddl: { tables: { name: string }[]; views: { name: string }[]; columns: { table: string; name: string }[] },
+): ViewDependencies => {
+	const paths = pathsIn(definition);
+	const isNamed = (name: string) => paths.some((path) => path.at(-1) === name);
+	const tables = ddl.tables.map((it) => it.name).filter(isNamed);
+	const columns = ddl.columns.filter((column) =>
+		tables.includes(column.table)
+		&& paths.some((path) =>
+			path.some((part, index) =>
+				part.toLowerCase() === column.name.toLowerCase()
+				&& (index === 0 || path[index - 1] === column.table || !tables.includes(path[index - 1]!))
+			)
+		)
+	);
+	return {
+		tables,
+		views: ddl.views.map((it) => it.name).filter(isNamed),
+		columns: columns.map(({ table, name }) => ({ table, name })),
+	};
+};
