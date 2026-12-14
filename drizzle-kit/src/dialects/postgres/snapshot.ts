@@ -339,7 +339,7 @@ const table = object({
 	uniqueConstraints: record(string(), uniqueConstraint).default({}),
 	policies: record(string(), policy).default({}),
 	checkConstraints: record(string(), checkConstraint).default({}),
-	isRLSEnabled: boolean().default(false).optional(),
+	isRLSEnabled: boolean().optional(),
 }).strict();
 
 const schemaHash = object({

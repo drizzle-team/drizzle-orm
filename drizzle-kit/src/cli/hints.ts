@@ -139,7 +139,7 @@ type RenameHintMember<E> = E extends { kind: infer K extends string; schema: inf
 		kind: z.ZodLiteral<K>;
 		from: S;
 		to: S;
-	}, 'strict'>
+	}, z.core.$strict>
 	: never;
 
 type CreateHintMember<E> = E extends { kind: infer K extends string; schema: infer S extends z.ZodTypeAny }
@@ -147,7 +147,7 @@ type CreateHintMember<E> = E extends { kind: infer K extends string; schema: inf
 		type: z.ZodLiteral<'create'>;
 		kind: z.ZodLiteral<K>;
 		entity: S;
-	}, 'strict'>
+	}, z.core.$strict>
 	: never;
 
 type ConfirmHintMember<E> = E extends { kind: infer K extends string; schema: infer S extends z.ZodTypeAny }
@@ -155,7 +155,7 @@ type ConfirmHintMember<E> = E extends { kind: infer K extends string; schema: in
 		type: z.ZodLiteral<'confirm_data_loss'>;
 		kind: z.ZodLiteral<K>;
 		entity: S;
-	}, 'strict'>
+	}, z.core.$strict>
 	: never;
 
 type RenameHintMembers = {
@@ -366,18 +366,37 @@ export const runWithApiHints = async <T>(
 	return runWithCliContext({ output: prompts ? 'text' : 'json', interactive: prompts }, () => callback(hints));
 };
 
-function formatIssuePath(path: readonly (string | number)[]): string {
+function formatIssuePath(path: readonly PropertyKey[]): string {
 	if (path.length === 0) {
 		return '<root>';
 	}
 
-	return path.map((segment) => typeof segment === 'number' ? `[${segment}]` : `.${segment}`).join('');
+	return path.map((segment) => typeof segment === 'number' ? `[${segment}]` : `.${String(segment)}`).join('');
+}
+
+// A hint array from the SDK can hold a value that JSON cannot represent, such as a bigint or a circular object.
+function toJsonSafe(value: unknown): unknown {
+	if (value === undefined) return undefined;
+	try {
+		return JSON.parse(JSON.stringify(value));
+	} catch {
+		return String(value);
+	}
+}
+
+function withJsonSafeInput(issues: readonly ZodIssue[]): ZodIssue[] {
+	return issues.map((issue) => ({
+		...issue,
+		...('input' in issue ? { input: toJsonSafe(issue.input) } : {}),
+		...(issue.code === 'invalid_union' ? { errors: issue.errors.map(withJsonSafeInput) } : {}),
+	} as ZodIssue));
 }
 
 export function parseHints(raw: unknown): Hint[] {
-	const result = hintSchema.safeParse(raw);
+	// Each issue carries the rejected value as `input`. Hints hold entity names only, so the value is safe to show.
+	const result = hintSchema.safeParse(raw, { reportInput: true });
 	if (!result.success) {
-		throw new InvalidHintShapeCliError({ issues: result.error.issues });
+		throw new InvalidHintShapeCliError({ issues: withJsonSafeInput(result.error.issues) });
 	}
 
 	return result.data;

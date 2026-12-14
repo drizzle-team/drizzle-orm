@@ -57,4 +57,8 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile --filter @drizzle-team/postgres
-      - run: npm publish
+      # Publishing a tarball does not run prepublishOnly, so run it here.
+      - run: pnpm run prepublishOnly
+      # The pack script removes the catalog: ranges from the tarball manifest. npm publish does not.
+      - run: npm run pack
+      - run: npm publish package.tgz
