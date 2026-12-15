@@ -88,8 +88,21 @@ const abortable = (f: typeof fetch): typeof fetch =>
 
 // ---- http: the gateway protocol, the body is the wire stream ----
 
-/** The gateway over `server`: POST a statement, a batch or a pipeline */
+/** The server connections the gateway fake holds at most */
+const GATEWAY_CONNECTIONS = 10;
+
+/** The gateway over `server`: POST a statement, a batch or a pipeline. Requests share `GATEWAY_CONNECTIONS` server
+ *  connections at a time, as the gateway's pool does: a connection per request in flight made a burst run out of the
+ *  server's `max_connections` (53300) */
 export function fakeGateway(server: ConnectConfig): typeof fetch {
+	let free = GATEWAY_CONNECTIONS;
+	const waiting: (() => void)[] = [];
+	const acquire = () => free > 0 ? (free--, Promise.resolve()) : new Promise<void>((r) => waiting.push(r));
+	const release = () => {
+		const next = waiting.shift();
+		if (next) next();
+		else free++;
+	};
 	return abortable(
 		(async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
 			const request = JSON.parse(init?.body as string) as {
@@ -103,7 +116,14 @@ export function fakeGateway(server: ConnectConfig): typeof fetch {
 				deferrable?: boolean;
 			};
 			const statements = request.queries ?? [{ sql: request.sql!, params: request.params, types: request.types }];
-			const conn = await connect({ ...server, ...SESSION });
+			await acquire();
+			let conn: Connection;
+			try {
+				conn = await connect({ ...server, ...SESSION });
+			} catch (e) {
+				release();
+				throw e;
+			}
 			const parts: Buffer[] = [];
 			try {
 				if (request.mode === 'batch') await conn.query(beginSql(request));
@@ -134,7 +154,7 @@ export function fakeGateway(server: ConnectConfig): typeof fetch {
 					}
 				}
 			} finally {
-				await conn.end();
+				await conn.end().finally(release);
 			}
 			return new Response(new Uint8Array(Buffer.concat(parts)), {
 				headers: { 'Content-Type': 'application/vnd.minipg.pgwire' },

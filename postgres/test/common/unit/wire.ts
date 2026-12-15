@@ -766,15 +766,13 @@ function reconnect(suite: WireSuite): void {
 				const BACKOFF = 400;
 				const live = new Map<unknown, number>();
 				const realSet = globalThis.setTimeout, realClear = globalThis.clearTimeout;
-				globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => {
-					const id = realSet(
-						() => {
-							live.delete(id);
-							fn();
-						},
-						ms,
-						...(rest as []),
-					);
+				// the timer's arguments go on to `fn`: runtimes schedule their own callbacks with them (Bun's `node:net`
+				// emits `listening` via `setTimeout(emitListeningNextTick, 0, self)`)
+				globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+					const id = realSet(() => {
+						live.delete(id);
+						fn(...rest);
+					}, ms);
 					live.set(id, ms ?? 0);
 					return id;
 				}) as typeof setTimeout;

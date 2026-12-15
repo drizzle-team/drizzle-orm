@@ -16,6 +16,8 @@ interface Tunnel {
 }
 
 let bridge: Server<Tunnel> | undefined;
+/** The bridge's open WebSockets, which the teardown closes itself */
+const open = new Set<ServerWebSocket<Tunnel>>();
 
 /** A WebSocket server that pipes each WebSocket to a TCP connection to 127.0.0.1:<?port>, closing one with the other */
 function startBridge(): Server<Tunnel> {
@@ -30,6 +32,7 @@ function startBridge(): Server<Tunnel> {
 		},
 		websocket: {
 			open(ws: ServerWebSocket<Tunnel>) {
+				open.add(ws);
 				const tcp = net.connect(ws.data.port, '127.0.0.1');
 				ws.data.tcp = tcp;
 				tcp.on('connect', () => {
@@ -46,6 +49,7 @@ function startBridge(): Server<Tunnel> {
 				else tcp.write(b);
 			},
 			close(ws: ServerWebSocket<Tunnel>) {
+				open.delete(ws);
 				ws.data.tcp?.destroy();
 			},
 		},
@@ -67,7 +71,10 @@ runWireUnitTests({
 		bridge = startBridge();
 	},
 	async teardown() {
-		await bridge?.stop(true);
+		for (const ws of open) ws.terminate();
+		// not awaited: Bun 1.3 never drops closed WebSockets from `pendingWebSockets`, so the promise never settles once
+		// the bridge has served a few; `stop(true)` still closes the listener at once
+		void bridge?.stop(true);
 	},
 }, {
 	runner: bunRunner,
