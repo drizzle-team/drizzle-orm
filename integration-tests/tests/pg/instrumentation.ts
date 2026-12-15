@@ -150,10 +150,13 @@ const localNeonDatabase = (driver: string, name: string, connectionString: strin
 export const neonPoolDatabases = (hosted: string[], connectionString: string | undefined) =>
 	isLocalNeon(connectionString) ? hosted.map((_, i) => `pool${i}`) : hosted;
 
-/** Prepares a provider's clients one after another, as the providers always did. */
-const prepareSequentially = async <T>(names: string[], prepare: (name: string) => Promise<T>) => {
-	const clients: T[] = [];
-	for (const name of names) clients.push(await prepare(name));
+/**
+ * Prepares a provider's clients one after another, as the providers always did. `reopen` prepares a new client on the
+ * same database, for tests that need one of their own (the migrator's)
+ */
+const prepareSequentially = async <T extends object>(names: string[], prepare: (name: string) => Promise<T>) => {
+	const clients: (T & { reopen: () => Promise<T> })[] = [];
+	for (const name of names) clients.push({ ...await prepare(name), reopen: () => prepare(name) });
 	return clients;
 };
 
@@ -286,16 +289,16 @@ export const prepareNeonHttpClient = async (name: string) => {
 	await ensureLocalNeonDatabase(url);
 	const client = neon(url.toString());
 
-	await resetSchemas(async (sql) => await client(sql) as any[]);
-	await client(`SET TIME ZONE 'UTC';`);
+	await resetSchemas(async (sql) => await client.query(sql) as any[]);
+	await client.query(`SET TIME ZONE 'UTC';`);
 
 	const query = async (sql: string, params: any[] = []) => {
-		const res = await client(sql, params);
+		const res = await client.query(sql, params);
 		return res as any[];
 	};
 
 	const batch = async (statements: string[]) => {
-		return Promise.all(statements.map((x) => client(x))).then((results) => [results] as any);
+		return Promise.all(statements.map((x) => client.query(x))).then((results) => [results] as any);
 	};
 
 	return { client, query, batch, database: db };
@@ -755,28 +758,13 @@ export const providerForNeonWs = async () => {
 	return createProvider(clients);
 };
 
+// In-process databases: the names only count them, and a reopen is a new, empty database
 export const provideForPglite = async () => {
-	const clients = [
-		await preparePglite(),
-		await preparePglite(),
-		await preparePglite(),
-		await preparePglite(),
-		await preparePglite(),
-	];
-
-	return createProvider(clients);
+	return createProvider(await prepareSequentially(['db0', 'db1', 'db2', 'db3', 'db4'], preparePglite));
 };
 
 export const provideForPostgresPglite = async () => {
-	const clients = [
-		await preparePostgresPglite(),
-		await preparePostgresPglite(),
-		await preparePostgresPglite(),
-		await preparePostgresPglite(),
-		await preparePostgresPglite(),
-	];
-
-	return createProvider(clients);
+	return createProvider(await prepareSequentially(['db0', 'db1', 'db2', 'db3', 'db4'], preparePostgresPglite));
 };
 
 export const provideForNodePostgres = async () => {

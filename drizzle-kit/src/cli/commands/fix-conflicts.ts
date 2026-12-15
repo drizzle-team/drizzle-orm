@@ -1,10 +1,18 @@
 import chalk from 'chalk';
 import { rmSync } from 'fs';
 import { dirname } from 'path';
-import type { ParsedSnapshotInput } from '../../commutativity/engine';
+import { detectBranchConflicts, type Footprint, type ParsedSnapshotInput } from '../../commutativity/engine';
 import type { NonCommutativityReport } from '../../commutativity/types';
-import { postgresCommutativity } from '../../dialects/postgres/commutativity';
-import type { PostgresSnapshot } from '../../dialects/postgres/snapshot';
+import type { Delta } from '../../dialects/dialect';
+
+// The fields of a delta-format snapshot that a conflict fix reads.
+export type FixableSnapshot = {
+	id: string;
+	prevIds: string[];
+	type: 'base' | 'diff';
+	footprints: Footprint[];
+	deltas?: Delta[];
+};
 
 // The migration folders that the conflict fix deletes, in folder-name order. `customMigrations` lists the
 // deleted custom migrations, that is the diff snapshots with no deltas, because the fix loses their SQL.
@@ -13,10 +21,10 @@ export type ConflictFix = { migrations: string[]; customMigrations: string[] };
 // Plans the migrations to delete, so that the rest of `inputs` has no conflict. `report` is the check of all
 // `inputs`. The check reports one conflict for each pair of leaves, so the loop deletes the migrations of the
 // reported statements with all their children, and then checks the rest again.
-export const planConflictFix = async (
-	inputs: ParsedSnapshotInput<PostgresSnapshot>[],
+export const planConflictFix = (
+	inputs: ParsedSnapshotInput<FixableSnapshot>[],
 	report: NonCommutativityReport,
-): Promise<ConflictFix> => {
+): ConflictFix => {
 	const children = new Map<string, string[]>();
 	for (const { snapshot } of inputs) {
 		for (const parentId of snapshot.prevIds) children.set(parentId, [...(children.get(parentId) ?? []), snapshot.id]);
@@ -32,16 +40,14 @@ export const planConflictFix = async (
 			removed.add(id);
 			stack.push(...(children.get(id) ?? []));
 		}
-		({ conflicts } = await postgresCommutativity.detectNonCommutative(
-			inputs.filter((it) => !removed.has(it.snapshot.id)),
-		));
+		({ conflicts } = detectBranchConflicts(inputs.filter((it) => !removed.has(it.snapshot.id))));
 	}
 
 	const deleted = inputs.filter((it) => removed.has(it.snapshot.id));
 	return {
 		migrations: deleted.map((it) => dirname(it.path)),
 		customMigrations: deleted
-			.filter(({ snapshot }) => snapshot.type === 'diff' && snapshot.deltas.length === 0)
+			.filter(({ snapshot }) => snapshot.type === 'diff' && (snapshot.deltas ?? []).length === 0)
 			.map((it) => dirname(it.path)),
 	};
 };

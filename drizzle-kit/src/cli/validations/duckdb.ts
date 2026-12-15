@@ -4,7 +4,7 @@ import { error } from '../views';
 import { wrapParam } from './common';
 
 export const duckdbCredentials = object({
-	driver: undefinedType(),
+	driver: undefinedType().optional(),
 	url: string().min(1),
 }).transform<{ url: string }>((o) => {
 	delete o.driver;

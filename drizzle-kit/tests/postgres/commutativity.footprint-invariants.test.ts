@@ -1,9 +1,9 @@
-import { postgresCommutativity } from 'src/dialects/postgres/commutativity';
+import { findConflict } from 'src/commutativity/engine';
 import type { JsonStatement } from 'src/dialects/postgres/statements';
 import { expect, test } from 'vitest';
 import { build, footprintsOfStatements, rows } from './commutativity-statements';
 
-// Verifies that the footprint rules of `postgresCommutativity` meet general invariants for every statement in
+// Verifies that the postgres footprint rules meet general invariants for every statement in
 // `commutativity-statements.ts`. Statements on different objects commute, two changes of one object conflict,
 // and the verdict does not depend on the order of the branches. A drop of a schema, a table, a column or an enum
 // conflicts with the statements that use that object, and so does a rename or a move of a table. Extra
@@ -65,7 +65,7 @@ const REFERENCES_COLUMN = new Set([
 
 // Tells whether the footprints of two branches conflict.
 function conflicts(a: JsonStatement[], b: JsonStatement[]): boolean {
-	return !!postgresCommutativity.findConflict(footprintsOfStatements(a), footprintsOfStatements(b));
+	return !!findConflict(footprintsOfStatements(a), footprintsOfStatements(b));
 }
 
 // `build` starts the name of every object that a statement changes with the prefix `A` or `B`. Statements
@@ -93,7 +93,7 @@ test.each(SELF)('self-conflict: $t ∥ $t', async ({ t }) => {
 	const [footprint] = footprintsOfStatements([build(t, A)]);
 	const other = { ...footprint, ...(footprint.sqlHash && { sqlHash: 'other' }) };
 
-	expect(postgresCommutativity.findConflict([footprint], [other])).toBeDefined();
+	expect(findConflict([footprint], [other])).toBeDefined();
 });
 
 test.each(PAIRS)('symmetric: $t1 ∥ $t2', async ({ t1, t2 }) => {

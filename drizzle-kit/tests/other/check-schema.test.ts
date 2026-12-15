@@ -64,20 +64,15 @@ test('check with a schema that differs from the migrations returns ok with a war
 	});
 });
 
-test('check returns ok and says that the schema was not compared when no file matches the schema path', async () => {
+test('check fails when no file matches the schema path', async () => {
 	const out = staged(await stageValid());
 	const schema = join(out, 'missing.ts');
 
 	const result = await check({ dialect: 'postgresql', out, schema });
 
-	expect(result).toStrictEqual({
-		status: 'ok',
-		dialect: 'postgresql',
-		warnings: [{
-			kind: 'not_compared',
-			message: `The schema was not compared with the migrations, because no schema file matches ${schema}. `
-				+ 'Correct the schema path in the config file or in the --schema option.',
-		}],
+	expect(result).toMatchObject({
+		status: 'error',
+		error: { code: 'schema_files_not_found_error', paths: [schema] },
 	});
 });
 

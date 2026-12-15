@@ -638,16 +638,10 @@ const stripMeta = (r: Row): Row => {
 };
 const isChangePair = (v: any): v is { from: any; to: any } => !!v && typeof v === 'object' && 'from' in v && 'to' in v;
 
-// Builds the deltas that turn state `a` into state `b`. With `rows`, a caller that already ran
-// `diff.all(a, b)` skips a second diff. They must be the rows of that exact call, because the drop keys come
-// from `a` and the alter keys from `b`.
-export function delta<M extends Record<string, Row>>(
-	a: DDL<M>,
-	b: DDL<M>,
-	rows: Row[] = _diff(a, b, undefined, 'all'),
-): Delta[] {
+// Builds the deltas that turn state `a` into state `b`.
+export function delta<M extends Record<string, Row>>(a: DDL<M>, b: DDL<M>): Delta[] {
 	const out: Delta[] = [];
-	for (const r of rows) {
+	for (const r of _diff(a, b, undefined, 'all')) {
 		if (r.$diffType === 'create') {
 			out.push({ op: 'create', row: stripMeta(r) });
 		} else if (r.$diffType === 'drop') {

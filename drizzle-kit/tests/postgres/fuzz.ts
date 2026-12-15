@@ -23,7 +23,7 @@ import { CheckCliError, InvalidHintsCliError } from 'src/cli/errors';
 import type { Hint } from 'src/cli/hints';
 import { interimToDDL, type PostgresDDL, type Privilege } from 'src/dialects/postgres/ddl';
 import { fromDrizzleSchema, fromExports } from 'src/dialects/postgres/drizzle';
-import { createFolderFlow, type FolderFlow, rename } from './folder-flow';
+import { createMigrationFlow, type MigrationFlow, rename } from './migration-flow';
 import type { PostgresSchema } from './mocks';
 
 // This file holds the generators and the runner for the property tests in `fuzz.test.ts`. `checkProperty` runs
@@ -769,7 +769,7 @@ type Written = { branch: string; model: Model; isCustom: boolean };
 // Runs generate the way a user answers it: rename hints for the decisions, create hints for whatever
 // generate still asks about, and --fix-conflicts when check reports a conflict.
 const generateWithHints = async (
-	flow: FolderFlow,
+	flow: MigrationFlow,
 	branch: string,
 	schema: PostgresSchema,
 	decisions: RenameDecision[],
@@ -808,10 +808,12 @@ const generateWithHints = async (
 			creates = [
 				...creates,
 				...result.unresolved.map((it) => {
-					if (it.type !== 'rename_or_create') {
-						throw new Error(`generate asks for an unexpected hint: ${JSON.stringify(it)}`);
+					if (it.type === 'rename_or_create') return { type: 'create', kind: it.kind, entity: it.entity } as Hint;
+					if (it.type === 'concurrently') {
+						return { type: 'concurrently', kind: it.kind, entity: it.entity, value: Math.random() < 0.5 } as Hint;
 					}
-					return { type: 'create', kind: it.kind, entity: it.entity } as Hint;
+
+					throw new Error(`generate asks for an unexpected hint: ${JSON.stringify(it)}`);
 				}),
 			];
 		} catch (e) {
@@ -826,7 +828,7 @@ const generateWithHints = async (
 // Drives a history through the real generate handler. `written` maps every migration folder to the model
 // that its generate call got.
 export const runHistory = async (steps: Step[]) => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const written = new Map<string, Written>();
 	const models = await replayHistory(steps, async (step, start, next, sources) => {
 		if (step.type === 'fork') return flow.branch(step.branch, step.from);

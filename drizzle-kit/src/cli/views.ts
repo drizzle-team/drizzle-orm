@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import { Prompt, render, SelectState, TaskView } from 'hanji';
 import { stripAnsi } from 'hanji/utils';
+import { inspect } from 'node:util';
 import type {
 	SchemaError as CockroachSchemaError,
 	SchemaWarning as CockroachSchemaWarning,
@@ -1813,6 +1814,91 @@ export class MigrateProgress extends TaskView {
 			return `[${spin}] applying migrations...`;
 		}
 		return `[${chalk.green('✓')}] migrations applied successfully!`;
+	}
+}
+
+/**
+ * Like MigrateProgress, but lists the migration folders: each applied one with a tick, the running one
+ * with the spinner, and the one that failed with a cross.
+ */
+export class MigratePgProgress extends TaskView {
+	private readonly spinner: Spinner = new Spinner('⣷⣯⣟⡿⢿⣻⣽⣾'.split(''));
+	private timeout: NodeJS.Timeout | undefined;
+	private pending: number | undefined;
+	private readonly applied: string[] = [];
+	private current: string | undefined;
+	private failureInfo: string[] | undefined;
+
+	constructor() {
+		super();
+		this.timeout = setInterval(() => {
+			this.spinner.tick();
+			this.requestLayout();
+		}, 128);
+
+		this.on('detach', () => clearInterval(this.timeout));
+	}
+
+	/** How many folders are about to run. */
+	setPending(count: number) {
+		this.pending = count;
+	}
+
+	/** A folder starts running. The next spinner tick shows it. */
+	start(name: string) {
+		this.current = name;
+	}
+
+	/** The running folder was applied. */
+	finish() {
+		if (this.current) this.applied.push(this.current);
+		this.current = undefined;
+	}
+
+	/**
+	 * A statement of the running folder failed: the lines to show for it instead of the error's whole text. The handler
+	 * builds them, as it knows the folder and can load drizzle-orm, which this module must not when the CLI starts
+	 */
+	onFail(lines: string[]) {
+		this.failureInfo = lines;
+	}
+
+	render(status: 'pending' | 'done' | 'rejected', error?: Error): string {
+		const lines = this.applied.map((name) => `[${chalk.green('✓')}] ${name}`);
+
+		if (status === 'rejected') {
+			lines.push(`[${chalk.red('✗')}] ${this.current ? `${this.current} failed:` : 'Error during migration:'}`);
+
+			if (this.failureInfo?.length) lines.push(...this.failureInfo);
+			else {
+				// Any other error
+				lines.push(chalk.red(error ? error.message : 'unknown error occured'));
+			}
+
+			// The cause is a block of its own, after a blank line. Part of the returned text, not console.log: hanji clears
+			// what it rendered last by counting lines back from the cursor, so anything printed in between would be erased
+			const blocks = [lines.join('\n')];
+			if (error?.cause) blocks.push(inspect(error.cause, { colors: true }));
+
+			return blocks.join('\n\n') + '\n';
+		}
+
+		if (status === 'pending') {
+			const spin = this.spinner.value();
+			lines.push(
+				this.current
+					? `[${spin}] ${this.current} (${this.applied.length + 1}/${this.pending})`
+					: `[${spin}] applying migrations...`,
+			);
+			return lines.join('\n');
+		}
+
+		lines.push(
+			this.pending === 0
+				? `[${chalk.green('✓')}] No pending migrations`
+				: `[${chalk.green('✓')}] migrations applied successfully!`,
+		);
+		return lines.join('\n') + '\n';
 	}
 }
 

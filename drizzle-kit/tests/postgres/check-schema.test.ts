@@ -1,12 +1,12 @@
 import { integer, pgPolicy, pgTable, serial, varchar } from 'drizzle-orm/pg-core';
 import { expect, test } from 'vitest';
-import { createFolderFlow, forkFlow, step } from './folder-flow';
+import { createMigrationFlow, forkFlow, step } from './migration-flow';
 
 // Verifies `schemaWarnings`, the function that `check` uses to compare a postgres schema with the migrations folder.
 // The function compares the schema with the combined state of all leaf migrations. The tests cover each warning
 // kind (`schema_changed`, `merge_needed`, `not_compared`) and the cases that give no warning. They also verify that
 // the comparison writes no file and asks for no rename decision.
-// Each test writes the folder with real generate runs through `createFolderFlow` or `forkFlow`.
+// Each test writes the folder with real generate runs through `createMigrationFlow` or `forkFlow`.
 
 const users = pgTable('users', { id: integer() });
 const usersWithEmail = pgTable('users', { id: integer(), email: varchar() });
@@ -15,14 +15,14 @@ const guarded = (...names: string[]) => ({
 });
 
 test('check gives no warning when the schema equals the state of the only leaf', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', { users });
 
 	expect(await flow.schemaWarnings('main', { users })).toStrictEqual([]);
 });
 
 test('check warns when the schema has a change that no migration holds, and writes nothing', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', { users });
 	const before = flow.files('main');
 
@@ -76,7 +76,7 @@ test('check gives no warning when the combined state of two branches equals the 
 });
 
 test('check warns about a renamed column and asks for no rename decision', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', { users: usersWithEmail });
 
 	const warnings = await flow.schemaWarnings('main', {
@@ -87,7 +87,7 @@ test('check warns about a renamed column and asks for no rename decision', async
 });
 
 test('check warns when the folder has no migration and the schema is not empty', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 
 	expect(await flow.schemaWarnings('main', { users })).toStrictEqual([{
 		kind: 'schema_changed',
@@ -98,7 +98,7 @@ test('check warns when the folder has no migration and the schema is not empty',
 });
 
 test('check says that the schema was not compared when the schema has an error', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', { users });
 
 	const warnings = await flow.schemaWarnings('main', {
@@ -114,7 +114,7 @@ test('check says that the schema was not compared when the schema has an error',
 });
 
 test('check says that the schema was not compared when the comparison throws', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', { users });
 
 	const warnings = await flow.schemaWarnings('main', { users: pgTable('users', { id: serial().default(1) }) });

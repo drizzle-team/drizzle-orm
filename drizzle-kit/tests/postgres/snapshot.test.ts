@@ -1,15 +1,15 @@
 import { normalizeDDL } from 'src/dialects/ddl-canonical';
 import { type Delta, delta } from 'src/dialects/dialect';
-import { createDDL } from 'src/dialects/postgres/ddl';
-import { reconstruct, startingState } from 'src/dialects/postgres/reconstruct';
-import { type PostgresBaseSnapshot, type PostgresSnapshot, snapshotValidator } from 'src/dialects/postgres/snapshot';
+import { createDDL, fromEntities } from 'src/dialects/postgres/ddl';
+import { type PostgresBaseSnapshot, type PostgresSnapshot, validateSnapshot } from 'src/dialects/postgres/snapshot';
 import { latestVersion } from 'src/dialects/postgres/versions';
+import { reconstruct, startingState } from 'src/migrations/reconstruct';
 import { originUUID } from 'src/utils';
 import { describe, expect, test } from 'vitest';
-import { columnRow } from './folder-flow';
+import { columnRow } from './migration-flow';
 
 // Verifies `reconstruct` and `startingState` on snapshot histories that the tests build in memory, and
-// `snapshotValidator` on base and diff snapshots. `reconstruct` applies the deltas of each diff snapshot from the
+// `validateSnapshot` on base and diff snapshots. `reconstruct` applies the deltas of each diff snapshot from the
 // base, and a merge applies the history of its other parents on top of its first parent, in folder-name order.
 // The tests also cover the delta rules of a merge, a missing parent, and the time to reconstruct 1000
 // snapshots. The validator must reject malformed deltas, footprints and entity rows.
@@ -56,11 +56,11 @@ describe('reconstruct', () => {
 		const s2 = ddlOf('users', ['id', 'email', 'age']);
 		const history = historyOf(base('a', s0), diff('b', ['a'], delta(s0, s1)), diff('c', ['b'], delta(s1, s2)));
 
-		expect(rows(reconstruct(history, 'a'))).toStrictEqual(rows(s0));
-		expect(rows(reconstruct(history, 'b'))).toStrictEqual(rows(s1));
-		expect(rows(reconstruct(history, 'c'))).toStrictEqual(rows(s2));
+		expect(rows(reconstruct(history, 'a', fromEntities))).toStrictEqual(rows(s0));
+		expect(rows(reconstruct(history, 'b', fromEntities))).toStrictEqual(rows(s1));
+		expect(rows(reconstruct(history, 'c', fromEntities))).toStrictEqual(rows(s2));
 		// Reconstructing a again shows that the later calls did not change the rows of the base snapshot.
-		expect(rows(reconstruct(history, 'a'))).toStrictEqual(rows(s0));
+		expect(rows(reconstruct(history, 'a', fromEntities))).toStrictEqual(rows(s0));
 	});
 
 	test('a merge applies the rest of its history on top of its first parent', () => {
@@ -76,8 +76,8 @@ describe('reconstruct', () => {
 			diff('d', ['c', 'b'], delta(combined, merged)),
 		);
 
-		expect(rows(startingState(history, ['c', 'b']))).toStrictEqual(rows(combined));
-		expect(rows(reconstruct(history, 'd'))).toStrictEqual(rows(merged));
+		expect(rows(startingState(history, ['c', 'b'], fromEntities))).toStrictEqual(rows(combined));
+		expect(rows(reconstruct(history, 'd', fromEntities))).toStrictEqual(rows(merged));
 	});
 
 	test('a merge applies a nested merge with only its own deltas', () => {
@@ -90,7 +90,9 @@ describe('reconstruct', () => {
 			diff('f', ['e', 'd'], [{ op: 'create', row: column('users', 'n') }]),
 		);
 
-		expect(rows(reconstruct(history, 'f'))).toStrictEqual(rows(ddlOf('users', ['id', 'z', 'x', 'y', 'm', 'n'])));
+		expect(rows(reconstruct(history, 'f', fromEntities))).toStrictEqual(
+			rows(ddlOf('users', ['id', 'z', 'x', 'y', 'm', 'n'])),
+		);
 	});
 
 	test('a merge applies the rest of its history in folder-name order', () => {
@@ -102,7 +104,7 @@ describe('reconstruct', () => {
 			diff('e', ['d', 'c', 'b'], []),
 		);
 
-		expect(reconstruct(history, 'e').columns.one({ name: 'id' })?.type).toBe('bigint');
+		expect(reconstruct(history, 'e', fromEntities).columns.one({ name: 'id' })?.type).toBe('bigint');
 	});
 
 	test('the combined state skips a drop, an alter or a rename of a missing entity', () => {
@@ -120,7 +122,7 @@ describe('reconstruct', () => {
 			diff('d', ['c', 'b'], []),
 		);
 
-		expect(rows(reconstruct(history, 'd'))).toStrictEqual(rows(ddlOf('users', ['id'])));
+		expect(rows(reconstruct(history, 'd', fromEntities))).toStrictEqual(rows(ddlOf('users', ['id'])));
 	});
 
 	test('in the combined state an equal create does nothing, and a different create or a rename onto a taken key throws', () => {
@@ -140,12 +142,12 @@ describe('reconstruct', () => {
 		const expected = ddlOf('users', ['id', 'key', 'x']);
 		expected.columns.update({ set: { notNull: true }, where: { name: 'key' } });
 
-		expect(rows(startingState(historyWith([equal]), ['c', 'b']))).toStrictEqual(rows(expected));
-		expect(() => startingState(historyWith([different]), ['c', 'b'])).toThrow(
+		expect(rows(startingState(historyWith([equal]), ['c', 'b'], fromEntities))).toStrictEqual(rows(expected));
+		expect(() => startingState(historyWith([different]), ['c', 'b'], fromEntities)).toThrow(
 			'The create delta adds columns ["public","users","x"], and another entity of columns with other values '
 				+ 'already has this key.',
 		);
-		expect(() => startingState(historyWith([equal, renamed]), ['c', 'b'])).toThrow(
+		expect(() => startingState(historyWith([equal, renamed]), ['c', 'b'], fromEntities)).toThrow(
 			'The rename delta moves columns ["public","users","id"] to ["public","users","key"], and another row of '
 				+ 'columns already has the key ["public","users","key"]',
 		);
@@ -172,7 +174,7 @@ describe('reconstruct', () => {
 		);
 
 		for (const prevIds of [['c', 'b'], ['b', 'c']]) {
-			const state = startingState(history, prevIds);
+			const state = startingState(history, prevIds, fromEntities);
 			expect(state.pks.list()).toMatchObject([{ name: 't_pk2', columns: ['y', 'w'] }]);
 			expect(state.columns.list().map((it) => it.name).sort()).toStrictEqual(['w', 'y']);
 		}
@@ -196,7 +198,7 @@ describe('reconstruct', () => {
 			]),
 		);
 
-		const state = startingState(history, ['c', 'b']);
+		const state = startingState(history, ['c', 'b'], fromEntities);
 		expect(state.tables.list().map((it) => it.name)).toStrictEqual(['posts']);
 		expect(state.columns.list()).toStrictEqual([]);
 	});
@@ -204,7 +206,7 @@ describe('reconstruct', () => {
 	test('a missing parent throws', () => {
 		const history = historyOf(diff('b', ['a'], []));
 
-		expect(() => reconstruct(history, 'b')).toThrow(
+		expect(() => reconstruct(history, 'b', fromEntities)).toThrow(
 			'Cannot reconstruct snapshot a: it is not in the migrations folder.',
 		);
 	});
@@ -214,7 +216,7 @@ describe('reconstruct', () => {
 		const s1 = ddlOf('users', ['id', 'email']);
 		const history = historyOf(base('a', s0), diff('b', ['a'], delta(s1, s0)));
 
-		expect(rows(reconstruct(history, 'b'))).toStrictEqual(rows(s0));
+		expect(rows(reconstruct(history, 'b', fromEntities))).toStrictEqual(rows(s0));
 	});
 
 	// One snapshot in 20 holds a column or table rename, and the others create or alter a column. A rename reads
@@ -276,7 +278,7 @@ describe('reconstruct', () => {
 		// CPU time of this process, not the wall clock: reconstruct runs synchronously, and on a CI machine shared by
 		// many jobs the wall clock also counts the time spent waiting for a CPU (1.6 s against 1 s of budget).
 		const started = process.cpuUsage();
-		const reconstructed = reconstruct(history, 's999');
+		const reconstructed = reconstruct(history, 's999', fromEntities);
 		const { user, system } = process.cpuUsage(started);
 		const elapsed = (user + system) / 1000;
 
@@ -286,8 +288,8 @@ describe('reconstruct', () => {
 	});
 });
 
-describe('snapshotValidator', () => {
-	const valid = (it: unknown) => snapshotValidator.parse(it).success;
+describe('validateSnapshot', () => {
+	const valid = (it: object) => validateSnapshot(it).status === 'valid';
 	const users = ddlOf('users', ['id']);
 
 	test('accepts base and diff snapshots', () => {

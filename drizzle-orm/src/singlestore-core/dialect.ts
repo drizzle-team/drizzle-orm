@@ -3,7 +3,8 @@ import { type CodecIdentifier, CodecsCollection, jsonObjectCodecs } from '~/code
 import { Column } from '~/column.ts';
 import { entityKind, is } from '~/entity.ts';
 import { DrizzleError } from '~/errors.ts';
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import type { MigrationMeta } from '~/migrator.utils.ts';
 import type {
 	AnyOne,
 	BuildRelationalQueryConfig,

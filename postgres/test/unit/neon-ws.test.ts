@@ -35,7 +35,7 @@ function startBridge(): Server<Tunnel> {
 				tcp.on('connect', () => {
 					for (const b of ws.data.pending.splice(0)) tcp.write(b);
 				});
-				tcp.on('data', (d) => ws.sendBinary(d));
+				tcp.on('data', (d: Buffer) => ws.sendBinary(d)); // no setEncoding: always a Buffer
 				tcp.on('error', () => {});
 				tcp.on('close', () => ws.close());
 			},

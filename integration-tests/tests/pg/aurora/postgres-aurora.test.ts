@@ -26,11 +26,14 @@ import {
 import { drizzle as drizzleAurora, type PostgresAuroraDatabase } from 'drizzle-orm/postgres/aurora';
 import { migrate } from 'drizzle-orm/postgres/aurora/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres/aurora';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/aurora/migrator';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import { assertAllTypesBounds, boundsRelations, boundsSchema } from '../all-types';
 import { tests } from '../common';
 import { auroraClientConfig, hostedDataApiConfig, postgresAuroraTest as test } from '../instrumentation';
+import { tests as migratorTests } from '../migrator';
 import { usersMigratorTable } from '../schema';
 import { assertSnapshotIsolatesTransaction } from '../snapshot';
 import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from '../unsupported-types';
@@ -107,6 +110,19 @@ const stringTemporalDb = (database: string) =>
 
 describe('postgres/aurora', () => {
 	tests(test, skips);
+	// drizzle-orm 0.45 has no `postgres/aurora`
+	migratorTests(test, {
+		migrate,
+		migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+	});
+	allTypesWithReplacementsTests(test, {
+		// Data API converts `timestamptz` to UTC dropping the session's offset
+		// and has no binary arrays: those column types throw an unsupported column type error, `null`s never reach a decoder
+		timestampTzstr: null,
+		arrtimestampTzstr: null,
+		arrbytea: null,
+		mtxbytea: null,
+	});
 
 	// https://github.com/drizzle-team/drizzle-orm/issues/661
 	test('raw db.execute type matches returned data', async ({ db: fixtureDb }) => {

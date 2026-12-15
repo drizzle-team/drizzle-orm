@@ -2689,3 +2689,30 @@ test('Issue No3309. tablesFilter with views', async () => {
 
 	expect(pst1).toStrictEqual(expectedSt1);
 });
+
+test('move a view with a new name when the new name is in use in the old schema', async () => {
+	const folder = pgSchema('folder');
+	const from = {
+		folder,
+		view: pgView('v', { one: integer() }).as(sql`select 1 as one`),
+		table: pgTable('v2', { id: integer() }),
+	};
+	const to = {
+		folder,
+		view: folder.view('v2', { one: integer() }).as(sql`select 1 as one`),
+		table: pgTable('v2', { id: integer() }),
+	};
+
+	const renames = ['public.v->folder.v2'];
+	const { sqlStatements: st } = await diff(from, to, renames);
+
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to, renames });
+
+	const st0 = [
+		'ALTER VIEW "v" SET SCHEMA "folder";',
+		'ALTER VIEW "folder"."v" RENAME TO "v2";',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+});

@@ -12,6 +12,7 @@ import {
 	pgPolicy,
 	PgSchema,
 	pgSchema,
+	pgSequence,
 	pgTable,
 	pgTableCreator,
 	primaryKey,
@@ -2067,4 +2068,116 @@ test('drop materialized view with data when a renamed table takes its name', asy
 	expect(phints).toStrictEqual([
 		{ hint: `You're about to delete non-empty "report" materialized view` },
 	]);
+});
+
+test('move a table with a new name when the new name is in use in the old schema', async () => {
+	const folder = pgSchema('folder');
+	const from = {
+		folder,
+		users: pgTable('users', { id: integer() }),
+		people: pgTable('people', { id: integer() }),
+	};
+	const to = {
+		folder,
+		users: folder.table('people', { id: integer() }),
+		people: pgTable('people', { id: integer() }),
+	};
+
+	const renames = ['public.users->folder.people'];
+	const { sqlStatements: st } = await diff(from, to, renames);
+
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to, renames });
+
+	const st0 = [
+		'ALTER TABLE "users" SET SCHEMA "folder";\n',
+		'ALTER TABLE "folder"."users" RENAME TO "people";',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+});
+
+test('rename a table to the name of an index on a dropped column', async () => {
+	const from = {
+		users: pgTable('users', { id: integer(), email: text() }, (t) => [index('things').on(t.email)]),
+		stuff: pgTable('stuff', { id: integer() }),
+	};
+	const to = {
+		users: pgTable('users', { id: integer() }),
+		stuff: pgTable('things', { id: integer() }),
+	};
+
+	const renames = ['public.stuff->public.things'];
+	const { sqlStatements: st } = await diff(from, to, renames);
+
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to, renames });
+
+	const st0 = [
+		'ALTER TABLE "users" DROP COLUMN "email";',
+		'ALTER TABLE "stuff" RENAME TO "things";',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+});
+
+test('swap the names of a table and a materialized view', async () => {
+	const from = {
+		table: pgTable('a', { id: integer() }),
+		view: pgMaterializedView('b', { id: integer() }).as(sql`select 1 as id`),
+	};
+	const to = {
+		table: pgTable('b', { id: integer() }),
+		view: pgMaterializedView('a', { id: integer() }).as(sql`select 1 as id`),
+	};
+
+	await expect(diff(from, to, ['public.a->public.b', 'public.b->public.a'])).rejects.toMatchObject({
+		meta: { kind: 'rename_cycle', names: ['"public"."a"', '"public"."b"'] },
+	});
+});
+
+// A table, a materialized view and a sequence share one namespace, so each rename waits for the next one.
+test('rename a table, a materialized view and a sequence in a chain', async () => {
+	const from = {
+		table: pgTable('c', { id: integer() }),
+		view: pgMaterializedView('b', { id: integer() }).as(sql`select 1 as id`),
+		sequence: pgSequence('a'),
+	};
+	const to = {
+		table: pgTable('d', { id: integer() }),
+		view: pgMaterializedView('c', { id: integer() }).as(sql`select 1 as id`),
+		sequence: pgSequence('b'),
+	};
+
+	const renames = ['public.a->public.b', 'public.b->public.c', 'public.c->public.d'];
+	const { sqlStatements: st } = await diff(from, to, renames);
+
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to, renames });
+
+	const st0 = [
+		'ALTER TABLE "c" RENAME TO "d";',
+		'ALTER MATERIALIZED VIEW "b" RENAME TO "c";',
+		'ALTER SEQUENCE "a" RENAME TO "b";',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+});
+
+test('rename a table, a materialized view and a sequence in a circle', async () => {
+	const from = {
+		table: pgTable('a', { id: integer() }),
+		view: pgMaterializedView('b', { id: integer() }).as(sql`select 1 as id`),
+		sequence: pgSequence('c'),
+	};
+	const to = {
+		table: pgTable('b', { id: integer() }),
+		view: pgMaterializedView('c', { id: integer() }).as(sql`select 1 as id`),
+		sequence: pgSequence('a'),
+	};
+
+	await expect(diff(from, to, ['public.a->public.b', 'public.b->public.c', 'public.c->public.a'])).rejects
+		.toMatchObject({
+			meta: { kind: 'rename_cycle', names: ['"public"."a"', '"public"."b"', '"public"."c"'] },
+		});
 });

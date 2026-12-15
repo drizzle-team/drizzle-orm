@@ -2,7 +2,7 @@
   // Worker config for the @cloudflare/vitest-plugin runtime. nodejs_compat supplies Buffer / node:crypto /
   // node:stream so the existing @drizzle-team/postgres/cf adapter runs unmodified; cloudflare:sockets provides raw TCP.
   "name": "postgres-cf-test",
-  "compatibility_date": "2026-08-01",
+  "compatibility_date": "2026-06-01",
   "compatibility_flags": ["nodejs_compat"],
   // Local Hyperdrive binding: in dev, `localConnectionString` points the binding at our local cluster.
   // env.HYPERDRIVE then exposes host/port/user/password/database that route (via Miniflare) to it.

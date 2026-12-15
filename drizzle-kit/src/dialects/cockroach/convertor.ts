@@ -1,5 +1,6 @@
 import { escapeSingleQuotes, type Simplify } from '../../utils';
-import { defaultNameForPK, defaults, defaultToSQL, isDefaultAction } from './grammar';
+import type { Index } from './ddl';
+import { builtinPolicyRoles, defaultNameForPK, defaults, defaultToSQL, isDefaultAction } from './grammar';
 import type { JsonStatement } from './statements';
 
 export const convertor = <
@@ -173,7 +174,7 @@ const moveTableConvertor = convertor('move_table', (st) => {
 });
 
 const addColumnConvertor = convertor('add_column', (st) => {
-	const { schema, table, name, identity, generated } = st.column;
+	const { schema, table, name, identity } = st.column;
 	const column = st.column;
 
 	const tableNameWithSchema = schema !== 'public' ? `"${schema}"."${table}"` : `"${table}"`;
@@ -189,7 +190,7 @@ const addColumnConvertor = convertor('add_column', (st) => {
 	let fixedType = `${schemaPrefix}${type}${'[]'.repeat(column.dimensions)}`;
 
 	// unlike postgres cockroach requires explicit not null columns for pk
-	const notNullStatement = column.notNull && !identity && !generated ? ' NOT NULL' : '';
+	const notNullStatement = column.notNull && !identity ? ' NOT NULL' : '';
 
 	const identityStatement = identity
 		? ` GENERATED ${identity.type === 'always' ? 'ALWAYS' : 'BY DEFAULT'} AS IDENTITY (${
@@ -379,33 +380,26 @@ const createIndexConvertor = convertor('create_index', (st) => {
 	return statement;
 });
 
+// Cockroach names an index by its schema, its table and its name, so a drop names the table too.
+const qualifiedIndex = (index: Pick<Index, 'schema' | 'table' | 'name'>) =>
+	`"${index.schema}"."${index.table}"@"${index.name}"`;
+
 const dropIndexConvertor = convertor('drop_index', (st) => {
 	const { index } = st;
-
 	const cascade = index.isUnique ? ' CASCADE' : '';
-
-	const key = index.schema !== 'public'
-		? `"${index.schema}".`
-		: '';
-	const table = st.isNameShared ? `"${index.table}"@` : '';
-
-	return `DROP INDEX ${key}${table}"${st.index.name}"${cascade};`;
+	return `DROP INDEX ${qualifiedIndex(index)}${cascade};`;
 });
 
 const recreateIndexConvertor = convertor('recreate_index', (st) => {
 	const { diff } = st;
-	// `isNameShared` is false because the index renames and the index drops run before this statement. At this
-	// point only one table of the schema holds the name of this index.
-	const drop = dropIndexConvertor.convert({ index: diff.$right, isNameShared: false }) as string;
+	const drop = dropIndexConvertor.convert({ index: diff.$right }) as string;
 	const create = createIndexConvertor.convert({ index: diff.$right, newTable: false }) as string;
 	return [drop, create];
 });
 
 const renameIndexConvertor = convertor('rename_index', (st) => {
-	const key = st.schema !== 'public' ? `"${st.schema}".` : '';
-	const table = st.isNameShared ? `"${st.table}"@` : '';
-
-	return `ALTER INDEX ${key}${table}"${st.from}" RENAME TO "${st.to}";`;
+	const qualified = qualifiedIndex({ schema: st.schema, table: st.table, name: st.from });
+	return `ALTER INDEX ${qualified} RENAME TO "${st.to}";`;
 });
 
 const addPrimaryKeyConvertor = convertor('add_pk', (st) => {
@@ -666,8 +660,7 @@ const createPolicyConvertor = convertor('create_policy', (st) => {
 
 	const withCheckPart = policy.withCheck ? ` WITH CHECK (${policy.withCheck})` : '';
 
-	const policyToPart = policy.roles?.map((v) => (['current_user', 'session_user', 'public'].includes(v) ? v : `"${v}"`))
-		.join(', ');
+	const policyToPart = policy.roles?.map((v) => (builtinPolicyRoles.includes(v) ? v : `"${v}"`)).join(', ');
 
 	return `CREATE POLICY "${policy.name}" ON ${tableNameWithSchema} AS ${policy.as?.toUpperCase()} FOR ${policy.for?.toUpperCase()} TO ${policyToPart}${usingPart}${withCheckPart};`;
 });
@@ -697,9 +690,7 @@ const alterPolicyConvertor = convertor('alter_policy', (st) => {
 
 	const withCheckPart = policy.withCheck ? ` WITH CHECK (${policy.withCheck})` : '';
 
-	const toClause = policy.roles?.map((
-		v,
-	) => (['current_user', 'current_role', 'session_user', 'public'].includes(v) ? v : `"${v}"`)).join(', ');
+	const toClause = policy.roles?.map((v) => (builtinPolicyRoles.includes(v) ? v : `"${v}"`)).join(', ');
 
 	return `ALTER POLICY "${policy.name}" ON ${tableNameWithSchema} TO ${toClause}${usingPart}${withCheckPart};`;
 });

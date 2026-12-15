@@ -25,6 +25,7 @@ ALL_IMAGES=(
   neon
   turso
   planetscale
+  clickhouse
 )
 
 _resolve_compose_file() {
@@ -48,6 +49,7 @@ _resolve_compose_file() {
     neon)             echo "neon.yml" ;;
     turso)            echo "turso.yml" ;;
     planetscale)      echo "planetscale.yml" ;;
+    clickhouse)       echo "clickhouse.yml" ;;
     *)
       echo "Unknown image '$1'. Valid images: ${ALL_IMAGES[*]}" >&2
       return 1

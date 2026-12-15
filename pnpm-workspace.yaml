@@ -11,6 +11,88 @@ packages:
   - test-utils
   - tsc7
 
+catalog:
+  '@arethetypeswrong/cli': ^0.18.5
+  '@aws-sdk/client-rds-data': ^3.914.0
+  '@aws/aurora-dsql-node-postgres-connector': '0.1.9'
+  '@aws/aurora-dsql-postgresjs-connector': ^0.3.1
+  '@cloudflare/workers-types': ^4.20251004.0
+  '@effect/sql-d1': '4.2.0'
+  '@effect/sql-libsql': '4.2.0'
+  '@effect/sql-mysql2': '4.2.0'
+  '@effect/sql-pg': '4.2.0'
+  '@effect/sql-pglite': '4.2.0'
+  '@effect/sql-sqlite-bun': '4.2.0'
+  '@effect/sql-sqlite-do': '4.2.0'
+  '@effect/sql-sqlite-node': '4.2.0'
+  '@effect/sql-sqlite-wasm': '4.2.0'
+  '@electric-sql/pglite': '0.5.15'
+  '@electric-sql/pglite-pgvector': ^0.0.16
+  '@libsql/client': ^0.10.0
+  '@miniflare/d1': ^2.14.4
+  '@neondatabase/serverless': ^1.0.2
+  '@originjs/vite-plugin-commonjs': ^1.0.3
+  '@planetscale/database': ^1.19.0
+  '@sinclair/typebox': ^0.34.48
+  '@sqlitecloud/drivers': ^1.0.653
+  '@tidbcloud/serverless': ^0.1.1
+  '@tursodatabase/database': '0.7.2'
+  '@tursodatabase/database-common': '0.7.2'
+  '@tursodatabase/database-wasm': '0.7.2'
+  '@tursodatabase/serverless': '1.4.0'
+  '@tursodatabase/sync': '0.7.1'
+  '@types/async-retry': ^1.4.8
+  '@types/better-sqlite3': ^9.6.0
+  '@types/bun': ^1.4.5
+  '@types/dockerode': ^3.3.31
+  '@types/mssql': ^9.1.11
+  '@types/node': ^25.4.0
+  '@types/pg': ^8.20.0
+  '@types/react': ^18.2.45
+  '@types/semver': ^7.5.5
+  '@types/sql.js': ^1.4.4
+  '@types/uuid': ^10.0.0
+  '@types/ws': ^8.5.10
+  '@vercel/postgres': ^0.8.0
+  arktype: ^2.1.10
+  async-retry: ^1.3.3
+  ava: ^5.3.0
+  better-sqlite3: '13.0.3'
+  bun-types: ^1.4.4
+  chalk: ^5.2.0
+  cpy: ^11.1.0
+  dockerode: ^4.0.6
+  dotenv: ^16.4.5
+  effect: '4.2.0'
+  fast-check: ^4.8.0
+  get-port: ^7.1.0
+  glob: ^11.0.1
+  hono: ^4.12.27
+  mssql: ^12.0.0
+  mysql2: '3.14.1'
+  pg: ^8.22.0
+  pkg-pr-new: '0.0.88'
+  postgres: ^4.1.1
+  prettier: ^3.9.1
+  publint: ^0.3.23
+  react: ^18.2.0
+  semver: ^7.7.2
+  sql.js: ^1.8.0
+  sqlite3: ^6.0.1
+  tsdown: ^0.22.14
+  tslib: ^2.7.0
+  tsx: ^4.23.15
+  typebox: '1.2.0'
+  typescript: '6.0.3'
+  uuid: ^10.0.0
+  valibot: '1.0.0-beta.7'
+  vite-tsconfig-paths: ^4.3.2
+  vitest: '5.0.0'
+  wrangler: '4.148.0'
+  ws: ^8.18.2
+  zod: ^4.3.6
+  zx: ^8.8.5
+
 # pnpm runs dependency build scripts only for packages listed here: true runs them, false skips them
 # without warning. A dependency with a build script missing from this list fails the install.
 allowBuilds:
@@ -35,9 +117,12 @@ allowBuilds:
   utf-8-validate: true
   workerd: true
 
-minimumReleaseAgeExclude:
-  - '@cloudflare/vitest-plugin@1.11.1'
-  - miniflare@5.20261207.1
+# drizzle-kit 0.31 doesn't declare drizzle-orm. Without this it would load the one of this repo instead of the one it
+# was made for (integration-tests generate the old migration folders with it)
+packageExtensions:
+  drizzle-kit@0.31.11:
+    dependencies:
+      drizzle-orm: 0.45.4
 
 peerDependencyRules:
   allowedVersions:

@@ -1,21 +1,6 @@
 import chalk from 'chalk';
 import { render } from 'hanji';
 import { extractPostgresExisting } from '../../dialects/drizzle';
-import type {
-	CheckConstraint,
-	Column,
-	Enum,
-	ForeignKey,
-	Index,
-	Policy,
-	PostgresEntities,
-	PrimaryKey,
-	Role,
-	Schema,
-	Sequence,
-	UniqueConstraint,
-	View,
-} from '../../dialects/postgres/ddl';
 import { interimToDDL } from '../../dialects/postgres/ddl';
 import { ddlDiff } from '../../dialects/postgres/diff';
 import { fromDrizzleSchema } from '../../dialects/postgres/drizzle';
@@ -28,7 +13,7 @@ import { isInteractive, outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
 import { highlightSQL } from '../highlighter';
 import type { HintsHandler } from '../hints';
-import { resolver } from '../prompts';
+import { concurrentlyResolver, resolverOf } from '../prompts';
 import { Select } from '../selector-ui';
 import type { EntitiesFilterConfig } from '../validations/common';
 import type { PostgresCredentials } from '../validations/postgres';
@@ -122,21 +107,12 @@ export const handle = async (
 	const { sqlStatements, statements: jsonStatements, groupedStatements } = await ddlDiff(
 		ddl1,
 		ddl2,
-		resolver<Schema>('schema', hints),
-		resolver<Enum>('enum', hints),
-		resolver<Sequence>('sequence', hints),
-		resolver<Policy>('policy', hints),
-		resolver<Role>('role', hints),
-		resolver<PostgresEntities['tables']>('table', hints),
-		resolver<Column>('column', hints),
-		resolver<View>('view', hints),
-		resolver<UniqueConstraint>('unique', hints),
-		resolver<Index>('index', hints),
-		resolver<CheckConstraint>('check', hints),
-		resolver<PrimaryKey>('primary_key', hints),
-		resolver<ForeignKey>('foreign key', hints),
+		resolverOf(hints),
 		'push',
 		metadata,
+		true,
+		// Push runs each statement on its own, outside a transaction, so a CONCURRENTLY statement runs as it is
+		concurrentlyResolver(hints),
 	);
 
 	if (hints.hasMissingHints()) {

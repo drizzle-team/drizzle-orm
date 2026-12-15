@@ -56,14 +56,17 @@ export const writeUnreachablePullConfig = (out: string): { configPath: string } 
 };
 
 /**
- * Writes a minimal drizzle.config.ts pointing at the staged out folder (and optionally a schema file).
+ * Writes a minimal drizzle.config.ts pointing at the staged out folder and a schema file. Without
+ * `schemaPath` it writes an empty schema file, because `check` fails when no file matches the schema path.
  * Uses a plain export default object (no `defineConfig` import) so jiti can load it without a built dist.
  */
 export const writeDrizzleConfig = (out: string, schemaPath?: string): string => {
 	const configPath = resolve(join(out, 'drizzle.config.ts'));
-	const schemaLine = schemaPath
-		? `  schema: ${JSON.stringify(schemaPath)},`
-		: "  schema: './schema.ts',";
+	if (!schemaPath) {
+		schemaPath = resolve(join(out, 'schema.ts'));
+		writeFileSync(schemaPath, 'export {};\n');
+	}
+	const schemaLine = `  schema: ${JSON.stringify(schemaPath)},`;
 	writeFileSync(
 		configPath,
 		[

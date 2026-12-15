@@ -18,7 +18,7 @@ import {
 import type { Hint } from 'src/cli/hints';
 import type { Delta } from 'src/dialects/dialect';
 import { describe, expect, test } from 'vitest';
-import { createFolderFlow, rename, schemaState } from './folder-flow';
+import { createMigrationFlow, rename, schemaState } from './migration-flow';
 import type { PostgresSchema } from './mocks';
 
 // Verifies that `generate` with a rename hint stores one rename delta, for every kind of entity that can be
@@ -195,7 +195,7 @@ const scenarios: Record<string, Scenario> = {
 describe('a rename is stored as one delta, and the reconstructed state and the database equal the schema', () => {
 	for (const [name, { before, after, hint, sql, delta }] of Object.entries(scenarios)) {
 		test(name, async () => {
-			const flow = createFolderFlow();
+			const flow = createMigrationFlow();
 			await flow.generate('main', before);
 
 			const { folder } = await flow.generate('main', after, { hints: [hint] });

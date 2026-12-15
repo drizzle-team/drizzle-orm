@@ -37,6 +37,8 @@ import * as Predicate from 'effect/Predicate';
 import * as Result from 'effect/Result';
 import { SqlError } from 'effect/sql/SqlError';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import * as PostgresDrizzleRc6 from 'ormRc6/postgres/effect';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/effect/migrator';
 import { randomString } from '~/utils';
 import {
 	allTypesData,
@@ -52,6 +54,7 @@ import {
 	boundsSchema,
 } from './all-types';
 import { DB, push, runCommonEffectPgTests } from './effect-common';
+import { effectMigratorTests } from './migrator-effect';
 import { relations } from './relations';
 import { usersMigratorTable } from './schema';
 
@@ -92,6 +95,12 @@ const createDB = <
 
 const TestLive = Layer.merge(ClientLive, DBLive.pipe(Layer.provide(ClientLive)));
 const usedSchema = 'effect_drizzle_postgres_pglite_test';
+
+// drizzle-orm 0.45 has no `postgres/effect`. rc.6 runs on the layer's own `DrizzlePostgresClient`
+effectMigratorTests(TestLive, {
+	migrate,
+	migrateV1: (config) => PostgresDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
+});
 
 const bulkUsers = pgSchema(usedSchema).table('bulk_users', {
 	id: integer().primaryKey(),

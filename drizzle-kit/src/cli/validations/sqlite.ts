@@ -19,7 +19,7 @@ export const sqliteCredentials = union([
 	object({ driver: d1HttpDriver }).and(d1HttpCredentials),
 	object({ driver: sqliteCloudDriver }).and(sqliteCloudCredentials),
 	object({
-		driver: zUndefined(),
+		driver: zUndefined().optional(),
 	}).and(sqliteDefaultCredentials).transform((o) => {
 		delete o.driver;
 		return o;

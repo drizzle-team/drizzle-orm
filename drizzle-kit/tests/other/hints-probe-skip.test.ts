@@ -2,20 +2,11 @@ import { stripAnsi } from 'hanji/utils';
 import { suggestions } from 'src/cli/commands/push-postgres';
 import { runWithCliContext } from 'src/cli/context';
 import { type Hint, HintsHandler } from 'src/cli/hints';
-import { resolver } from 'src/cli/prompts';
+import { resolverOf } from 'src/cli/prompts';
 import {
-	type CheckConstraint,
 	type Column,
 	createDDL,
-	type Enum,
-	type ForeignKey,
-	type Index,
-	type Policy,
-	type PostgresEntities,
 	type PrimaryKey,
-	type Role,
-	type Schema,
-	type Sequence,
 	type Table,
 	type UniqueConstraint,
 	type View,
@@ -115,19 +106,7 @@ const runPushDiff = async (
 	const diffResult = await ddlDiff(
 		ddlFrom,
 		ddlTo,
-		resolver<Schema>('schema', hints),
-		resolver<Enum>('enum', hints),
-		resolver<Sequence>('sequence', hints),
-		resolver<Policy>('policy', hints),
-		resolver<Role>('role', hints),
-		resolver<PostgresEntities['tables']>('table', hints),
-		resolver<Column>('column', hints),
-		resolver<View>('view', hints),
-		resolver<UniqueConstraint>('unique', hints),
-		resolver<Index>('index', hints),
-		resolver<CheckConstraint>('check', hints),
-		resolver<PrimaryKey>('primary_key', hints),
-		resolver<ForeignKey>('foreign key', hints),
+		resolverOf(hints),
 		'push',
 	);
 

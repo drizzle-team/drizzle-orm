@@ -1,6 +1,6 @@
 import { integer, pgTable, text, varchar } from 'drizzle-orm/pg-core';
 import { expect, test } from 'vitest';
-import { columnRow, createFolderFlow, forkFlow, rename, schemaState, step } from './folder-flow';
+import { columnRow, createMigrationFlow, forkFlow, rename, schemaState, step } from './migration-flow';
 
 // Verifies what `generate` writes when it merges several leaves, and what `check` reports for the result. The
 // merge snapshot lists every leaf as a parent, newest first. Its deltas hold only the change of the merge
@@ -114,7 +114,7 @@ test('a merge that renames a column from another branch stores a rename, and che
 });
 
 test('a branch that arrives after a merge is compared with the snapshots behind the first parent', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	await flow.generate('main', { users });
 	flow.branch('a', 'main');
 	flow.branch('b', 'main');
@@ -141,7 +141,7 @@ test('a branch that arrives after a merge is compared with the snapshots behind 
 });
 
 test('a branch that arrives after a merge and commutes merges again', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const tags = pgTable('tags', { id: integer() });
 	await flow.generate('main', { users });
 	flow.branch('a', 'main');
