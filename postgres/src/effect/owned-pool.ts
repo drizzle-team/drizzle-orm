@@ -11,8 +11,9 @@ const toMillis = (duration: Duration.Input | undefined) =>
 	duration === undefined ? undefined : Duration.toMillis(duration);
 
 /** The pool settings for `config`, without a transport. */
-export const toPoolConfig = (config: DrizzlePostgresClientConfig) => ({
+export const toPoolConfig = (config: DrizzlePostgresClientConfig): PoolConfig => ({
 	url: config.url && Redacted.value(config.url),
+	connectionString: config.connectionString && Redacted.value(config.connectionString),
 	host: config.host,
 	port: config.port,
 	path: config.path,
@@ -26,6 +27,9 @@ export const toPoolConfig = (config: DrizzlePostgresClientConfig) => ({
 	applicationName: config.applicationName,
 	decode: config.decode,
 	temporal: config.temporal,
+	int8: config.int8,
+	jsonBigints: config.jsonBigints,
+	textValues: config.textValues,
 	prepare: config.prepare,
 	pooler: config.pooler,
 	pipeline: config.pipeline,

@@ -96,9 +96,11 @@ export function specEntries<V>(s: Record<string, V> | SpecEntries<V>): SpecEntri
 	return es;
 }
 
-// Generic over the field names (ShapeOf<K>) so nested json field values autocomplete, same as Shape().
+// Generic over the field names so nested json field values autocomplete, same as Shape(). A field takes what JsonSpec
+// does: Collect(), Nullable() and defineType() markers work on result columns, not inside a json cell.
 // Every constructor also takes the ordered entries form (see SpecEntries).
-type JsonSpecInput<K extends string> = ShapeOf<K> | SpecEntries<TypeSpec | JsonMarker | TransformMarker>;
+type JsonField = TypeSpec | JsonMarker | TransformMarker;
+type JsonSpecInput<K extends string> = { [P in K]: JsonField } | SpecEntries<JsonField>;
 /** Declare a `json` column that is a single object of a known shape (keys in declared order). */
 export function Json<K extends string>(spec: JsonSpecInput<K>): JsonMarker {
 	return { __json: 'object', type: 'json', spec: spec as JsonSpec };
@@ -339,6 +341,13 @@ export function validateJsonSpec(spec: JsonSpec): void {
 		if (isJsonMarker(v)) {
 			validateJsonSpec(v.spec);
 			continue;
+		}
+		if (typeof v !== 'string') {
+			throw new Error(
+				`@drizzle/postgres: Json() field ${
+					JSON.stringify(key)
+				}: a json field is a type name, Json()/Jsonb(), JsonArray()/JsonbArray() or Transform(); Collect() and Nullable() work on result columns, not inside a json cell`,
+			);
 		}
 		const { pg } = splitType(v);
 		if (pg.endsWith('[]') && RAWJSON.has(arrayCore(pg).toLowerCase().trim())) {

@@ -202,7 +202,7 @@ const [moved, total] = await Effect.runPromise(Effect.gen(function* () {
 }).pipe(Effect.provide(Database)))
 ```
 
-`@drizzle-team/postgres/effect/http` takes the gateway client's settings, with `token` as `Redacted`. For
+`@drizzle-team/postgres/effect/http` takes the gateway client's settings, with `authToken` as `Redacted`. For
 transactions written as code, use the TCP, Neon WebSocket or Aurora clients.
 
 ## Settings from Effect Config

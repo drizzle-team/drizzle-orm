@@ -1,4 +1,4 @@
-import { client as createClient, type HttpClient, type HttpConfig } from '#postgres/http';
+import { client as createClient, type HttpClient, type HttpConfig, type HttpQueryOptions } from '#postgres/http';
 import type { BatchItem, BatchResponse, SettledBatchResponse } from '~/batch.ts';
 import { entityKind } from '~/entity.ts';
 import { DefaultLogger } from '~/logger.ts';
@@ -22,6 +22,17 @@ export class PostgresHttpDatabase<
 
 	/** @internal */
 	declare session: PostgresHttpSession<TRelations>;
+
+	$withAuth(
+		token: NonNullable<HttpQueryOptions['authToken']>,
+	): Omit<this, '$withAuth'> {
+		const session = new PostgresHttpSession(this.session.client, this.dialect, this._.relations, {
+			...this.session.options,
+			authToken: token,
+		});
+
+		return new PostgresHttpDatabase(this.dialect, session, this._.relations) as any;
+	}
 
 	/**
 	 * Runs multiple queries at once in transaction

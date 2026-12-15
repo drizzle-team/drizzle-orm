@@ -1,7 +1,9 @@
 import { postponed } from '@drizzle/test-utils';
 import {
 	and,
+	arrayContained,
 	arrayContains,
+	arrayOverlaps,
 	asc,
 	avg,
 	avgDistinct,
@@ -30,6 +32,7 @@ import {
 	sql,
 	sum,
 	sumDistinct,
+	TransactionRollbackError,
 } from 'drizzle-orm';
 import {
 	alias,
@@ -39,17 +42,23 @@ import {
 	char,
 	customType,
 	except,
+	exceptAll,
 	getMaterializedViewConfig,
 	getViewConfig,
 	integer,
+	intersect,
+	intersectAll,
 	json,
 	jsonb,
 	numeric,
 	parsePgArray,
 	PgAsyncSession,
 	PgDialect,
+	pgEnum,
+	pgMaterializedView,
 	pgSchema,
 	pgTable,
+	pgTableCreator,
 	type PgTableFn,
 	pgView,
 	type PgViewFn,
@@ -60,11 +69,14 @@ import {
 	time,
 	timestamp,
 	union,
+	unionAll,
+	uuid as pgUuid,
 	varchar,
 } from 'drizzle-orm/pg-core';
 import type { PgAsyncDatabase } from 'drizzle-orm/pg-core/async/db';
 import { PgliteDatabase } from 'drizzle-orm/pglite';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
+import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { assertJsonNodes } from '~/json-nodes';
@@ -7960,6 +7972,1620 @@ export function tests(test: Test) {
 				]);
 			},
 		);
+
+		test.concurrent('view', async ({ db, push }) => {
+			const citiesTable = pgTable('cities_restored_view', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_restored_view', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => citiesTable.id),
+			});
+
+			const newYorkers1 = pgView('new_yorkers_restored_1')
+				.as((qb) => qb.select().from(users2Table).where(eq(users2Table.cityId, 1)));
+
+			const newYorkers2 = pgView('new_yorkers_restored_2', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').notNull(),
+			}).as(sql`select * from ${users2Table} where ${eq(users2Table.cityId, 1)}`);
+
+			const newYorkers3 = pgView('new_yorkers_restored_3', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').notNull(),
+			}).existing();
+
+			await push({ citiesTable, users2Table, newYorkers1, newYorkers2, newYorkers3 });
+			await db.execute(sql`create view ${newYorkers3} as ${getViewConfig(newYorkers2).query}`);
+
+			await db.insert(citiesTable).values([{ name: 'New York' }, { name: 'Paris' }]);
+
+			await db.insert(users2Table).values([
+				{ name: 'John', cityId: 1 },
+				{ name: 'Jane', cityId: 1 },
+				{ name: 'Jack', cityId: 2 },
+			]);
+
+			{
+				const result = await db.select().from(newYorkers1);
+				expect(result).toEqual([
+					{ id: 1, name: 'John', cityId: 1 },
+					{ id: 2, name: 'Jane', cityId: 1 },
+				]);
+			}
+
+			{
+				const result = await db.select().from(newYorkers2);
+				expect(result).toEqual([
+					{ id: 1, name: 'John', cityId: 1 },
+					{ id: 2, name: 'Jane', cityId: 1 },
+				]);
+			}
+
+			{
+				const result = await db.select().from(newYorkers3);
+				expect(result).toEqual([
+					{ id: 1, name: 'John', cityId: 1 },
+					{ id: 2, name: 'Jane', cityId: 1 },
+				]);
+			}
+
+			{
+				const result = await db.select({ name: newYorkers1.name }).from(newYorkers1);
+				expect(result).toEqual([
+					{ name: 'John' },
+					{ name: 'Jane' },
+				]);
+			}
+		});
+
+		test.concurrent('materialized view', async ({ db, push }) => {
+			const citiesTable = pgTable('cities_restored_mview', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_restored_mview', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => citiesTable.id),
+			});
+
+			await push({ citiesTable, users2Table });
+
+			const newYorkers1 = pgMaterializedView('new_yorkers_restored_mview')
+				.as((qb) => qb.select().from(users2Table).where(eq(users2Table.cityId, 1)));
+
+			const newYorkers2 = pgMaterializedView('new_yorkers_restored_mview', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').notNull(),
+			}).as(sql`select * from ${users2Table} where ${eq(users2Table.cityId, 1)}`);
+
+			const newYorkers3 = pgMaterializedView('new_yorkers_restored_mview', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').notNull(),
+			}).existing();
+
+			await db.execute(sql`create materialized view ${newYorkers1} as ${getMaterializedViewConfig(newYorkers1).query}`);
+
+			await db.insert(citiesTable).values([{ name: 'New York' }, { name: 'Paris' }]);
+
+			await db.insert(users2Table).values([
+				{ name: 'John', cityId: 1 },
+				{ name: 'Jane', cityId: 1 },
+				{ name: 'Jack', cityId: 2 },
+			]);
+
+			{
+				const result = await db.select().from(newYorkers1);
+				expect(result).toEqual([]);
+			}
+
+			await db.refreshMaterializedView(newYorkers1);
+
+			{
+				const result = await db.select().from(newYorkers1);
+				expect(result).toEqual([
+					{ id: 1, name: 'John', cityId: 1 },
+					{ id: 2, name: 'Jane', cityId: 1 },
+				]);
+			}
+
+			{
+				const result = await db.select().from(newYorkers2);
+				expect(result).toEqual([
+					{ id: 1, name: 'John', cityId: 1 },
+					{ id: 2, name: 'Jane', cityId: 1 },
+				]);
+			}
+
+			{
+				const result = await db.select().from(newYorkers3);
+				expect(result).toEqual([
+					{ id: 1, name: 'John', cityId: 1 },
+					{ id: 2, name: 'Jane', cityId: 1 },
+				]);
+			}
+
+			{
+				const result = await db.select({ name: newYorkers1.name }).from(newYorkers1);
+				expect(result).toEqual([
+					{ name: 'John' },
+					{ name: 'Jane' },
+				]);
+			}
+		});
+
+		test.concurrent('select from existing view', async ({ db, push }) => {
+			const usersTable = pgTable('users_existing_view', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+			const schema = pgSchema('existing_view_schema');
+
+			await push({ schema, usersTable });
+
+			const newYorkers = schema.view('new_yorkers', {
+				id: integer('id').notNull(),
+			}).existing();
+
+			await db.execute(sql`create view ${newYorkers} as select id from ${usersTable}`);
+
+			await db.insert(usersTable).values({ id: 100, name: 'John' });
+
+			const result = await db.select({
+				id: usersTable.id,
+			}).from(usersTable).innerJoin(newYorkers, eq(newYorkers.id, usersTable.id));
+
+			expect(result).toEqual([{ id: 100 }]);
+		});
+
+		test.concurrent('select from raw sql with joins', async ({ db }) => {
+			const result = await db
+				.select({
+					id: sql<number>`users.id`,
+					name: sql<string>`users.name`,
+					userCity: sql<string>`users.city`,
+					cityName: sql<string>`cities.name`,
+				})
+				.from(sql`(select 1 as id, 'John' as name, 'New York' as city) as users`)
+				.leftJoin(sql`(select 1 as id, 'Paris' as name) as cities`, sql`cities.id = users.id`);
+
+			expectTypeOf(result).toEqualTypeOf<{ id: number; name: string; userCity: string; cityName: string }[]>();
+
+			expect(result).toEqual([
+				{ id: 1, name: 'John', userCity: 'New York', cityName: 'Paris' },
+			]);
+		});
+
+		test.concurrent('join on aliased sql from select', async ({ db }) => {
+			const result = await db
+				.select({
+					userId: sql<number>`users.id`.as('userId'),
+					name: sql<string>`users.name`,
+					userCity: sql<string>`users.city`,
+					cityId: sql<number>`cities.id`.as('cityId'),
+					cityName: sql<string>`cities.name`,
+				})
+				.from(sql`(select 1 as id, 'John' as name, 'New York' as city) as users`)
+				.leftJoin(sql`(select 1 as id, 'Paris' as name) as cities`, (cols) => eq(cols.cityId, cols.userId));
+
+			expectTypeOf(result).toEqualTypeOf<
+				{ userId: number; name: string; userCity: string; cityId: number; cityName: string }[]
+			>();
+
+			expect(result).toEqual([
+				{ userId: 1, name: 'John', userCity: 'New York', cityId: 1, cityName: 'Paris' },
+			]);
+		});
+
+		test.concurrent('join on aliased sql from with clause', async ({ db }) => {
+			const users = db.$with('users').as(
+				db.select({
+					id: sql<number>`id`.as('userId'),
+					name: sql<string>`name`.as('userName'),
+					city: sql<string>`city`.as('city'),
+				}).from(
+					sql`(select 1 as id, 'John' as name, 'New York' as city) as users`,
+				),
+			);
+
+			const cities = db.$with('cities').as(
+				db.select({
+					id: sql<number>`id`.as('cityId'),
+					name: sql<string>`name`.as('cityName'),
+				}).from(
+					sql`(select 1 as id, 'Paris' as name) as cities`,
+				),
+			);
+
+			const result = await db
+				.with(users, cities)
+				.select({
+					userId: users.id,
+					name: users.name,
+					userCity: users.city,
+					cityId: cities.id,
+					cityName: cities.name,
+				})
+				.from(users)
+				.leftJoin(cities, (cols) => eq(cols.cityId, cols.userId));
+
+			expectTypeOf(result).toEqualTypeOf<
+				{ userId: number; name: string; userCity: string; cityId: number | null; cityName: string | null }[]
+			>();
+
+			expect(result).toEqual([
+				{ userId: 1, name: 'John', userCity: 'New York', cityId: 1, cityName: 'Paris' },
+			]);
+		});
+
+		test.concurrent('prefixed table', async ({ db, push }) => {
+			const pgTable = pgTableCreator((name) => `myprefix_${name}`);
+
+			const users = pgTable('test_prefixed_table_with_unique_name_86', {
+				id: integer('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			await push({ users });
+
+			await db.insert(users).values({ id: 1, name: 'John' });
+
+			const result = await db.select().from(users);
+
+			expect(result).toEqual([{ id: 1, name: 'John' }]);
+		});
+
+		test.concurrent('select from enum as ts enum', async ({ db, push }) => {
+			enum Muscle {
+				abdominals = 'abdominals',
+				hamstrings = 'hamstrings',
+				adductors = 'adductors',
+				quadriceps = 'quadriceps',
+				biceps = 'biceps',
+				shoulders = 'shoulders',
+				chest = 'chest',
+				middle_back = 'middle_back',
+				calves = 'calves',
+				glutes = 'glutes',
+				lower_back = 'lower_back',
+				lats = 'lats',
+				triceps = 'triceps',
+				traps = 'traps',
+				forearms = 'forearms',
+				neck = 'neck',
+				abductors = 'abductors',
+			}
+
+			enum Force {
+				isometric = 'isometric',
+				isotonic = 'isotonic',
+				isokinetic = 'isokinetic',
+			}
+
+			enum Level {
+				beginner = 'beginner',
+				intermediate = 'intermediate',
+				advanced = 'advanced',
+			}
+
+			enum Mechanic {
+				compound = 'compound',
+				isolation = 'isolation',
+			}
+
+			enum Equipment {
+				barbell = 'barbell',
+				dumbbell = 'dumbbell',
+				bodyweight = 'bodyweight',
+				machine = 'machine',
+				cable = 'cable',
+				kettlebell = 'kettlebell',
+			}
+
+			enum Category {
+				upper_body = 'upper_body',
+				lower_body = 'lower_body',
+				full_body = 'full_body',
+			}
+
+			const muscleEnum = pgEnum('muscle_1', Muscle);
+			const forceEnum = pgEnum('force_1', Force);
+			const levelEnum = pgEnum('level_1', Level);
+			const mechanicEnum = pgEnum('mechanic_1', Mechanic);
+			const equipmentEnum = pgEnum('equipment_1', Equipment);
+			const categoryEnum = pgEnum('category_1', Category);
+
+			const exercises = pgTable('exercises_1', {
+				id: serial('id').primaryKey(),
+				name: varchar('name').notNull(),
+				force: forceEnum('force'),
+				level: levelEnum('level'),
+				mechanic: mechanicEnum('mechanic'),
+				equipment: equipmentEnum('equipment'),
+				instructions: text('instructions'),
+				category: categoryEnum('category'),
+				primaryMuscles: muscleEnum('primary_muscles').array(),
+				secondaryMuscles: muscleEnum('secondary_muscles').array(),
+				createdAt: timestamp('created_at').notNull().default(sql`now()`),
+				updatedAt: timestamp('updated_at').notNull().default(sql`now()`),
+			});
+
+			await push({ muscleEnum, forceEnum, levelEnum, mechanicEnum, equipmentEnum, categoryEnum, exercises });
+
+			await db.insert(exercises).values({
+				name: 'Bench Press',
+				force: Force.isotonic,
+				level: Level.beginner,
+				mechanic: Mechanic.compound,
+				equipment: Equipment.barbell,
+				instructions:
+					'Lie on your back on a flat bench. Grasp the barbell with an overhand grip, slightly wider than shoulder width. Unrack the barbell and hold it over you with your arms locked. Lower the barbell to your chest. Press the barbell back to the starting position.',
+				category: Category.upper_body,
+				primaryMuscles: [Muscle.chest, Muscle.triceps],
+				secondaryMuscles: [Muscle.shoulders, Muscle.traps],
+			});
+
+			const result = await db.select().from(exercises);
+
+			expect(result).toEqual([
+				{
+					id: 1,
+					name: 'Bench Press',
+					force: 'isotonic',
+					level: 'beginner',
+					mechanic: 'compound',
+					equipment: 'barbell',
+					instructions:
+						'Lie on your back on a flat bench. Grasp the barbell with an overhand grip, slightly wider than shoulder width. Unrack the barbell and hold it over you with your arms locked. Lower the barbell to your chest. Press the barbell back to the starting position.',
+					category: 'upper_body',
+					primaryMuscles: ['chest', 'triceps'],
+					secondaryMuscles: ['shoulders', 'traps'],
+					createdAt: result[0]!.createdAt,
+					updatedAt: result[0]!.updatedAt,
+				},
+			]);
+		});
+
+		test.concurrent('select from enum', async ({ db, push }) => {
+			const muscleEnum = pgEnum('muscle_66', [
+				'abdominals',
+				'hamstrings',
+				'adductors',
+				'quadriceps',
+				'biceps',
+				'shoulders',
+				'chest',
+				'middle_back',
+				'calves',
+				'glutes',
+				'lower_back',
+				'lats',
+				'triceps',
+				'traps',
+				'forearms',
+				'neck',
+				'abductors',
+			]);
+
+			const forceEnum = pgEnum('force_66', ['isometric', 'isotonic', 'isokinetic']);
+			const levelEnum = pgEnum('level_66', ['beginner', 'intermediate', 'advanced']);
+			const mechanicEnum = pgEnum('mechanic_66', ['compound', 'isolation']);
+			const equipmentEnum = pgEnum('equipment_66', [
+				'barbell',
+				'dumbbell',
+				'bodyweight',
+				'machine',
+				'cable',
+				'kettlebell',
+			]);
+			const categoryEnum = pgEnum('category_66', ['upper_body', 'lower_body', 'full_body']);
+
+			const exercises = pgTable('exercises_66', {
+				id: serial('id').primaryKey(),
+				name: varchar('name').notNull(),
+				force: forceEnum('force'),
+				level: levelEnum('level'),
+				mechanic: mechanicEnum('mechanic'),
+				equipment: equipmentEnum('equipment'),
+				instructions: text('instructions'),
+				category: categoryEnum('category'),
+				primaryMuscles: muscleEnum('primary_muscles').array(),
+				secondaryMuscles: muscleEnum('secondary_muscles').array(),
+				createdAt: timestamp('created_at').notNull().default(sql`now()`),
+				updatedAt: timestamp('updated_at').notNull().default(sql`now()`),
+			});
+
+			await push({ muscleEnum, forceEnum, levelEnum, mechanicEnum, equipmentEnum, categoryEnum, exercises });
+
+			await db.insert(exercises).values({
+				name: 'Bench Press',
+				force: 'isotonic',
+				level: 'beginner',
+				mechanic: 'compound',
+				equipment: 'barbell',
+				instructions:
+					'Lie on your back on a flat bench. Grasp the barbell with an overhand grip, slightly wider than shoulder width. Unrack the barbell and hold it over you with your arms locked. Lower the barbell to your chest. Press the barbell back to the starting position.',
+				category: 'upper_body',
+				primaryMuscles: ['chest', 'triceps'],
+				secondaryMuscles: ['shoulders', 'traps'],
+			});
+
+			const result = await db.select().from(exercises);
+
+			expect(result).toEqual([
+				{
+					id: 1,
+					name: 'Bench Press',
+					force: 'isotonic',
+					level: 'beginner',
+					mechanic: 'compound',
+					equipment: 'barbell',
+					instructions:
+						'Lie on your back on a flat bench. Grasp the barbell with an overhand grip, slightly wider than shoulder width. Unrack the barbell and hold it over you with your arms locked. Lower the barbell to your chest. Press the barbell back to the starting position.',
+					category: 'upper_body',
+					primaryMuscles: ['chest', 'triceps'],
+					secondaryMuscles: ['shoulders', 'traps'],
+					createdAt: result[0]!.createdAt,
+					updatedAt: result[0]!.updatedAt,
+				},
+			]);
+		});
+
+		test.concurrent('all date and time columns with timezone second case mode date', async ({ db, push }) => {
+			const table = pgTable('all_columns_68', {
+				id: serial('id').primaryKey(),
+				timestamp: timestamp('timestamp_string', { mode: 'date', withTimezone: true, precision: 3 }).notNull(),
+			});
+
+			await push({ table });
+
+			const insertedDate = new Date();
+
+			// 1. Insert date as new date
+			await db.insert(table).values([
+				{ timestamp: insertedDate },
+			]);
+
+			// 2, Select as date and check that timezones are the same
+			// There is no way to check timezone in Date object, as it is always represented internally in UTC
+			const result = await db.select().from(table);
+
+			expect(result).toEqual([{ id: 1, timestamp: insertedDate }]);
+
+			// 3. Compare both dates
+			expect(insertedDate.getTime()).toBe(result[0]?.timestamp.getTime());
+		});
+
+		test.concurrent('all date and time columns with timezone third case mode date', async ({ db, push }) => {
+			const table = pgTable('all_columns_69', {
+				id: serial('id').primaryKey(),
+				timestamp: timestamp('timestamp_string', { mode: 'date', withTimezone: true, precision: 3 }).notNull(),
+			});
+
+			await push({ table });
+
+			const insertedDate = new Date('2022-01-01 20:00:00.123-04'); // used different time zones, internally is still UTC
+			const insertedDate2 = new Date('2022-01-02 04:00:00.123+04'); // They are both the same date in different time zones
+
+			// 1. Insert date as new dates with different time zones
+			await db.insert(table).values([
+				{ timestamp: insertedDate },
+				{ timestamp: insertedDate2 },
+			]);
+
+			// 2, Select and compare both dates
+			const result = await db.select().from(table);
+
+			expect(result[0]?.timestamp.getTime()).toBe(result[1]?.timestamp.getTime());
+		});
+
+		test.concurrent('select from sql', async ({ db, push }) => {
+			const metricEntry = pgTable('metric_entry_71', {
+				id: pgUuid('id').notNull(),
+				createdAt: timestamp('created_at').notNull(),
+			});
+
+			await push({ metricEntry });
+
+			const metricId = randomUUID();
+
+			const intervals = db.$with('intervals').as(
+				db
+					.select({
+						startTime: sql<string>`(date'2023-03-01'+ x * '1 day'::interval)`.as('start_time'),
+						endTime: sql<string>`(date'2023-03-01'+ (x+1) *'1 day'::interval)`.as('end_time'),
+					})
+					.from(sql`generate_series(0, 29, 1) as t(x)`),
+			);
+
+			const func = () =>
+				db
+					.with(intervals)
+					.select({
+						startTime: intervals.startTime,
+						endTime: intervals.endTime,
+						count: sql<number>`count(${metricEntry})`,
+					})
+					.from(metricEntry)
+					.rightJoin(
+						intervals,
+						and(
+							eq(metricEntry.id, metricId),
+							gte(metricEntry.createdAt, intervals.startTime),
+							lt(metricEntry.createdAt, intervals.endTime),
+						),
+					)
+					.groupBy(intervals.startTime, intervals.endTime)
+					.orderBy(asc(intervals.startTime));
+
+			await expect((async () => {
+				func();
+			})()).resolves.not.toThrowError();
+		});
+
+		test.concurrent('timestamp timezone', async ({ db, push }) => {
+			const usersTableWithAndWithoutTimezone = pgTable('users_test_with_and_without_timezone_72', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+				updatedAt: timestamp('updated_at', { withTimezone: false }).notNull().defaultNow(),
+			});
+
+			await push({ usersTableWithAndWithoutTimezone });
+
+			const date = new Date(Date.parse('2020-01-01T00:00:00+04:00'));
+
+			await db.insert(usersTableWithAndWithoutTimezone).values({ name: 'With default times' });
+			await db.insert(usersTableWithAndWithoutTimezone).values({
+				name: 'Without default times',
+				createdAt: date,
+				updatedAt: date,
+			});
+			const users = await db.select().from(usersTableWithAndWithoutTimezone);
+
+			// check that the timestamps are set correctly for default times
+			expect(Math.abs(users[0]!.updatedAt.getTime() - Date.now())).toBeLessThan(2000);
+			expect(Math.abs(users[0]!.createdAt.getTime() - Date.now())).toBeLessThan(2000);
+
+			// check that the timestamps are set correctly for non default times
+			expect(Math.abs(users[1]!.updatedAt.getTime() - date.getTime())).toBeLessThan(2000);
+			expect(Math.abs(users[1]!.createdAt.getTime() - date.getTime())).toBeLessThan(2000);
+		});
+
+		test.concurrent('join subquery with join', async ({ db, push }) => {
+			const internalStaff = pgTable('internal_staff_77', {
+				userId: integer('user_id').notNull(),
+			});
+
+			const customUser = pgTable('custom_user_77', {
+				id: integer('id').notNull(),
+			});
+
+			const ticket = pgTable('ticket_77', {
+				staffId: integer('staff_id').notNull(),
+			});
+
+			await push({ internalStaff, customUser, ticket });
+
+			await db.insert(internalStaff).values({ userId: 1 });
+			await db.insert(customUser).values({ id: 1 });
+			await db.insert(ticket).values({ staffId: 1 });
+
+			const subq = db
+				.select()
+				.from(internalStaff)
+				.leftJoin(customUser, eq(internalStaff.userId, customUser.id))
+				.as('internal_staff');
+
+			const mainQuery = await db
+				.select()
+				.from(ticket)
+				.leftJoin(subq, eq(subq.internal_staff_77.userId, ticket.staffId));
+
+			expect(mainQuery).toEqual([{
+				ticket_77: { staffId: 1 },
+				internal_staff: {
+					internal_staff_77: { userId: 1 },
+					custom_user_77: { id: 1 },
+				},
+			}]);
+		});
+
+		test.concurrent('subquery with view', async ({ db, push }) => {
+			const users = pgTable('users_subquery_view_78', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').notNull(),
+			});
+
+			const newYorkers = pgView('new_yorkers_78').as((qb) => qb.select().from(users).where(eq(users.cityId, 1)));
+
+			await push({ users, newYorkers });
+
+			await db.insert(users).values([
+				{ name: 'John', cityId: 1 },
+				{ name: 'Jane', cityId: 2 },
+				{ name: 'Jack', cityId: 1 },
+				{ name: 'Jill', cityId: 2 },
+			]);
+
+			const sq = db.$with('sq').as(db.select().from(newYorkers));
+			const result = await db.with(sq).select().from(sq);
+
+			expect(result).toEqual([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 3, name: 'Jack', cityId: 1 },
+			]);
+
+			await db.execute(sql`drop view ${newYorkers}`);
+			await db.execute(sql`drop table ${users}`);
+		});
+
+		test.concurrent('join view as subquery', async ({ db, push }) => {
+			const users = pgTable('users_join_view_79', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').notNull(),
+			});
+
+			const newYorkers = pgView('new_yorkers_79').as((qb) => qb.select().from(users).where(eq(users.cityId, 1)));
+
+			await push({ users, newYorkers });
+
+			await db.insert(users).values([
+				{ name: 'John', cityId: 1 },
+				{ name: 'Jane', cityId: 2 },
+				{ name: 'Jack', cityId: 1 },
+				{ name: 'Jill', cityId: 2 },
+			]);
+
+			const sq = db.select().from(newYorkers).as('new_yorkers_sq');
+
+			const result = await db.select().from(users).leftJoin(sq, eq(users.id, sq.id));
+
+			expect(result).toEqual([
+				{
+					users_join_view_79: { id: 1, name: 'John', cityId: 1 },
+					new_yorkers_sq: { id: 1, name: 'John', cityId: 1 },
+				},
+				{
+					users_join_view_79: { id: 2, name: 'Jane', cityId: 2 },
+					new_yorkers_sq: null,
+				},
+				{
+					users_join_view_79: { id: 3, name: 'Jack', cityId: 1 },
+					new_yorkers_sq: { id: 3, name: 'Jack', cityId: 1 },
+				},
+				{
+					users_join_view_79: { id: 4, name: 'Jill', cityId: 2 },
+					new_yorkers_sq: null,
+				},
+			]);
+		});
+
+		test.concurrent('table selection with single table', async ({ db, push }) => {
+			const users = pgTable('users_80', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').notNull(),
+			});
+
+			await push({ users });
+
+			await db.insert(users).values({ name: 'John', cityId: 1 });
+
+			const result = await db.select({ users }).from(users);
+
+			expect(result).toEqual([{ users: { id: 1, name: 'John', cityId: 1 } }]);
+		});
+
+		test.concurrent('set null to jsonb field', async ({ db, push }) => {
+			const users = pgTable('users_81', {
+				id: serial('id').primaryKey(),
+				jsonb: jsonb('jsonb'),
+			});
+
+			await push({ users });
+
+			const result = await db.insert(users).values({ jsonb: null }).returning();
+
+			expect(result).toEqual([{ id: 1, jsonb: null }]);
+		});
+
+		test.concurrent('insert undefined', async ({ db, push }) => {
+			const users = pgTable('users_82', {
+				id: serial('id').primaryKey(),
+				name: text('name'),
+			});
+
+			await push({ users });
+
+			await expect((async () => {
+				await db.insert(users).values({ name: undefined });
+			})()).resolves.not.toThrowError();
+		});
+
+		test.concurrent('update undefined', async ({ db, push }) => {
+			const users = pgTable('users_83', {
+				id: serial('id').primaryKey(),
+				name: text('name'),
+			});
+
+			await push({ users });
+
+			await expect((async () => {
+				await db.update(users).set({ name: undefined });
+			})()).rejects.toThrowError();
+			await expect((async () => {
+				db.update(users).set({ name: undefined });
+			})()).rejects.toThrowError();
+		});
+
+		test.concurrent('array operators', async ({ db, push }) => {
+			const posts = pgTable('posts_84', {
+				id: serial('id').primaryKey(),
+				tags: text('tags').array(),
+			});
+
+			await push({ posts });
+
+			await db.insert(posts).values([{
+				tags: ['ORM'],
+			}, {
+				tags: ['Typescript'],
+			}, {
+				tags: ['Typescript', 'ORM'],
+			}, {
+				tags: ['Typescript', 'Frontend', 'React'],
+			}, {
+				tags: ['Typescript', 'ORM', 'Database', 'Postgres'],
+			}, {
+				tags: ['Java', 'Spring', 'OOP'],
+			}]);
+
+			const contains = await db.select({ id: posts.id }).from(posts)
+				.where(arrayContains(posts.tags, ['Typescript', 'ORM']));
+			const contained = await db.select({ id: posts.id }).from(posts)
+				.where(arrayContained(posts.tags, ['Typescript', 'ORM']));
+			const overlaps = await db.select({ id: posts.id }).from(posts)
+				.where(arrayOverlaps(posts.tags, ['Typescript', 'ORM']));
+			const withSubQuery = await db.select({ id: posts.id }).from(posts)
+				.where(arrayContains(
+					posts.tags,
+					db.select({ tags: posts.tags }).from(posts).where(eq(posts.id, 1)),
+				));
+
+			expect(contains).toEqual([{ id: 3 }, { id: 5 }]);
+			expect(contained).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }]);
+			expect(overlaps).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
+			expect(withSubQuery).toEqual([{ id: 1 }, { id: 3 }, { id: 5 }]);
+		});
+
+		test.concurrent('set operations (union) from query builder with subquery', async ({ db, push }) => {
+			const cities2Table = pgTable('cities2_setop_1', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_setop_1', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => cities2Table.id),
+			});
+
+			await push({ cities2Table, users2Table });
+
+			await db.insert(cities2Table).values([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await db.insert(users2Table).values([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 2, name: 'Jane', cityId: 2 },
+				{ id: 3, name: 'Jack', cityId: 3 },
+				{ id: 4, name: 'Peter', cityId: 3 },
+				{ id: 5, name: 'Ben', cityId: 2 },
+				{ id: 6, name: 'Jill', cityId: 1 },
+				{ id: 7, name: 'Mary', cityId: 2 },
+				{ id: 8, name: 'Sally', cityId: 1 },
+			]);
+
+			const sq = db
+				.select({ id: users2Table.id, name: users2Table.name })
+				.from(users2Table).as('sq');
+
+			const result = await db
+				.select({ id: cities2Table.id, name: cities2Table.name })
+				.from(cities2Table).union(
+					db.select().from(sq),
+				).orderBy(asc(sql`name`)).limit(2).offset(1);
+
+			expect(result).toHaveLength(2);
+
+			expect(result).toEqual([
+				{ id: 3, name: 'Jack' },
+				{ id: 2, name: 'Jane' },
+			]);
+
+			await expect((async () => {
+				db
+					.select({ id: cities2Table.id, name: cities2Table.name, name2: users2Table.name })
+					.from(cities2Table).union(
+						// @ts-expect-error
+						db
+							.select({ id: users2Table.id, name: users2Table.name })
+							.from(users2Table),
+					).orderBy(asc(sql`name`));
+			})()).rejects.toThrowError();
+		});
+
+		test.concurrent('set operations (union) as function', async ({ db, push }) => {
+			const cities2Table = pgTable('cities2_setop_2', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_setop_2', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => cities2Table.id),
+			});
+
+			await push({ cities2Table, users2Table });
+
+			await db.insert(cities2Table).values([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await db.insert(users2Table).values([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 2, name: 'Jane', cityId: 2 },
+				{ id: 3, name: 'Jack', cityId: 3 },
+				{ id: 4, name: 'Peter', cityId: 3 },
+				{ id: 5, name: 'Ben', cityId: 2 },
+				{ id: 6, name: 'Jill', cityId: 1 },
+				{ id: 7, name: 'Mary', cityId: 2 },
+				{ id: 8, name: 'Sally', cityId: 1 },
+			]);
+
+			const result = await union(
+				db
+					.select({ id: cities2Table.id, name: cities2Table.name })
+					.from(cities2Table).where(eq(cities2Table.id, 1)),
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table).where(eq(users2Table.id, 1)),
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table).where(eq(users2Table.id, 1)),
+			).orderBy(asc(sql`name`)).limit(1).offset(1);
+
+			expect(result).toHaveLength(1);
+
+			expect(result).toEqual([
+				{ id: 1, name: 'New York' },
+			]);
+
+			await expect((async () => {
+				union(
+					db
+						.select({ name: cities2Table.name, id: cities2Table.id })
+						.from(cities2Table).where(eq(cities2Table.id, 1)),
+					db
+						.select({ id: users2Table.id, name: users2Table.name })
+						.from(users2Table).where(eq(users2Table.id, 1)),
+					db
+						.select({ id: users2Table.id, name: users2Table.name })
+						.from(users2Table).where(eq(users2Table.id, 1)),
+				);
+			})()).rejects.toThrowError();
+		});
+
+		test.concurrent('set operations (union all) from query builder', async ({ db, push }) => {
+			const cities2Table = pgTable('cities2_setop_3', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_setop_3', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => cities2Table.id),
+			});
+
+			await push({ cities2Table, users2Table });
+
+			await db.insert(cities2Table).values([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await db.insert(users2Table).values([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 2, name: 'Jane', cityId: 2 },
+				{ id: 3, name: 'Jack', cityId: 3 },
+				{ id: 4, name: 'Peter', cityId: 3 },
+				{ id: 5, name: 'Ben', cityId: 2 },
+				{ id: 6, name: 'Jill', cityId: 1 },
+				{ id: 7, name: 'Mary', cityId: 2 },
+				{ id: 8, name: 'Sally', cityId: 1 },
+			]);
+
+			const result = await db
+				.select({ id: cities2Table.id, name: cities2Table.name })
+				.from(cities2Table).limit(2).unionAll(
+					db
+						.select({ id: cities2Table.id, name: cities2Table.name })
+						.from(cities2Table).limit(2),
+				).orderBy(asc(sql`id`));
+
+			expect(result).toHaveLength(4);
+
+			expect(result).toEqual([
+				{ id: 1, name: 'New York' },
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 2, name: 'London' },
+			]);
+
+			await expect((async () => {
+				db
+					.select({ id: cities2Table.id, name: cities2Table.name })
+					.from(cities2Table).limit(2).unionAll(
+						db
+							.select({ name: cities2Table.name, id: cities2Table.id })
+							.from(cities2Table).limit(2),
+					).orderBy(asc(sql`id`));
+			})()).rejects.toThrowError();
+		});
+
+		test.concurrent('set operations (union all) as function', async ({ db, push }) => {
+			const cities2Table = pgTable('cities2_setop_4', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_setop_4', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => cities2Table.id),
+			});
+
+			await push({ cities2Table, users2Table });
+
+			await db.insert(cities2Table).values([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await db.insert(users2Table).values([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 2, name: 'Jane', cityId: 2 },
+				{ id: 3, name: 'Jack', cityId: 3 },
+				{ id: 4, name: 'Peter', cityId: 3 },
+				{ id: 5, name: 'Ben', cityId: 2 },
+				{ id: 6, name: 'Jill', cityId: 1 },
+				{ id: 7, name: 'Mary', cityId: 2 },
+				{ id: 8, name: 'Sally', cityId: 1 },
+			]);
+
+			const result = await unionAll(
+				db
+					.select({ id: cities2Table.id, name: cities2Table.name })
+					.from(cities2Table).where(eq(cities2Table.id, 1)),
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table).where(eq(users2Table.id, 1)),
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table).where(eq(users2Table.id, 1)),
+			);
+
+			expect(result).toHaveLength(3);
+
+			expect(result).toEqual([
+				{ id: 1, name: 'New York' },
+				{ id: 1, name: 'John' },
+				{ id: 1, name: 'John' },
+			]);
+
+			await expect((async () => {
+				unionAll(
+					db
+						.select({ id: cities2Table.id, name: cities2Table.name })
+						.from(cities2Table).where(eq(cities2Table.id, 1)),
+					db
+						.select({ name: users2Table.name, id: users2Table.id })
+						.from(users2Table).where(eq(users2Table.id, 1)),
+					db
+						.select({ id: users2Table.id, name: users2Table.name })
+						.from(users2Table).where(eq(users2Table.id, 1)),
+				);
+			})()).rejects.toThrowError();
+		});
+
+		test.concurrent('set operations (intersect) from query builder', async ({ db, push }) => {
+			const cities2Table = pgTable('cities2_setop_5', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_setop_5', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => cities2Table.id),
+			});
+
+			await push({ cities2Table, users2Table });
+
+			await db.insert(cities2Table).values([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await db.insert(users2Table).values([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 2, name: 'Jane', cityId: 2 },
+				{ id: 3, name: 'Jack', cityId: 3 },
+				{ id: 4, name: 'Peter', cityId: 3 },
+				{ id: 5, name: 'Ben', cityId: 2 },
+				{ id: 6, name: 'Jill', cityId: 1 },
+				{ id: 7, name: 'Mary', cityId: 2 },
+				{ id: 8, name: 'Sally', cityId: 1 },
+			]);
+
+			const result = await db
+				.select({ id: cities2Table.id, name: cities2Table.name })
+				.from(cities2Table).intersect(
+					db
+						.select({ id: cities2Table.id, name: cities2Table.name })
+						.from(cities2Table).where(gt(cities2Table.id, 1)),
+				).orderBy(asc(sql`name`));
+
+			expect(result).toHaveLength(2);
+
+			expect(result).toEqual([
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await expect((async () => {
+				db
+					.select({ id: cities2Table.id, name: cities2Table.name })
+					.from(cities2Table).intersect(
+						// @ts-expect-error
+						db
+							.select({ id: cities2Table.id, name: cities2Table.name, id2: cities2Table.id })
+							.from(cities2Table).where(gt(cities2Table.id, 1)),
+					).orderBy(asc(sql`name`));
+			})()).rejects.toThrowError();
+		});
+
+		test.concurrent('set operations (intersect) as function', async ({ db, push }) => {
+			const cities2Table = pgTable('cities2_setop_6', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_setop_6', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => cities2Table.id),
+			});
+
+			await push({ cities2Table, users2Table });
+
+			await db.insert(cities2Table).values([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await db.insert(users2Table).values([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 2, name: 'Jane', cityId: 2 },
+				{ id: 3, name: 'Jack', cityId: 3 },
+				{ id: 4, name: 'Peter', cityId: 3 },
+				{ id: 5, name: 'Ben', cityId: 2 },
+				{ id: 6, name: 'Jill', cityId: 1 },
+				{ id: 7, name: 'Mary', cityId: 2 },
+				{ id: 8, name: 'Sally', cityId: 1 },
+			]);
+
+			const result = await intersect(
+				db
+					.select({ id: cities2Table.id, name: cities2Table.name })
+					.from(cities2Table).where(eq(cities2Table.id, 1)),
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table).where(eq(users2Table.id, 1)),
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table).where(eq(users2Table.id, 1)),
+			);
+
+			expect(result).toHaveLength(0);
+
+			expect(result).toEqual([]);
+
+			await expect((async () => {
+				intersect(
+					db
+						.select({ id: cities2Table.id, name: cities2Table.name })
+						.from(cities2Table).where(eq(cities2Table.id, 1)),
+					db
+						.select({ id: users2Table.id, name: users2Table.name })
+						.from(users2Table).where(eq(users2Table.id, 1)),
+					db
+						.select({ name: users2Table.name, id: users2Table.id })
+						.from(users2Table).where(eq(users2Table.id, 1)),
+				);
+			})()).rejects.toThrowError();
+		});
+
+		test.concurrent('set operations (intersect all) from query builder', async ({ db, push }) => {
+			const cities2Table = pgTable('cities2_setop_7', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_setop_7', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => cities2Table.id),
+			});
+
+			await push({ cities2Table, users2Table });
+
+			await db.insert(cities2Table).values([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await db.insert(users2Table).values([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 2, name: 'Jane', cityId: 2 },
+				{ id: 3, name: 'Jack', cityId: 3 },
+				{ id: 4, name: 'Peter', cityId: 3 },
+				{ id: 5, name: 'Ben', cityId: 2 },
+				{ id: 6, name: 'Jill', cityId: 1 },
+				{ id: 7, name: 'Mary', cityId: 2 },
+				{ id: 8, name: 'Sally', cityId: 1 },
+			]);
+
+			const result = await db
+				.select({ id: cities2Table.id, name: cities2Table.name })
+				.from(cities2Table).limit(2).intersectAll(
+					db
+						.select({ id: cities2Table.id, name: cities2Table.name })
+						.from(cities2Table).limit(2),
+				).orderBy(asc(sql`id`));
+
+			expect(result).toHaveLength(2);
+
+			expect(result).toEqual([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+			]);
+
+			await expect((async () => {
+				db
+					.select({ id: cities2Table.id, name: cities2Table.name })
+					.from(cities2Table).limit(2).intersectAll(
+						db
+							.select({ name: users2Table.name, id: users2Table.id })
+							.from(cities2Table).limit(2),
+					).orderBy(asc(sql`id`));
+			})()).rejects.toThrowError();
+		});
+
+		test.concurrent('set operations (intersect all) as function', async ({ db, push }) => {
+			const cities2Table = pgTable('cities2_setop_8', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_setop_8', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => cities2Table.id),
+			});
+
+			await push({ cities2Table, users2Table });
+
+			await db.insert(cities2Table).values([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await db.insert(users2Table).values([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 2, name: 'Jane', cityId: 2 },
+				{ id: 3, name: 'Jack', cityId: 3 },
+				{ id: 4, name: 'Peter', cityId: 3 },
+				{ id: 5, name: 'Ben', cityId: 2 },
+				{ id: 6, name: 'Jill', cityId: 1 },
+				{ id: 7, name: 'Mary', cityId: 2 },
+				{ id: 8, name: 'Sally', cityId: 1 },
+			]);
+
+			const result = await intersectAll(
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table).where(eq(users2Table.id, 1)),
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table).where(eq(users2Table.id, 1)),
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table).where(eq(users2Table.id, 1)),
+			);
+
+			expect(result).toHaveLength(1);
+
+			expect(result).toEqual([
+				{ id: 1, name: 'John' },
+			]);
+
+			await expect((async () => {
+				intersectAll(
+					db
+						.select({ id: users2Table.id, name: users2Table.name })
+						.from(users2Table).where(eq(users2Table.id, 1)),
+					db
+						.select({ name: users2Table.name, id: users2Table.id })
+						.from(users2Table).where(eq(users2Table.id, 1)),
+					db
+						.select({ id: users2Table.id, name: users2Table.name })
+						.from(users2Table).where(eq(users2Table.id, 1)),
+				);
+			})()).rejects.toThrowError();
+		});
+
+		test.concurrent('set operations (except) from query builder', async ({ db, push }) => {
+			const cities2Table = pgTable('cities2_setop_9', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_setop_9', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => cities2Table.id),
+			});
+
+			await push({ cities2Table, users2Table });
+
+			await db.insert(cities2Table).values([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await db.insert(users2Table).values([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 2, name: 'Jane', cityId: 2 },
+				{ id: 3, name: 'Jack', cityId: 3 },
+				{ id: 4, name: 'Peter', cityId: 3 },
+				{ id: 5, name: 'Ben', cityId: 2 },
+				{ id: 6, name: 'Jill', cityId: 1 },
+				{ id: 7, name: 'Mary', cityId: 2 },
+				{ id: 8, name: 'Sally', cityId: 1 },
+			]);
+
+			const result = await db
+				.select()
+				.from(cities2Table).except(
+					db
+						.select()
+						.from(cities2Table).where(gt(cities2Table.id, 1)),
+				);
+
+			expect(result).toHaveLength(1);
+
+			expect(result).toEqual([
+				{ id: 1, name: 'New York' },
+			]);
+
+			await expect((async () => {
+				db
+					.select()
+					.from(cities2Table).except(
+						db
+							.select({ name: users2Table.name, id: users2Table.id })
+							.from(cities2Table).where(gt(cities2Table.id, 1)),
+					);
+			})()).rejects.toThrowError();
+		});
+
+		test.concurrent('set operations (except) as function', async ({ db, push }) => {
+			const cities2Table = pgTable('cities2_setop_10', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_setop_10', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => cities2Table.id),
+			});
+
+			await push({ cities2Table, users2Table });
+
+			await db.insert(cities2Table).values([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await db.insert(users2Table).values([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 2, name: 'Jane', cityId: 2 },
+				{ id: 3, name: 'Jack', cityId: 3 },
+				{ id: 4, name: 'Peter', cityId: 3 },
+				{ id: 5, name: 'Ben', cityId: 2 },
+				{ id: 6, name: 'Jill', cityId: 1 },
+				{ id: 7, name: 'Mary', cityId: 2 },
+				{ id: 8, name: 'Sally', cityId: 1 },
+			]);
+
+			const result = await except(
+				db
+					.select({ id: cities2Table.id, name: cities2Table.name })
+					.from(cities2Table),
+				db
+					.select({ id: cities2Table.id, name: cities2Table.name })
+					.from(cities2Table).where(eq(cities2Table.id, 1)),
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table).where(eq(users2Table.id, 1)),
+			).orderBy(asc(sql`id`));
+
+			expect(result).toHaveLength(2);
+
+			expect(result).toEqual([
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await expect((async () => {
+				except(
+					db
+						.select({ id: cities2Table.id, name: cities2Table.name })
+						.from(cities2Table),
+					db
+						.select({ name: users2Table.name, id: users2Table.id })
+						.from(cities2Table).where(eq(cities2Table.id, 1)),
+					db
+						.select({ id: users2Table.id, name: users2Table.name })
+						.from(users2Table).where(eq(users2Table.id, 1)),
+				).orderBy(asc(sql`id`));
+			})()).rejects.toThrowError();
+		});
+
+		test.concurrent('set operations (except all) from query builder', async ({ db, push }) => {
+			const cities2Table = pgTable('cities2_setop_11', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_setop_11', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => cities2Table.id),
+			});
+
+			await push({ cities2Table, users2Table });
+
+			await db.insert(cities2Table).values([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await db.insert(users2Table).values([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 2, name: 'Jane', cityId: 2 },
+				{ id: 3, name: 'Jack', cityId: 3 },
+				{ id: 4, name: 'Peter', cityId: 3 },
+				{ id: 5, name: 'Ben', cityId: 2 },
+				{ id: 6, name: 'Jill', cityId: 1 },
+				{ id: 7, name: 'Mary', cityId: 2 },
+				{ id: 8, name: 'Sally', cityId: 1 },
+			]);
+
+			const result = await db
+				.select()
+				.from(cities2Table).exceptAll(
+					db
+						.select({ id: cities2Table.id, name: cities2Table.name })
+						.from(cities2Table).where(eq(cities2Table.id, 1)),
+				).orderBy(asc(sql`id`));
+
+			expect(result).toHaveLength(2);
+
+			expect(result).toEqual([
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await expect((async () => {
+				db
+					.select({ name: cities2Table.name, id: cities2Table.id })
+					.from(cities2Table).exceptAll(
+						db
+							.select({ id: cities2Table.id, name: cities2Table.name })
+							.from(cities2Table).where(eq(cities2Table.id, 1)),
+					).orderBy(asc(sql`id`));
+			})()).rejects.toThrowError();
+		});
+
+		test.concurrent('set operations (except all) as function', async ({ db, push }) => {
+			const cities2Table = pgTable('cities2_setop_12', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+			});
+
+			const users2Table = pgTable('users2_setop_12', {
+				id: serial('id').primaryKey(),
+				name: text('name').notNull(),
+				cityId: integer('city_id').references(() => cities2Table.id),
+			});
+
+			await push({ cities2Table, users2Table });
+
+			await db.insert(cities2Table).values([
+				{ id: 1, name: 'New York' },
+				{ id: 2, name: 'London' },
+				{ id: 3, name: 'Tampa' },
+			]);
+
+			await db.insert(users2Table).values([
+				{ id: 1, name: 'John', cityId: 1 },
+				{ id: 2, name: 'Jane', cityId: 2 },
+				{ id: 3, name: 'Jack', cityId: 3 },
+				{ id: 4, name: 'Peter', cityId: 3 },
+				{ id: 5, name: 'Ben', cityId: 2 },
+				{ id: 6, name: 'Jill', cityId: 1 },
+				{ id: 7, name: 'Mary', cityId: 2 },
+				{ id: 8, name: 'Sally', cityId: 1 },
+			]);
+
+			const result = await exceptAll(
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table),
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table).where(gt(users2Table.id, 7)),
+				db
+					.select({ id: users2Table.id, name: users2Table.name })
+					.from(users2Table).where(eq(users2Table.id, 1)),
+			).orderBy(asc(sql`id`)).limit(5).offset(2);
+
+			expect(result).toHaveLength(4);
+
+			expect(result).toEqual([
+				{ id: 4, name: 'Peter' },
+				{ id: 5, name: 'Ben' },
+				{ id: 6, name: 'Jill' },
+				{ id: 7, name: 'Mary' },
+			]);
+
+			await expect((async () => {
+				exceptAll(
+					db
+						.select({ name: users2Table.name, id: users2Table.id })
+						.from(users2Table),
+					db
+						.select({ id: users2Table.id, name: users2Table.name })
+						.from(users2Table).where(gt(users2Table.id, 7)),
+					db
+						.select({ id: users2Table.id, name: users2Table.name })
+						.from(users2Table).where(eq(users2Table.id, 1)),
+				).orderBy(asc(sql`id`));
+			})()).rejects.toThrowError();
+		});
+	});
+
+	describe('transactions', () => {
+		test('transaction', async ({ db, push }) => {
+			const users = pgTable('users_transactions', {
+				id: serial('id').primaryKey(),
+				balance: integer('balance').notNull(),
+			});
+			const products = pgTable('products_transactions', {
+				id: serial('id').primaryKey(),
+				price: integer('price').notNull(),
+				stock: integer('stock').notNull(),
+			});
+
+			await push({ users, products });
+
+			const [user] = await db.insert(users).values({ balance: 100 }).returning();
+			const [product] = await db.insert(products).values({ price: 10, stock: 10 }).returning();
+
+			await db.transaction(async (tx) => {
+				await tx.update(users).set({ balance: user!.balance - product!.price }).where(eq(users.id, user!.id));
+				await tx.update(products).set({ stock: product!.stock - 1 }).where(eq(products.id, product!.id));
+			});
+
+			expect(await db.select().from(users)).toEqual([{ id: 1, balance: 90 }]);
+			expect(await db.select().from(products)).toEqual([{ id: 1, price: 10, stock: 9 }]);
+		});
+
+		test('transaction rollback', async ({ db, push }) => {
+			const users = pgTable('users_transactions_rollback', {
+				id: serial('id').primaryKey(),
+				balance: integer('balance').notNull(),
+			});
+
+			await push({ users });
+
+			await expect(db.transaction(async (tx) => {
+				await tx.insert(users).values({ balance: 100 });
+				tx.rollback();
+			})).rejects.toThrowError(TransactionRollbackError);
+
+			expect(await db.select().from(users)).toEqual([]);
+		});
+
+		test('nested transaction', async ({ db, push }) => {
+			const users = pgTable('users_nested_transactions', {
+				id: serial('id').primaryKey(),
+				balance: integer('balance').notNull(),
+			});
+
+			await push({ users });
+
+			await db.transaction(async (tx) => {
+				await tx.insert(users).values({ balance: 100 });
+
+				await tx.transaction(async (tx) => {
+					await tx.update(users).set({ balance: 200 });
+				});
+			});
+
+			expect(await db.select().from(users)).toEqual([{ id: 1, balance: 200 }]);
+		});
+
+		test('nested transaction rollback', async ({ db, push }) => {
+			const users = pgTable('users_nested_transactions_rollback', {
+				id: serial('id').primaryKey(),
+				balance: integer('balance').notNull(),
+			});
+
+			await push({ users });
+
+			await db.transaction(async (tx) => {
+				await tx.insert(users).values({ balance: 100 });
+
+				await expect(tx.transaction(async (tx) => {
+					await tx.update(users).set({ balance: 200 });
+					tx.rollback();
+				})).rejects.toThrowError(TransactionRollbackError);
+			});
+
+			expect(await db.select().from(users)).toEqual([{ id: 1, balance: 100 }]);
+		});
 	});
 
 	describe('transaction config', () => {

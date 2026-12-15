@@ -15,7 +15,7 @@
 // string; date, time and numeric as server text; timestamp(tz) as ISO text with '+00:00'; timetz without its
 // offset; money without its currency sign; json/jsonb as unparsed text; bytea as bytes; arrays element by
 // element. The same SQLSTATEs map to the same error kinds, and the same column types are unsupported.
-// test/integration/compat-prisma7.test.ts runs both adapters side by side.
+// test/integration/compat.test.ts runs both adapters side by side.
 import { addBrand } from '../brand.ts';
 import { RESULT_FIELDS, resultFields } from '../connection.ts';
 import { parseArrayLiteral } from '../decode.ts';
@@ -502,19 +502,22 @@ export class PrismaPgAdapter extends PrismaPgQueryable {
 	}
 }
 
+export type PrismaPgConfig = Omit<PoolConfig, 'int8' | 'temporal' | 'textValues' | 'jsonBigints'>;
+
 /** The driver adapter factory for `new PrismaClient({ adapter })`, in place of @prisma/adapter-pg's PrismaPg.
  *  Takes a connection string or a pool config: the pool decodes values the way Prisma expects, so it is
- *  always one this factory creates. */
+ *  always one this factory creates. A decoder in the config's `types` replaces Prisma's for its type. */
 export class PrismaPg {
 	readonly provider = 'postgres';
 	readonly adapterName = ADAPTER_NAME;
 	#config: PoolConfig;
 	#options: PrismaPgOptions | undefined;
 
-	constructor(config: string | PoolConfig, options?: PrismaPgOptions) {
-		const c = typeof config === 'string' ? { url: config } : config;
-		// RESULT_FIELDS: results carry the column descriptions, from which queryRaw reports column types
-		this.#config = { ...c, int8: 'string', types: { ...c.types, ...DECODERS }, [RESULT_FIELDS]: true } as PoolConfig;
+	constructor(config: string | PrismaPgConfig, options?: PrismaPgOptions) {
+		const c: PoolConfig = typeof config === 'string' ? { url: config } : config;
+		// RESULT_FIELDS: results carry the column descriptions, from which queryRaw reports column types. A decoder
+		// of the caller's own in `types` wins over the one that reads a type the way Prisma does: it was asked for.
+		this.#config = { ...c, int8: 'string', types: { ...DECODERS, ...c.types }, [RESULT_FIELDS]: true } as PoolConfig;
 		this.#options = options;
 	}
 

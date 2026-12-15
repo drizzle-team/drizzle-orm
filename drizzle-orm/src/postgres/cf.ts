@@ -1,4 +1,4 @@
-import { createPool, type Pool, type PoolConfig } from '#postgres/cf';
+import { type CfPoolConfig as PoolConfig, createPool, type Pool } from '#postgres/cf';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { construct, type PostgresDatabase } from './driver-core.ts';
 import type { PostgresClient } from './session.ts';

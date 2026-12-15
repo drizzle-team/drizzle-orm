@@ -1,4 +1,4 @@
-import { createPool, type Pool, type PoolConfig } from '#postgres/deno';
+import { createPool, type DenoPoolConfig as PoolConfig, type Pool } from '#postgres/deno';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { construct, type PostgresDatabase } from './driver-core.ts';
 import type { PostgresClient } from './session.ts';

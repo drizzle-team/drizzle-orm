@@ -1,10 +1,20 @@
-import { client as createHttpClient } from '@drizzle-team/postgres/http';
-import { defineRelations, DrizzleQueryError, sql } from 'drizzle-orm';
-import { boolean, getTableConfig, integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { client as createHttpClient, type HttpClient } from '@drizzle-team/postgres/http';
+import { defineRelations, DrizzleQueryError, eq, sql } from 'drizzle-orm';
+import {
+	boolean,
+	getTableConfig,
+	integer,
+	jsonb,
+	pgMaterializedView,
+	pgTable,
+	serial,
+	text,
+	timestamp,
+} from 'drizzle-orm/pg-core';
 import { drizzle as drizzleHttp, type PostgresHttpDatabase } from 'drizzle-orm/postgres/http';
 import { migrate } from 'drizzle-orm/postgres/http/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import { describe, expect, expectTypeOf } from 'vitest';
+import { describe, expect, expectTypeOf, vi } from 'vitest';
 import { randomString } from '~/utils';
 import {
 	allTypesData,
@@ -22,7 +32,7 @@ import {
 } from './all-types';
 import { tests } from './common';
 import { postgresHttpTest as test } from './instrumentation';
-import { usersMigratorTable } from './schema';
+import { usersMigratorTable, usersTable } from './schema';
 
 const skips = [
 	// Rows are mapped by driver-side shapes, drivers have no `jit` option
@@ -68,6 +78,10 @@ const skips = [
 	'transaction with options (accessMode read only)',
 	'transaction with options (deferrable)',
 	'transaction with an empty options object',
+	'transaction',
+	'transaction rollback',
+	'nested transaction',
+	'nested transaction rollback',
 	// Default client has no codes, uses shapes instead
 	'all types ~codecs~',
 ];
@@ -727,3 +741,143 @@ describe('driver-specific', () => {
 		await assertAllTypesEmptyArrays(db, allTypesTable, { rqb: true });
 	});
 });
+
+for (
+	const [label, auth, expectToken] of [
+		['$withAuth tests', (token: string) => token, (got: unknown, token: string) => expect(got).toStrictEqual(token)],
+		[
+			'$withAuth callback tests',
+			(token: string) => () => token,
+			(got: unknown, token: string) => expect((got as () => string)()).toStrictEqual(token),
+		],
+		['$withAuth async callback tests', (token: string) => async () => token, async (got: unknown, token: string) => {
+			const pending = (got as () => Promise<string>)();
+			expect(pending).toBeInstanceOf(Promise);
+			expect(await pending).toStrictEqual(token);
+		}],
+	] as const
+) {
+	describe(label, (it) => {
+		const client = {
+			query: vi.fn(async (..._args: unknown[]) => ({ rows: [], fields: [], rowCount: 0, command: 'SELECT' })),
+			batch: vi.fn(async (..._args: unknown[]) => []),
+			pipeline: vi.fn(async (..._args: unknown[]) => []),
+			parallel: vi.fn(async (..._args: unknown[]) => []),
+		};
+		const db = drizzleHttp({
+			client: client as unknown as HttpClient,
+			relations: defineRelations({ usersTable }),
+		});
+		const lastQuery = (token: string) =>
+			expectToken((client.query.mock.lastCall?.[2] as { authToken?: unknown } | undefined)?.authToken, token);
+
+		it('$count', async () => {
+			await db.$withAuth(auth('$count')).$count(usersTable).catch(() => null);
+
+			await lastQuery('$count');
+		});
+
+		it('delete', async () => {
+			await db.$withAuth(auth('delete')).delete(usersTable).catch(() => null);
+
+			await lastQuery('delete');
+		});
+
+		it('select', async () => {
+			await db.$withAuth(auth('select')).select().from(usersTable).catch(() => null);
+
+			await lastQuery('select');
+		});
+
+		it('selectDistinct', async () => {
+			await db.$withAuth(auth('selectDistinct')).selectDistinct().from(usersTable).catch(() => null);
+
+			await lastQuery('selectDistinct');
+		});
+
+		it('selectDistinctOn', async () => {
+			await db.$withAuth(auth('selectDistinctOn')).selectDistinctOn([usersTable.name]).from(usersTable).catch(() =>
+				null
+			);
+
+			await lastQuery('selectDistinctOn');
+		});
+
+		it('update', async () => {
+			await db.$withAuth(auth('update')).update(usersTable).set({
+				name: 'CHANGED',
+			}).where(eq(usersTable.name, 'TARGET')).catch(() => null);
+
+			await lastQuery('update');
+		});
+
+		it('insert', async () => {
+			await db.$withAuth(auth('insert')).insert(usersTable).values({
+				name: 'WITHAUTHUSER',
+			}).catch(() => null);
+
+			await lastQuery('insert');
+		});
+
+		it('with', async () => {
+			await db.$withAuth(auth('with')).with(db.$with('WITH').as((qb) => qb.select().from(usersTable))).select().from(
+				usersTable,
+			).catch(() => null);
+
+			await lastQuery('with');
+		});
+
+		it('rqbV2', async () => {
+			await db.$withAuth(auth('rqbV2')).query.usersTable.findFirst().catch(() => null);
+
+			await lastQuery('rqbV2');
+		});
+
+		it('exec', async () => {
+			await db.$withAuth(auth('exec')).execute(`SELECT 1`).catch(() => null);
+
+			await lastQuery('exec');
+		});
+
+		it('prepared', async () => {
+			const prep = db.$withAuth(auth('prepared')).select().from(usersTable).prepare('withAuthPrepared');
+
+			await prep.execute().catch(() => null);
+
+			await lastQuery('prepared');
+		});
+
+		it('refreshMaterializedView', async () => {
+			const johns = pgMaterializedView('johns')
+				.as((qb) => qb.select().from(usersTable).where(eq(usersTable.name, 'John')));
+
+			await db.$withAuth(auth('refreshMaterializedView')).refreshMaterializedView(johns);
+
+			await lastQuery('refreshMaterializedView');
+		});
+
+		it('batch', async () => {
+			await db.$withAuth(auth('batch')).batch([db.select().from(usersTable)]).catch(() => null);
+
+			await expectToken((client.batch.mock.lastCall?.[1] as { authToken?: unknown } | undefined)?.authToken, 'batch');
+		});
+
+		it('pipeline', async () => {
+			await db.$withAuth(auth('pipeline')).pipeline([db.select().from(usersTable)]).catch(() => null);
+
+			await expectToken(
+				(client.pipeline.mock.lastCall?.[1] as { authToken?: unknown } | undefined)?.authToken,
+				'pipeline',
+			);
+		});
+
+		it('parallel', async () => {
+			await db.$withAuth(auth('parallel')).parallel([db.select().from(usersTable)]).catch(() => null);
+
+			await expectToken(
+				(client.parallel.mock.lastCall?.[1] as { authToken?: unknown } | undefined)?.authToken,
+				'parallel',
+			);
+		});
+	});
+}

@@ -90,27 +90,27 @@ export interface DrizzlePostgresClient extends Client.Base {
 		columns: BulkColumns,
 		rows: BulkRows,
 		options?: BulkInsertOptions<R>,
-	) => Effect.Effect<QueryResult<never>, BulkError, R>;
+	) => Effect.Effect<QueryResult<unknown>, BulkError, R>;
 	/** Connection.bulkUpdate as an Effect, with the connection and transaction rules of bulkInsert. */
 	readonly bulkUpdate: <R = never>(
 		table: string,
 		columns: BulkColumns,
 		rows: BulkRows,
 		options: BulkUpdateOptions<R>,
-	) => Effect.Effect<QueryResult<never>, BulkError, R>;
+	) => Effect.Effect<QueryResult<unknown>, BulkError, R>;
 	/** Connection.copyMany as an Effect, with the connection and transaction rules of bulkInsert. */
 	readonly copyMany: <R = never>(
 		table: string,
 		columns: BulkColumns,
 		rows: BulkRows,
 		options?: CopyManyOptions<R>,
-	) => Effect.Effect<QueryResult<never>, BulkError, R>;
+	) => Effect.Effect<QueryResult<unknown>, BulkError, R>;
 	/** COPY … FROM STDIN with the COPY payload read from a Stream. An interrupt or a failed source sends
 	 *  CopyFail, so no rows from the COPY remain. */
 	readonly copyFrom: <E, R>(
 		sql: string,
 		source: Stream.Stream<Uint8Array | string, E, R>,
-	) => Effect.Effect<QueryResult<never>, SqlError | E, R>;
+	) => Effect.Effect<QueryResult<unknown>, SqlError | E, R>;
 	/** COPY … TO STDOUT as a Stream of raw bytes. Closing the Stream early cancels the COPY on the server,
 	 *  except inside a transaction, where the rest of the COPY is read and dropped. */
 	readonly copyTo: (sql: string, options?: { readonly highWaterMark?: number }) => Stream.Stream<Uint8Array, SqlError>;
@@ -201,6 +201,8 @@ export const DrizzlePostgresClient = Context.Service<DrizzlePostgresClient, Driz
 /** Effect-style names and types, as in @effect/sql-pg, plus the Drizzle Postgres settings that have no Effect equivalent. */
 export interface DrizzlePostgresClientConfig {
 	readonly url?: Redacted.Redacted | undefined;
+	/** Alias for `url`. Setting both throws. */
+	readonly connectionString?: Redacted.Redacted | undefined;
 	readonly host?: string | undefined;
 	readonly port?: number | undefined;
 	/** A unix-domain socket path, used instead of host and port. */
@@ -226,6 +228,9 @@ export interface DrizzlePostgresClientConfig {
 
 	readonly decode?: ConnectConfig['decode'];
 	readonly temporal?: ConnectConfig['temporal'];
+	readonly int8?: ConnectConfig['int8'];
+	readonly jsonBigints?: ConnectConfig['jsonBigints'];
+	readonly textValues?: ConnectConfig['textValues'];
 	readonly prepare?: ConnectConfig['prepare'];
 	readonly pooler?: ConnectConfig['pooler'];
 	readonly pipeline?: ConnectConfig['pipeline'];
@@ -433,8 +438,8 @@ export const fromPool = Effect.fnUntraced(
 					metrics?: boolean;
 					onProgress?: (progress: BulkProgress) => void;
 				},
-			) => Promise<QueryResult<never>>,
-		): Effect.Effect<QueryResult<never>, BulkError, R> => {
+			) => Promise<QueryResult<unknown>>,
+		): Effect.Effect<QueryResult<unknown>, BulkError, R> => {
 			const { onProgress, ...driverOptions } = options;
 			const atomic = driverOptions.atomic !== false;
 			const chunked = bulkIsChunked(operation, Object.keys(columns), rows, driverOptions.chunk);
@@ -455,7 +460,7 @@ export const fromPool = Effect.fnUntraced(
 				operation,
 				table,
 				Effect.flatMap(Effect.serviceOption(transactionService), (tx): Effect.Effect<
-					QueryResult<never>,
+					QueryResult<unknown>,
 					BulkError,
 					R
 				> => {
@@ -807,8 +812,8 @@ class SourceFailure {
 }
 addBrand(SourceFailure, 'SourceFailure');
 
-/** Maps a Drizzle Postgres failure to a SqlError. A failure that leaves the connection closed, or that the driver
- *  marks as one that lost its connection, is a ConnectionError. */
+/** A layer from an Effect that builds the client: provides it as DrizzlePostgresClient and as SqlClient, with
+ *  Reactivity, and turns on span propagation when the client's `metrics` is on. */
 export const layerFrom = <E, R>(
 	build: Effect.Effect<DrizzlePostgresClient & Client.SqlClient, E, R>,
 ) =>

@@ -198,16 +198,17 @@
 		"test:serial": "bun test test/unit test/integration",
 		"test:unit": "bun test test/unit",
 		"test:integration": "bun test --parallel=5 --path-ignore-patterns=test/integration/replication.test.ts test/integration; s=$?; bun run test:replication && exit $s",
-		"test:pglite": "DRIZZLE_POSTGRES_TEST_TRANSPORT=pglite bun test --parallel=5 test/integration/query test/integration/effect-transactions.test.ts",
-		"test:pool": "bun test --parallel=5 test/integration/pool.test.ts test/integration/pool-idle.test.ts test/integration/pool-tx-guard.test.ts test/integration/query/pool-batch.test.ts test/unit/pool-fatal-transport.test.ts",
+		"test:pglite": "bun test --parallel=2 test/integration/pglite.test.ts test/integration/effect-pglite.test.ts",
+		"test:pool": "bun test test/integration/node.test.ts -t '^(pool|pool-idle|pool-tx-guard|query/pool-batch) ' && bun test test/unit/node.test.ts -t '^reconnect pool|transport errors no retry'",
 		"test:slow": "SLOW_TESTS=1 bun test test/integration/replication.test.ts -t 'idle managed'",
 		"test:cf": "vitest run --config test/cf/vitest.config.ts",
+		"test:deno": "deno test --no-check --allow-net --allow-env --allow-read --allow-sys test/deno",
 		"test:neon-ws": "bun test test/integration/neon-ws.test.ts",
 		"test:neon-pooler": "bun test test/integration/neon-pooler.test.ts",
-		"test:neon-http": "bun test test/integration/neon-http.test.ts test/integration/neon-http-parity.test.ts",
+		"test:neon-http": "bun test test/integration/neon-http.test.ts",
 		"test:aurora": "bun test test/unit/aurora.test.ts",
-		"test:aurora:live": "bun test test/integration/aurora.test.ts test/integration/aurora-parity.test.ts",
-		"test:query": "bun test --parallel=5 test/integration/query",
+		"test:aurora:live": "bun test test/integration/aurora.test.ts test/integration/effect-aurora.test.ts",
+		"test:query": "bun test test/integration/node.test.ts -t '^query/'",
 		"test:query:interp": "DRIZZLE_POSTGRES_VARIANT=interpreted bun run test:query",
 		"test:query:both": "bun run test:query && bun run test:query:interp",
 		"test:smoke": "bun test/smoke.ts",
@@ -230,7 +231,7 @@
 	},
 	"devDependencies": {
 		"@arethetypeswrong/cli": "^0.18.5",
-		"@cloudflare/vitest-pool-workers": "^0.5.2",
+		"@cloudflare/vitest-plugin": "^1.11.1",
 		"@electric-sql/pglite": "^0.5.15",
 		"@mitata/counters": "^0.0.8",
 		"@prisma/adapter-pg": "7.10.1",
@@ -252,7 +253,6 @@
 		"publint": "^0.3.23",
 		"tsdown": "^0.22.3",
 		"typescript": "^5",
-		"vitest": "~2.1.9",
-		"wrangler": "^3.90.0"
+		"vitest": "^5.0.0"
 	}
 }

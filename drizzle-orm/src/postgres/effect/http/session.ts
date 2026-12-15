@@ -33,11 +33,16 @@ export interface EffectPostgresHttpQueryEffectHKT extends QueryEffectHKTBase {
 }
 
 /** Transaction settings of `batch`: `snapshot` needs `isolation: 'repeatable read' | 'serializable'` */
-export type EffectPostgresHttpBatchOptions = NonNullable<Parameters<Client.DrizzlePostgresHttpClient['batch']>[1]>;
+export type EffectPostgresHttpBatchOptions =
+	NonNullable<Parameters<Client.DrizzlePostgresHttpClient['batch']>[1]> extends infer O
+		? O extends unknown ? Omit<O, 'authToken'> : never
+		: never;
 
 export interface EffectPostgresHttpSessionOptions {
 	logger: EffectLoggerShape;
 	paramsInErrors?: boolean;
+	/** Sent with every request in place of the client's own token: set by `$withAuth` */
+	authToken?: string | (() => string | Promise<string>);
 }
 
 export class EffectPostgresHttpPreparedQuery<
@@ -97,10 +102,12 @@ export class EffectPostgresHttpSession<
 	static override readonly [entityKind]: string = 'EffectPostgresHttpSession';
 
 	constructor(
-		private client: Client.DrizzlePostgresHttpClient,
+		/** @internal */
+		readonly client: Client.DrizzlePostgresHttpClient,
 		dialect: PgDialect,
 		protected relations: TRelations,
-		private options: EffectPostgresHttpSessionOptions,
+		/** @internal */
+		readonly options: EffectPostgresHttpSessionOptions,
 	) {
 		super(dialect);
 	}
@@ -115,8 +122,8 @@ export class EffectPostgresHttpSession<
 	) {
 		const executor = (params?: unknown[]) => {
 			const result: Effect.Effect<QueryResult<unknown>, SqlError> = mode === 'arrays'
-				? this.client.query(query.sql, params ?? [], { mode: 'array', shape })
-				: this.client.query(query.sql, params ?? [], { mode: 'object', shape });
+				? this.client.query(query.sql, params ?? [], { mode: 'array', shape, authToken: this.options.authToken })
+				: this.client.query(query.sql, params ?? [], { mode: 'object', shape, authToken: this.options.authToken });
 
 			if (mode === 'raw') return result;
 			return Effect.map(result, (r) => r.rows);
@@ -141,12 +148,17 @@ export class EffectPostgresHttpSession<
 		return Effect.suspend(() => this.runBatch(queries, options));
 	}
 
+	/** `options` with this session's auth token, when `$withAuth` set one */
+	private withAuth<O extends object>(options: O | undefined): O | undefined {
+		return this.options.authToken === undefined ? options : { ...options, authToken: this.options.authToken } as O;
+	}
+
 	private runBatch(
 		queries: readonly (BatchItem<'pg'> | EffectPostgresHttpPreparedQuery<any>)[],
 		options?: EffectPostgresHttpBatchOptions,
 	): Effect.Effect<unknown[], EffectDrizzleQueryError | SqlError> {
 		const { prepared, built } = buildHttpMulti<EffectPostgresHttpPreparedQuery<any>>(queries);
-		return this.client.batch(built, options).pipe(
+		return this.client.batch(built, this.withAuth(options)).pipe(
 			Effect.catch((e) => {
 				const index = failedQueryIndex(e);
 				const query = index === undefined ? undefined : prepared[index];
@@ -168,7 +180,7 @@ export class EffectPostgresHttpSession<
 			const { prepared, built } = buildHttpMulti<EffectPostgresHttpPreparedQuery<any>>(queries);
 
 			return Effect.flatMap(
-				this.client.pipeline(built),
+				this.client.pipeline(built, this.withAuth({})),
 				(outcomes) =>
 					Effect.forEach(outcomes, (outcome, i) =>
 						Result.isSuccess(outcome)
@@ -197,8 +209,8 @@ export class EffectPostgresHttpSession<
 		const { sql, params } = prepared.getQuery();
 		const { shape } = prepared;
 		const result: Effect.Effect<QueryResult<unknown>, SqlError> = prepared.mode === 'arrays'
-			? this.client.query(sql, params, { mode: 'array', shape })
-			: this.client.query(sql, params, { mode: 'object', shape });
+			? this.client.query(sql, params, { mode: 'array', shape, authToken: this.options.authToken })
+			: this.client.query(sql, params, { mode: 'object', shape, authToken: this.options.authToken });
 
 		return result.pipe(
 			Effect.mapError((e) => this.queryError(prepared, e)),

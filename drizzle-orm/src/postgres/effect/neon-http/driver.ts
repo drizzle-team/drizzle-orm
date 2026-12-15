@@ -16,6 +16,7 @@ import {
 	type EffectPostgresHttpBatchOptions,
 	type EffectPostgresHttpQueryEffectHKT,
 	type EffectPostgresHttpQueryResultHKT,
+	type EffectPostgresHttpSessionOptions,
 	type EffectPostgresHttpSettledResponse,
 	EffectPostgresNeonHttpSession,
 } from './session.ts';
@@ -29,6 +30,17 @@ export class EffectPostgresNeonHttpDatabase<TRelations extends AnyRelations = Em
 
 	/** @internal */
 	declare session: EffectPostgresNeonHttpSession<TRelations>;
+
+	$withAuth(
+		token: NonNullable<EffectPostgresHttpSessionOptions['authToken']>,
+	): Omit<this, '$withAuth'> {
+		const session = new EffectPostgresNeonHttpSession(this.session.client, this.dialect, this._.relations, {
+			...this.session.options,
+			authToken: token,
+		});
+
+		return new EffectPostgresNeonHttpDatabase(this.dialect, session, this._.relations) as any;
+	}
 
 	/**
 	 * Runs the queries in one transaction, in a single request

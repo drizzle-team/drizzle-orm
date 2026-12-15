@@ -73,6 +73,7 @@ export type {
 	QueryResult,
 	ResultMode,
 	StreamOptions,
+	TlsOptions,
 	Transport,
 	TransportTarget,
 	TxOptions,

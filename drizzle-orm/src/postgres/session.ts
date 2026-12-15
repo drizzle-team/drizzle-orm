@@ -62,7 +62,7 @@ export type PostgresBulkUpdateValue<TTable extends PgTable, TBy> = Simplify<
 	}
 >;
 
-export type PostgresBulkResult = Omit<QueryResult<never>, 'metrics' | 'debug'>;
+export type PostgresBulkResult = Omit<QueryResult<unknown>, 'metrics' | 'debug'>;
 
 export type PostgresBatchOptions = PostgresBatchTransactionOptions & {
 	/**

@@ -22,6 +22,10 @@ import {
 	type TransactionBatch,
 	Transform,
 } from '../../src/index.ts';
+import type { Plugin } from '../../src/plugin.ts';
+import type { ReplicationConfig } from '../../src/replication.ts';
+import { nodeTransport } from '../../src/transport-node.ts';
+import type { PoolConfig, Transport } from '../../src/types.ts';
 import { TEST_CONFIG, TEST_DATABASE, TEST_TIMEOUT, testPool, withConn } from '../helpers/db.ts';
 
 const K = `repl_${process.pid}`;
@@ -811,6 +815,93 @@ describe('replication()', () => {
 			}
 		});
 	}, 10_000);
+
+	// Keepalives carry the server's WAL end. lastReceivedLsn follows it either way; with nothing unacked, the default
+	// idleAck lets the flushed position follow it too, and `idleAck: false` leaves that to ack()
+	for (const idleAck of [true, false]) {
+		test(
+			`idleAck: ${idleAck} — an idle stream's flushed LSN ${idleAck ? 'follows' : 'stays behind'} the keepalives`,
+			async () => {
+				await withConn(async (c) => {
+					const tag = `${K}_ia${idleAck ? 1 : 0}`;
+					await c.query(`create table ${tag}(id int4 primary key)`);
+					await c.query(`create publication ${tag}_pub for table ${tag}`);
+					try {
+						const repl = await replication({ ...TEST_CONFIG, options: '-c wal_sender_timeout=1000' });
+						try {
+							const slot = await repl.createSlot(`${tag}_slot`, { temporary: true });
+							expect([repl.lastReceivedLsn, repl.flushedLsn]).toEqual(['0/0', '0/0']);
+							const ac = new AbortController();
+							setTimeout(() => ac.abort(), 2500);
+							// PG 14 doesn't skip empty transactions: another transaction in the database can deliver a
+							// begin/commit pair here, which, unacked, holds the flushed position back as it should
+							const events = await collectUntil(
+								repl.start({ slot: slot.slot, publications: [`${tag}_pub`], idleAck, signal: ac.signal }),
+								() => false,
+							);
+							expect(lsnFromString(repl.lastReceivedLsn)).toBeGreaterThanOrEqual(lsnFromString(slot.consistentPoint));
+							if (!idleAck) expect(repl.flushedLsn).toBe('0/0');
+							else if (!events.some((e) => e.kind === 'commit')) {
+								expect(repl.flushedLsn).toBe(repl.lastReceivedLsn);
+							}
+						} finally {
+							repl.end();
+						}
+					} finally {
+						await c.query(`drop publication ${tag}_pub`);
+						await c.query(`drop table ${tag}`);
+					}
+				});
+			},
+			10_000,
+		);
+	}
+
+	test('TRUNCATE arrives as one event naming every table, with its CASCADE and RESTART IDENTITY flags', async () => {
+		await withConn(async (c) => {
+			await c.query(`create type ${K}_mood as enum ('happy', 'sad')`);
+			await c.query(`create table ${K}_ta(id serial primary key, mood ${K}_mood)`);
+			await c.query(`create table ${K}_tb(id int4 primary key)`);
+			await c.query(`create publication ${K}_tpub for table ${K}_ta, ${K}_tb`);
+			try {
+				const repl = await replication(TEST_CONFIG);
+				try {
+					const slot = await repl.createSlot(`${K}_tslot`, { temporary: true });
+					// an enum column: the server describes its type in a 'Y' message first, which is not surfaced
+					await c.query(`insert into ${K}_ta(mood) values ('sad')`);
+					await c.query(`truncate ${K}_tb`);
+					await c.query(`truncate ${K}_ta, ${K}_tb restart identity cascade`);
+					const events = await collectUntil(
+						repl.start({ slot: slot.slot, publications: [`${K}_tpub`] }),
+						(es) => es.filter((e) => e.kind === 'truncate').length === 2,
+					);
+					const ins = events.find((e) => e.kind === 'insert') as Extract<ReplicationEvent, { kind: 'insert' }>;
+					expect(ins.new).toEqual({ id: 1, mood: 'sad' });
+					const truncates = events.filter((e) => e.kind === 'truncate');
+					expect(truncates).toEqual([
+						{
+							kind: 'truncate',
+							tables: [{ schema: 'public', table: `${K}_tb` }],
+							cascade: false,
+							restartIdentity: false,
+						},
+						{
+							kind: 'truncate',
+							tables: [{ schema: 'public', table: `${K}_ta` }, { schema: 'public', table: `${K}_tb` }],
+							cascade: true,
+							restartIdentity: true,
+						},
+					] as never);
+				} finally {
+					repl.end();
+				}
+			} finally {
+				await c.query(`drop publication ${K}_tpub`);
+				await c.query(`drop table ${K}_ta, ${K}_tb`);
+				await c.query(`drop type ${K}_mood`);
+			}
+		});
+	}, TEST_TIMEOUT);
 
 	test('command(): rejects with ReplicationBusy mid-stream; the stream keeps delivering afterward', async () => {
 		await withConn(async (c) => {
@@ -2216,3 +2307,237 @@ test('channel_binding=require throws loudly on replication connections too', asy
 	const url = `postgres://${user}:${password}@${host}:${port}/${database}?channel_binding=require`;
 	await expect(replication(url)).rejects.toThrow(/channel_binding=require needs TLS/);
 }, TEST_TIMEOUT);
+
+// The settings replication shares with a connection are read, not dropped: change rows decode as query rows do
+// under the same `temporal`, `int8` and `textValues`, the connection dials through the config's `transport`, and the
+// `plugins` see it. pool.replicate() gets them from the pool.
+describe('replication() reads the connection settings it shares with queries', () => {
+	const T = `${K}_cfg`;
+	const COLUMNS = `id int8 primary key, at timestamptz, d date, ns int8[], ok bool`;
+	const ROW = `(9007199254740993, '2024-01-02 03:04:05.123456+00', '2024-01-02', '{1,2}', true)`;
+
+	/** The row an insert streams as, read by a replication connection with `config` and `start` options. */
+	async function streamed(config: ReplicationConfig, start: { binary?: boolean } = {}) {
+		return withConn(async (c) => {
+			await c.query(`create table ${T}(${COLUMNS})`);
+			await c.query(`create publication ${T}_pub for table ${T}`);
+			try {
+				const repl = await replication({ ...TEST_CONFIG, ...config } as ReplicationConfig);
+				try {
+					const slot = await repl.createSlot(`${T}_slot`, { temporary: true });
+					await c.query(`insert into ${T} values ${ROW}`);
+					const events = await collectUntil(
+						repl.start({ slot: slot.slot, publications: [`${T}_pub`], ...start }),
+						(es) => es.some((e) => e.kind === 'insert'),
+					);
+					return (events.find((e) => e.kind === 'insert') as Extract<ReplicationEvent, { kind: 'insert' }>).new;
+				} finally {
+					repl.end();
+				}
+			} finally {
+				await c.query(`drop publication ${T}_pub`);
+				await c.query(`drop table ${T}`);
+			}
+		});
+	}
+
+	/** The same row as a query reads it under `config`. */
+	async function queried(config: Partial<ReplicationConfig>) {
+		const conn = await connect({ ...TEST_CONFIG, ...config } as never);
+		try {
+			// the literal row, typed as the table's columns
+			const r = await conn.query(
+				`select id::int8, at::timestamptz, d::date, ns::int8[], ok from (values ${ROW}) v(id, at, d, ns, ok)`,
+				[],
+				{ mode: 'object' },
+			);
+			return r.rows[0];
+		} finally {
+			await conn.end();
+		}
+	}
+
+	const settings: [string, Partial<ReplicationConfig>][] = [
+		['the defaults', {}],
+		['temporal: string, int8: string', { temporal: 'string', int8: 'string' }],
+		['int8: number', { int8: 'number' }],
+		['textValues', { textValues: true }],
+	];
+	for (const [name, config] of settings) {
+		test(`${name}: as a query decodes it, over text and binary tuples`, async () => {
+			const expected = await queried(config);
+			expect(await streamed(config, { binary: false })).toEqual(expected as never);
+			// binary where every column can give what the settings ask for, else the stream stays text
+			expect(await streamed(config)).toEqual(expected as never);
+		}, 15_000);
+	}
+
+	test("`binary: true` with textValues throws: binary tuple values are not the server's text", async () => {
+		await expect(streamed({ textValues: true }, { binary: true })).rejects.toThrow(
+			"start({ binary: true }) can't apply with `textValues`",
+		);
+	}, 15_000);
+
+	test("dials through the config's transport, and the plugins see the connection and its commands", async () => {
+		const dialed: string[] = [];
+		const transport: Transport = {
+			connect: (target, signal) => {
+				dialed.push(`${target.host}:${target.port}`);
+				return nodeTransport(target, signal);
+			},
+		};
+		const seen: string[] = [];
+		const plugin: Plugin = {
+			name: 'seen',
+			onConnect: ({ database }) => void seen.push(`connect ${database}`),
+			onQueryStart: ({ sql }) => void seen.push(`start ${sql}`),
+			onQueryEnd: (_, { sql }, m) => void seen.push(`end ${sql} rows=${m.rowCount}`),
+			onQueryError: (_, { sql }) => void seen.push(`error ${sql}`),
+			onDisconnect: ({ error }) => void seen.push(`disconnect ${error ? 'error' : 'clean'}`),
+		};
+		const repl = await replication({ ...TEST_CONFIG, transport, plugins: [plugin] } as ReplicationConfig);
+		await repl.identify();
+		await repl.command('select nope').catch(() => {});
+		repl.end();
+		expect(dialed).toHaveLength(1);
+		expect(seen).toEqual([
+			`connect ${TEST_DATABASE}`,
+			'start IDENTIFY_SYSTEM',
+			'end IDENTIFY_SYSTEM rows=1',
+			'start select nope',
+			'error select nope',
+			'disconnect clean',
+		]);
+	}, TEST_TIMEOUT);
+
+	test("pool.replicate(): the pool's decode settings, transport and plugins, not the defaults", async () => {
+		let dials = 0;
+		const transport: Transport = {
+			connect: (target, signal) => {
+				dials++;
+				return nodeTransport(target, signal);
+			},
+		};
+		const connects: string[] = [];
+		const plugin: Plugin = { name: 'connects', onConnect: ({ database }) => void connects.push(database) };
+		const config = { temporal: 'string', int8: 'string' } as const;
+		const pool = testPool({ ...config, transport, plugins: [plugin] });
+		await withConn(async (c) => {
+			await c.query(`create table ${T}(${COLUMNS})`);
+			await c.query(`create publication ${T}_pub for table ${T}`);
+			const inserted = Promise.withResolvers<Record<string, unknown>>();
+			const handle = pool.replicate({
+				slot: 'temporary',
+				publications: [`${T}_pub`],
+				backfill: async () => {},
+				onTransaction: (batch) => {
+					const ins = batch.events.find((e) => e.kind === 'insert');
+					if (ins) inserted.resolve(ins.new);
+				},
+			});
+			try {
+				await handle.ready;
+				await c.query(`insert into ${T} values ${ROW}`);
+				const row = await Promise.race([
+					inserted.promise,
+					Bun.sleep(10_000).then(() => {
+						throw new Error('timed out waiting for the insert to stream');
+					}),
+				]);
+				expect(row).toEqual((await queried(config)) as never);
+				expect(dials).toBeGreaterThan(0); // the pool's transport, not the registered one
+				expect(connects).toContain(TEST_DATABASE);
+			} finally {
+				await handle.stop();
+				await c.query(`drop publication ${T}_pub`);
+				await c.query(`drop table ${T}`);
+				await pool.end();
+			}
+		});
+	}, 15_000);
+});
+
+// pool.replicate() decodes change rows with the decode settings of the pool it is called on: a row streamed by the
+// session equals the same row read back through the pool. Each case also differs from the row the default settings
+// stream, so a setting the session dropped fails here instead of passing as the default.
+describe("pool.replicate(): change rows decode as the pool's own queries read them", () => {
+	const T = `${K}_pdec`;
+	const COLUMNS =
+		`id int8 primary key, at timestamptz, ts timestamp, d date, ns int8[], ok bool, j jsonb, amount numeric`;
+	const ROW = `(9007199254740993, '2024-01-02 03:04:05.123456+00', '2024-01-02 03:04:05.123456', '2024-01-02', `
+		+ `'{1,9007199254740993}', true, '{"n": 9007199254740993, "s": "x"}', 12345.6789)`;
+	const numeric = (b: Buffer) => `numeric ${b.toString()}`;
+
+	/** The inserted row as `pool.replicate()` streams it and as `select *` through the same pool reads it. */
+	async function viaPool(config: Partial<PoolConfig>, binary: false | 'auto') {
+		const pool = testPool(config);
+		try {
+			return await withConn(async (c) => {
+				await c.query(`create table ${T}(${COLUMNS})`);
+				await c.query(`create publication ${T}_pub for table ${T}`);
+				const inserted = Promise.withResolvers<Record<string, unknown>>();
+				const handle = pool.replicate({
+					slot: 'temporary',
+					publications: [`${T}_pub`],
+					binary,
+					backfill: async () => {},
+					onTransaction: (batch) => {
+						const ins = batch.events.find((e) => e.kind === 'insert');
+						if (ins) inserted.resolve(ins.new);
+					},
+					onFatalError: (e) => inserted.reject(e),
+				});
+				try {
+					await handle.ready;
+					await c.query(`insert into ${T} values ${ROW}`);
+					const streamed = await Promise.race([
+						inserted.promise,
+						Bun.sleep(10_000).then(() => {
+							throw new Error('timed out waiting for the insert to stream');
+						}),
+					]);
+					const read = (await pool.query(`select * from ${T}`, [], { mode: 'object' })).rows[0];
+					return { streamed, read };
+				} finally {
+					await handle.stop();
+					await c.query(`drop publication ${T}_pub`);
+					await c.query(`drop table ${T}`);
+				}
+			});
+		} finally {
+			await pool.end();
+		}
+	}
+
+	const cases: [string, Partial<PoolConfig>][] = [
+		['temporal: string', { temporal: 'string' }],
+		['int8: string', { int8: 'string' }],
+		['int8: number', { int8: 'number' }],
+		['textValues', { textValues: true }],
+		['jsonBigints: string', { jsonBigints: 'string' }],
+		['types: a decoder of its own for numeric', { types: { 1700: numeric } }],
+		['all of them but textValues', {
+			temporal: 'string',
+			int8: 'string',
+			jsonBigints: 'bigint',
+			types: { 1700: numeric },
+		}],
+	];
+	for (const binary of [false, 'auto'] as const) {
+		describe(`binary: ${binary}`, () => {
+			let defaults: Record<string, unknown>;
+			test('the defaults', async () => {
+				const { streamed, read } = await viaPool({}, binary);
+				expect(streamed).toEqual(read as never);
+				defaults = streamed;
+			}, 15_000);
+			for (const [name, config] of cases) {
+				test(name, async () => {
+					const { streamed, read } = await viaPool(config, binary);
+					expect(streamed).toEqual(read as never);
+					expect(streamed).not.toEqual(defaults as never);
+				}, 15_000);
+			}
+		});
+	}
+});

@@ -35,6 +35,10 @@ allowBuilds:
   utf-8-validate: true
   workerd: true
 
+minimumReleaseAgeExclude:
+  - '@cloudflare/vitest-plugin@1.11.1'
+  - miniflare@5.20261207.1
+
 peerDependencyRules:
   allowedVersions:
     # tsconfck (via vite-tsconfig-paths) still declares typescript ^5; it only reads tsconfig files

@@ -67,6 +67,25 @@ export class PgError extends Error {
 
 addBrand(PgError, 'PgError');
 
+/** The fields of a Data API database error. The hosted service sends the server's text as `ERROR: <message>` with
+ *  `; SQLState: <code>` appended; an emulator may wrap it as `Database error code: N. Message: …` and leave the
+ *  SQLSTATE out. */
+export function dataApiErrorFields(text: string): PgErrorFields {
+	const fields: PgErrorFields = {};
+	let message = text.replace(/^Database error code:\s*-?\d+\.\s*Message:\s*/i, '');
+	if (message.startsWith('ERROR:')) {
+		fields.severity = 'ERROR';
+		message = message.slice(6).trimStart();
+	}
+	const state = /;\s*SQLState:\s*([0-9A-Z]{5})\s*$/i.exec(message);
+	if (state) {
+		fields.code = state[1]!.toUpperCase();
+		message = message.slice(0, state.index);
+	}
+	fields.message = message;
+	return fields;
+}
+
 /** Parse the body of an 'E'/'N' message: a run of (code-byte + cstring), terminated by \0. */
 export function parseErrorFields(body: Buffer): PgErrorFields {
 	const out: PgErrorFields = {};

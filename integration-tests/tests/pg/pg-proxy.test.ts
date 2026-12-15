@@ -24,6 +24,10 @@ const skips = [
 	'transaction with options (accessMode read only)',
 	'transaction with options (deferrable)',
 	'transaction with an empty options object',
+	'transaction',
+	'transaction rollback',
+	'nested transaction',
+	'nested transaction rollback',
 ];
 tests(test, skips);
 

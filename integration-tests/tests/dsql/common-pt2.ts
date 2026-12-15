@@ -31,6 +31,7 @@ import {
 	sql,
 	sum,
 	sumDistinct,
+	TransactionRollbackError,
 } from 'drizzle-orm';
 import {
 	alias,
@@ -7163,6 +7164,47 @@ export function tests(test: Test) {
 			}, { occ: { maxRetries: -1 } })).rejects.toThrowError(/maxRetries must be >= 0/);
 
 			expect(attempts).toBe(0);
+		});
+
+		test('transaction', async ({ db, push }) => {
+			const users = pgTable('users_transactions', {
+				id: integer('id').primaryKey(),
+				balance: integer('balance').notNull(),
+			});
+			const products = pgTable('products_transactions', {
+				id: integer('id').primaryKey(),
+				price: integer('price').notNull(),
+				stock: integer('stock').notNull(),
+			});
+
+			await push({ users, products });
+
+			const [user] = await db.insert(users).values({ id: 1, balance: 100 }).returning();
+			const [product] = await db.insert(products).values({ id: 1, price: 10, stock: 10 }).returning();
+
+			await db.transaction(async (tx) => {
+				await tx.update(users).set({ balance: user!.balance - product!.price }).where(eq(users.id, user!.id));
+				await tx.update(products).set({ stock: product!.stock - 1 }).where(eq(products.id, product!.id));
+			});
+
+			expect(await db.select().from(users)).toEqual([{ id: 1, balance: 90 }]);
+			expect(await db.select().from(products)).toEqual([{ id: 1, price: 10, stock: 9 }]);
+		});
+
+		test('transaction rollback', async ({ db, push }) => {
+			const users = pgTable('users_transactions_rollback', {
+				id: integer('id').primaryKey(),
+				balance: integer('balance').notNull(),
+			});
+
+			await push({ users });
+
+			await expect(db.transaction(async (tx) => {
+				await tx.insert(users).values({ id: 1, balance: 100 });
+				tx.rollback();
+			})).rejects.toThrowError(TransactionRollbackError);
+
+			expect(await db.select().from(users)).toEqual([]);
 		});
 
 		test('nested transaction', async ({ db }) => {

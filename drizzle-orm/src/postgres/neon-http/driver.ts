@@ -1,4 +1,4 @@
-import { createPool, type NeonHttpClient, type NeonHttpConfig } from '#postgres/neon-http';
+import { createPool, type NeonHttpClient, type NeonHttpConfig, type NeonHttpQueryOptions } from '#postgres/neon-http';
 import type { BatchItem, BatchResponse, SettledBatchResponse } from '~/batch.ts';
 import { entityKind } from '~/entity.ts';
 import { DefaultLogger } from '~/logger.ts';
@@ -22,6 +22,20 @@ export class PostgresNeonHttpDatabase<
 
 	/** @internal */
 	declare session: PostgresNeonHttpSession<TRelations>;
+
+	/**
+	 * A database whose queries send `token` as their bearer token, in place of the client's own `authToken`
+	 */
+	$withAuth(
+		token: NonNullable<NeonHttpQueryOptions['authToken']>,
+	): Omit<this, '$withAuth'> {
+		const session = new PostgresNeonHttpSession(this.session.client, this.dialect, this._.relations, {
+			...this.session.options,
+			authToken: token,
+		});
+
+		return new PostgresNeonHttpDatabase(this.dialect, session, this._.relations) as any;
+	}
 
 	/**
 	 * Runs multiple queries at once in transaction

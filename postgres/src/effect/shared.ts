@@ -19,6 +19,7 @@ import {
 import type { Custom } from 'effect/sql/Statement';
 import * as Statement from 'effect/sql/Statement';
 import { isConnectionLost as isConnectionLostError, PgError } from '../errors.ts';
+import { checkIsolation } from '../query-args.ts';
 
 declare const QueryEffectTypeId: unique symbol;
 
@@ -48,17 +49,11 @@ export interface TransactionOptions {
 	readonly deferrable?: boolean | undefined;
 }
 
-const ISOLATION_LEVELS = new Set(['serializable', 'repeatable read', 'read committed', 'read uncommitted']);
-
 /** The `set transaction …` statement for `options`, or undefined when they set nothing. */
 export const setTransaction = (options: TransactionOptions) => {
 	const parts: string[] = [];
 	if (options.isolation !== undefined) {
-		if (!ISOLATION_LEVELS.has(options.isolation)) {
-			throw new Error(
-				`DrizzlePostgresClient: the isolation level "${options.isolation}" is unknown. Use serializable, repeatable read, read committed or read uncommitted.`,
-			);
-		}
+		checkIsolation(options.isolation, 'DrizzlePostgresClient');
 		parts.push(`isolation level ${options.isolation}`);
 	}
 	if (options.readOnly !== undefined) parts.push(options.readOnly ? 'read only' : 'read write');
@@ -90,6 +85,9 @@ export const classifySqlState = (
 	return new UnknownError(props);
 };
 
+/** Maps a Drizzle Postgres failure to a SqlError: a server error by its SQLSTATE. A failure that leaves `conn` not
+ *  ready, that the driver marks as one that lost its connection, or that isn't a server error and has no `conn`, is a
+ *  ConnectionError. */
 export const toSqlError = (cause: unknown, operation: string, conn?: { readonly state: string }) => {
 	const isConnectionLost = (conn !== undefined && conn.state !== 'ready') || isConnectionLostError(cause);
 	const message = cause instanceof Error ? cause.message : String(cause);

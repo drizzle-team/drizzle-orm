@@ -475,7 +475,8 @@ export function parseRowDescription(body: Buffer): Field[] {
 const KNOWN_COMMANDS = 'SELECT INSERT UPDATE DELETE MERGE BEGIN COMMIT ROLLBACK COPY FETCH MOVE SET'.split(' ');
 const COMMANDS: string[][] = []; // by length
 for (const c of KNOWN_COMMANDS) (COMMANDS[c.length] ??= []).push(c);
-const HAS_LATIN1_SLICE = typeof (Buffer.prototype as { latin1Slice?: unknown }).latin1Slice === 'function';
+const HAS_LATIN1_SLICE = typeof Buffer !== 'undefined'
+	&& typeof (Buffer.prototype as { latin1Slice?: unknown }).latin1Slice === 'function';
 
 function commandName(b: Buffer, n: number): string {
 	const known = COMMANDS[n];

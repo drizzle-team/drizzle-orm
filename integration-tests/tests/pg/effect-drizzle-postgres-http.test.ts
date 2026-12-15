@@ -2,6 +2,7 @@ import { client as createHttpClient, type HttpClient } from '@drizzle-team/postg
 import { assert, expect, expectTypeOf, it } from '@effect/vitest';
 import {
 	defineRelations,
+	eq,
 	type ExtractTablesFromSchema,
 	inArray,
 	type RelationsBuilder,
@@ -10,7 +11,17 @@ import {
 	sql,
 } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
-import { boolean, getTableConfig, integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import {
+	boolean,
+	getTableConfig,
+	integer,
+	jsonb,
+	pgMaterializedView,
+	pgTable,
+	serial,
+	text,
+	timestamp,
+} from 'drizzle-orm/pg-core';
 import { DrizzlePostgresHttpClient } from 'drizzle-orm/postgres/client/effect/http';
 import * as PostgresHttpDrizzle from 'drizzle-orm/postgres/effect/http';
 import { migrate } from 'drizzle-orm/postgres/effect/http/migrator';
@@ -23,7 +34,7 @@ import * as Predicate from 'effect/Predicate';
 import * as Result from 'effect/Result';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { Client as PgPeerClient } from 'pg';
-import { beforeAll } from 'vitest';
+import { beforeAll, describe, vi } from 'vitest';
 import { randomString } from '~/utils';
 import {
 	allTypesData,
@@ -758,3 +769,174 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 			}));
 	},
 });
+
+for (
+	const [label, auth, expectToken] of [
+		['$withAuth tests', (token: string) => token, async (got: unknown, token: string) => {
+			expect(got).toStrictEqual(token);
+		}],
+		['$withAuth callback tests', (token: string) => () => token, async (got: unknown, token: string) => {
+			expect((got as () => string)()).toStrictEqual(token);
+		}],
+		['$withAuth async callback tests', (token: string) => async () => token, async (got: unknown, token: string) => {
+			const pending = (got as () => Promise<string>)();
+			expect(pending).toBeInstanceOf(Promise);
+			expect(await pending).toStrictEqual(token);
+		}],
+	] as const
+) {
+	describe(label, () => {
+		const result = { rows: [], fields: [], rowCount: 0, command: 'SELECT' };
+		const client = {
+			kind: 'gateway' as const,
+			query: vi.fn((..._args: unknown[]) => Effect.succeed(result)),
+			batch: vi.fn((..._args: unknown[]) => Effect.succeed([])),
+			pipeline: vi.fn((..._args: unknown[]) => Effect.succeed([])),
+		};
+		const database = PostgresHttpDrizzle.makeWithDefaults({ relations }).pipe(
+			Effect.provideService(
+				DrizzlePostgresHttpClient.DrizzlePostgresHttpClient,
+				client as unknown as DrizzlePostgresHttpClient.DrizzlePostgresHttpClient,
+			),
+		);
+		const lastQuery = (token: string) =>
+			expectToken((client.query.mock.lastCall?.[2] as { authToken?: unknown } | undefined)?.authToken, token);
+		const johns = pgMaterializedView('johns')
+			.as((qb) => qb.select().from(usersTable).where(eq(usersTable.name, 'John')));
+
+		it.effect('$count', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('$count')).$count(usersTable));
+
+				yield* Effect.promise(() => lastQuery('$count'));
+			}));
+
+		it.effect('delete', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('delete')).delete(usersTable));
+
+				yield* Effect.promise(() => lastQuery('delete'));
+			}));
+
+		it.effect('select', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('select')).select().from(usersTable));
+
+				yield* Effect.promise(() => lastQuery('select'));
+			}));
+
+		it.effect('selectDistinct', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('selectDistinct')).selectDistinct().from(usersTable));
+
+				yield* Effect.promise(() => lastQuery('selectDistinct'));
+			}));
+
+		it.effect('selectDistinctOn', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('selectDistinctOn')).selectDistinctOn([usersTable.name]).from(usersTable));
+
+				yield* Effect.promise(() => lastQuery('selectDistinctOn'));
+			}));
+
+		it.effect('update', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(
+					db.$withAuth(auth('update')).update(usersTable).set({ name: 'CHANGED' }).where(eq(usersTable.name, 'TARGET')),
+				);
+
+				yield* Effect.promise(() => lastQuery('update'));
+			}));
+
+		it.effect('insert', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('insert')).insert(usersTable).values({ name: 'WITHAUTHUSER' }));
+
+				yield* Effect.promise(() => lastQuery('insert'));
+			}));
+
+		it.effect('with', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(
+					db.$withAuth(auth('with')).with(db.$with('WITH').as((qb) => qb.select().from(usersTable))).select().from(
+						usersTable,
+					),
+				);
+
+				yield* Effect.promise(() => lastQuery('with'));
+			}));
+
+		it.effect('rqbV2', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('rqbV2')).query.usersTable.findFirst());
+
+				yield* Effect.promise(() => lastQuery('rqbV2'));
+			}));
+
+		it.effect('exec', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('exec')).execute(sql`SELECT 1`));
+
+				yield* Effect.promise(() => lastQuery('exec'));
+			}));
+
+		it.effect('prepared', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(
+					db.$withAuth(auth('prepared')).select().from(usersTable).prepare('withAuthPrepared').execute(),
+				);
+
+				yield* Effect.promise(() => lastQuery('prepared'));
+			}));
+
+		it.effect('refreshMaterializedView', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('refreshMaterializedView')).refreshMaterializedView(johns));
+
+				yield* Effect.promise(() => lastQuery('refreshMaterializedView'));
+			}));
+
+		it.effect('batch', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('batch')).batch([db.select().from(usersTable)]));
+
+				yield* Effect.promise(() =>
+					expectToken((client.batch.mock.lastCall?.[1] as { authToken?: unknown } | undefined)?.authToken, 'batch')
+				);
+			}));
+
+		it.effect('pipeline', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('pipeline')).pipeline([db.select().from(usersTable)]));
+
+				yield* Effect.promise(() =>
+					expectToken(
+						(client.pipeline.mock.lastCall?.[1] as { authToken?: unknown } | undefined)?.authToken,
+						'pipeline',
+					)
+				);
+			}));
+
+		it.effect('parallel', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('parallel')).parallel([db.select().from(usersTable)]));
+
+				yield* Effect.promise(() => lastQuery('parallel'));
+			}));
+	});
+}

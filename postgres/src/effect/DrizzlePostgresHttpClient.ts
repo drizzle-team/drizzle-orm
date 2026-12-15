@@ -28,16 +28,21 @@ export interface DrizzlePostgresHttpClient {
 	 *  whole batch, with the first error. */
 	readonly batch: (
 		queries: ReadonlyArray<HttpStatement>,
-		options?: BatchOptions,
-	) => Effect.Effect<Array<QueryResult>, SqlError>;
+		options?: BatchOptions & HttpRequestOptions,
+	) => Effect.Effect<Array<QueryResult<unknown>>, SqlError>;
 	/** Runs the statements without a transaction, so each commits on its own, and gives each one's outcome in order:
 	 *  its result, or its error. Fails only when the request as a whole does. */
 	readonly pipeline: (
 		queries: ReadonlyArray<HttpStatement>,
-	) => Effect.Effect<Array<Result.Result<QueryResult, SqlError>>, SqlError>;
+		options?: HttpRequestOptions,
+	) => Effect.Effect<Array<Result.Result<QueryResult<unknown>, SqlError>>, SqlError>;
 }
 
-/** One statement of `batch` or `pipeline`. `types` declares parameter types for the gateway; Neon infers them. */
+/** The settings of a request besides the ones that Effect replaces: the bearer token, in place of the client's. */
+export type HttpRequestOptions = Pick<HttpQueryOptions, 'authToken'>;
+
+/** One statement of `batch` or `pipeline`. `paramTypes` declares its parameter types: the gateway takes them as given,
+ *  Neon as casts in the SQL. */
 export type HttpStatement = HttpBatchQuery;
 
 /** The query options without the ones that Effect replaces: interrupt the Effect to cancel it. */
@@ -68,9 +73,15 @@ export interface FromClientOptions {
 
 // What the two clients share, under one name: the gateway's batch and pipeline are Neon's transaction and parallel.
 interface Backend {
-	query(sql: string, params: unknown[], options: HttpQueryOptions): Promise<QueryResult>;
-	batch(queries: HttpStatement[], options: BatchOptions & { signal: AbortSignal }): Promise<QueryResult[]>;
-	pipeline(queries: HttpStatement[], options: { signal: AbortSignal }): Promise<PromiseSettledResult<QueryResult>[]>;
+	query(sql: string, params: unknown[], options: HttpQueryOptions): Promise<QueryResult<unknown>>;
+	batch(
+		queries: HttpStatement[],
+		options: BatchOptions & HttpRequestOptions & { signal: AbortSignal },
+	): Promise<QueryResult<unknown>[]>;
+	pipeline(
+		queries: HttpStatement[],
+		options: HttpRequestOptions & { signal: AbortSignal },
+	): Promise<PromiseSettledResult<QueryResult<unknown>>[]>;
 }
 
 const backendOf = (kind: 'gateway' | 'neon', client: HttpClient | NeonHttpClient): Backend => {
@@ -116,11 +127,11 @@ export const fromClient = (
 	const query =
 		((sql: string, params: unknown[] = [], options: HttpStatementOptions = {}) =>
 			traced('query', sql, (signal) => backend.query(sql, params, { ...options, signal }))) as HttpQuery;
-	const batch = (queries: ReadonlyArray<HttpStatement>, options: BatchOptions = {}) =>
+	const batch = (queries: ReadonlyArray<HttpStatement>, options: BatchOptions & HttpRequestOptions = {}) =>
 		traced('batch', texts(queries), (signal) => backend.batch([...queries], { ...options, signal }));
-	const pipeline = (queries: ReadonlyArray<HttpStatement>) =>
+	const pipeline = (queries: ReadonlyArray<HttpStatement>, options: HttpRequestOptions = {}) =>
 		Effect.map(
-			traced('pipeline', texts(queries), (signal) => backend.pipeline([...queries], { signal })),
+			traced('pipeline', texts(queries), (signal) => backend.pipeline([...queries], { ...options, signal })),
 			(outcomes) =>
 				outcomes.map((o) =>
 					o.status === 'fulfilled' ? Result.succeed(o.value) : Result.fail(toSqlError(o.reason, 'pipeline', READY))

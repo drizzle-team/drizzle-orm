@@ -55,6 +55,8 @@ export type PostgresHttpBatchOptions =
 export interface PostgresHttpSessionOptions {
 	logger?: Logger;
 	paramsInErrors?: boolean;
+	/** Sent with every request in place of the client's own token: set by `$withAuth` */
+	authToken?: string | (() => string | Promise<string>);
 }
 
 export class PostgresHttpSession<
@@ -65,10 +67,12 @@ export class PostgresHttpSession<
 	private logger: Logger;
 
 	constructor(
-		private client: HttpClient,
+		/** @internal */
+		readonly client: HttpClient,
 		dialect: PgDialect,
 		_relations: TRelations,
-		private options: PostgresHttpSessionOptions = {},
+		/** @internal */
+		readonly options: PostgresHttpSessionOptions = {},
 	) {
 		super(dialect);
 		this.logger = options.logger ?? new NoopLogger();
@@ -86,12 +90,12 @@ export class PostgresHttpSession<
 				? this.client.query(
 					query.sql,
 					params ?? [],
-					{ mode: 'array', shape },
+					{ mode: 'array', shape, authToken: this.options.authToken },
 				)
 				: this.client.query(
 					query.sql,
 					params ?? [],
-					{ mode: 'object', shape },
+					{ mode: 'object', shape, authToken: this.options.authToken },
 				);
 
 			if (mode === 'raw') return q;
@@ -109,13 +113,18 @@ export class PostgresHttpSession<
 		);
 	}
 
+	/** `options` with this session's auth token, when `$withAuth` set one */
+	private withAuth<O extends object>(options: O | undefined): O | undefined {
+		return this.options.authToken === undefined ? options : { ...options, authToken: this.options.authToken } as O;
+	}
+
 	/** Atomic: runs all queries in one transaction, in a single request */
 	async batch<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(
 		queries: T,
 		options?: PostgresHttpBatchOptions,
 	): Promise<any[]> {
 		const { prepared, built } = buildHttpMulti(queries);
-		return this.client.batch(built, options).catch((e) => {
+		return this.client.batch(built, this.withAuth(options)).catch((e) => {
 			const index = (e as { failedQueryIndex?: unknown } | null)?.failedQueryIndex;
 			const query = typeof index === 'number' ? prepared[index] : undefined;
 			if (!query) throw e;
@@ -133,7 +142,7 @@ export class PostgresHttpSession<
 		options?: PostgresHttpRequestOptions,
 	): Promise<SettledQueryResult<any>[]> {
 		const { prepared, built } = buildHttpMulti(queries);
-		return this.client.pipeline(built, options).then((results) =>
+		return this.client.pipeline(built, this.withAuth(options)).then((results) =>
 			mapSettledResults(
 				prepared,
 				results,
@@ -152,7 +161,7 @@ export class PostgresHttpSession<
 		options?: PostgresHttpRequestOptions,
 	): Promise<SettledQueryResult<any>[]> {
 		const { prepared, built } = buildHttpMulti(queries);
-		return this.client.parallel(built, options).then((results) =>
+		return this.client.parallel(built, this.withAuth(options)).then((results) =>
 			mapSettledResults(
 				prepared,
 				results,

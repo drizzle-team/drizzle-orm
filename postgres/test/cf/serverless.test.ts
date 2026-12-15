@@ -2,7 +2,7 @@
 // they actually run on the Cloudflare Workers runtime — global WebSocket / fetch / crypto.subtle,
 // nodejs_compat (Buffer / node:stream), and the interpreted decode fallback (workerd has no eval, so the
 // 'auto' mapper must pick the interpreted path). Neon URLs are injected as bindings by vitest.config.ts.
-import { env } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { bind, toParameters } from '../../src/aurora.ts';
 import { connect as connectHttp } from '../../src/neon-http.ts';

@@ -1015,6 +1015,61 @@ export function tests(test: Test) {
 			}
 		});
 
+		// Savepoints are parsed, but not functional
+		test.skip('nested transaction', async ({ db }) => {
+			const users = singlestoreTable('users_nested_transactions', {
+				id: serial('id').primaryKey(),
+				balance: int('balance').notNull(),
+			});
+
+			await db.execute(sql`drop table if exists ${users}`);
+			await db.execute(
+				sql`create table users_nested_transactions (id serial not null primary key, balance int not null)`,
+			);
+
+			try {
+				await db.transaction(async (tx) => {
+					await tx.insert(users).values({ balance: 100 });
+
+					await tx.transaction(async (tx) => {
+						await tx.update(users).set({ balance: 200 });
+					});
+				});
+
+				expect(await db.select().from(users)).toEqual([{ id: 1, balance: 200 }]);
+			} finally {
+				await db.execute(sql`drop table if exists ${users}`);
+			}
+		});
+
+		// Savepoints are parsed, but not functional
+		test.skip('nested transaction rollback', async ({ db }) => {
+			const users = singlestoreTable('users_nested_transactions_rollback', {
+				id: serial('id').primaryKey(),
+				balance: int('balance').notNull(),
+			});
+
+			await db.execute(sql`drop table if exists ${users}`);
+			await db.execute(
+				sql`create table users_nested_transactions_rollback (id serial not null primary key, balance int not null)`,
+			);
+
+			try {
+				await db.transaction(async (tx) => {
+					await tx.insert(users).values({ balance: 100 });
+
+					await expect(tx.transaction(async (tx) => {
+						await tx.update(users).set({ balance: 200 });
+						tx.rollback();
+					})).rejects.toThrowError(TransactionRollbackError);
+				});
+
+				expect(await db.select().from(users)).toEqual([{ id: 1, balance: 100 }]);
+			} finally {
+				await db.execute(sql`drop table if exists ${users}`);
+			}
+		});
+
 		test.concurrent('join subquery with join', async ({ db }) => {
 			const internalStaff = singlestoreTable('internal_staff', {
 				userId: int('user_id').notNull(),

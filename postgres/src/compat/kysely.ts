@@ -56,7 +56,7 @@ class StatementNames {
 }
 const UNNAMED: Opts = { mode: 'object' };
 
-/** The result PostgresDialect reads. `command` is whatever Postgres reported ('CREATE TABLE', …); the type
+/** The result PostgresDialect reads. `command` is the command tag's first word ('CREATE' for CREATE TABLE, …); the type
  *  lists the ones Kysely inspects, as Kysely's own PostgresQueryResult does. */
 export interface KyselyQueryResult<R> {
 	command: 'UPDATE' | 'DELETE' | 'INSERT' | 'SELECT' | 'MERGE' | 'COMMIT' | 'ROLLBACK';

@@ -16,6 +16,7 @@ import {
 	type EffectPostgresHttpQueryEffectHKT,
 	type EffectPostgresHttpQueryResultHKT,
 	EffectPostgresHttpSession,
+	type EffectPostgresHttpSessionOptions,
 	type EffectPostgresHttpSettledResponse,
 	wrongKind,
 } from './session.ts';
@@ -29,6 +30,17 @@ export class EffectPostgresHttpDatabase<TRelations extends AnyRelations = EmptyR
 
 	/** @internal */
 	declare session: EffectPostgresHttpSession<TRelations>;
+
+	$withAuth(
+		token: NonNullable<EffectPostgresHttpSessionOptions['authToken']>,
+	): Omit<this, '$withAuth'> {
+		const session = new EffectPostgresHttpSession(this.session.client, this.dialect, this._.relations, {
+			...this.session.options,
+			authToken: token,
+		});
+
+		return new EffectPostgresHttpDatabase(this.dialect, session, this._.relations) as any;
+	}
 
 	/**
 	 * Runs the queries in one transaction, in a single request
