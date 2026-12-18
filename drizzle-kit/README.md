@@ -19,6 +19,14 @@ npx drizzle-kit skills
 
 Under the hood the command runs the [skills](https://skills.sh) CLI against drizzle-kit's bundled skill catalog and installs `SKILL.md` files directly into your agent's native skills directory — `.claude/skills/<slug>/SKILL.md` for Claude Code, and `.agents/skills/<slug>/SKILL.md` for Codex, Cursor, Gemini CLI, Cline, GitHub Copilot, and any other agent that follows the universal `AGENTS.md` skills convention.
 
+With pnpm 12.11 or later, approve the skill that pnpm finds in the installed package:
+
+```sh
+pnpm approve drizzle-kit
+```
+
+pnpm links the skill into the [agent directories](https://pnpm.io/agent-skills) of your workspace root, and the link follows the installed drizzle-kit version. Use either `pnpm approve` or `drizzle-kit skills` in a project. If you use both, your agent gets two copies of the skill.
+
 TanStack Intent users can still surface the same skills via `intent list` — `SKILL.md` files remain bundled in the npm tarball.
 
 ### MCP server
