@@ -1,5 +1,12 @@
 import { Temporal } from '@js-temporal/polyfill';
-import { createQueryDocument, type CstNode, isSameClause, parseClause, utils } from 'open-grammar/postgres/query';
+import {
+	type AstNode,
+	createQueryDocument,
+	type CstNode,
+	isSameClause,
+	parseClause,
+	utils,
+} from 'open-grammar/postgres/query';
 import type { possibleIntervals } from '../../utils';
 import {
 	hasTimeZoneSuffix,
@@ -24,6 +31,7 @@ import {
 	parseParams,
 	unescapeFromSqlDefault,
 } from '../grammar';
+import type { TextNamesReader } from '../grammar';
 import type { Column, DiffEntities, PostgresEntities } from './ddl';
 import type { Import } from './typescript';
 
@@ -2033,6 +2041,43 @@ export const checkExpressionOf = (definition: string): string => {
 	const element = constraint && find(constraint, 'ConstraintElem');
 	const expression = element && find(element, 'a_expr');
 	return expression ? definition.slice(expression.start, expression.end) : definition;
+};
+
+// The names in a SQL text of the schema, for `dependencyReader`. A text of a table is one expression, and the
+// other texts are view definitions. A CTE is no relation. The result is null if the text has a syntax error.
+export const namesOfText: TextNamesReader = (text, isOfTable) => {
+	let ast: AstNode | null;
+	try {
+		const document = isOfTable ? null : createQueryDocument(text);
+		if (document && (document.errors.length > 0 || document.statements.length !== 1)) return null;
+		ast = document ? document.ast(0) : parseClause('a_expr', text).ast;
+	} catch {
+		return null;
+	}
+	if (ast === null) return null;
+	const all = (kind: string) => utils.ast.findAll(ast, kind) as unknown as Record<string, any>[];
+	const literalOf = (node: Record<string, any> | undefined): string[] => {
+		const literal = node?.kind === 'cast' ? node.expression : node;
+		return literal?.kind === 'stringLiteral' ? [literal.value] : [];
+	};
+	return {
+		relations: [
+			...utils.names.analyze(ast).relations().map((it) => (it.schema === null ? [it.name] : [it.schema, it.name])),
+			...all('typeName').map((it) => it.name),
+		],
+		// A field of a row, as in `(t).name`, can be a column of the table that gives the row its type.
+		columns: [
+			...all('columnReference').map((it) => it.name),
+			...all('fieldSelection').map((it) => [it.name]),
+			...all('join').flatMap((it) => it.using.map((name: string) => [name])),
+		],
+		sequences: [
+			...all('functionCall')
+				.filter((it) => ['nextval', 'currval', 'setval'].includes(it.name.at(-1)))
+				.flatMap((it) => literalOf(it.arguments[0])),
+			...all('cast').filter((it) => it.type.name.at(-1) === 'regclass').flatMap((it) => literalOf(it)),
+		],
+	};
 };
 
 // The relations of the database that a view definition reads. A CTE is not in the list. `schema` is null for a

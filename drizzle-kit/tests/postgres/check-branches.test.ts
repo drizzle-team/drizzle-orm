@@ -427,6 +427,15 @@ test.each([
 		failedQuery: 'ALTER TABLE "people" ADD COLUMN "domain"',
 	},
 	{
+		name: 'a generated column with a column name without quotes',
+		people: pgTable('people', {
+			id: integer(),
+			email: text(),
+			domain: text().generatedAlwaysAs(sql`split_part(email, '@', 2)`),
+		}),
+		failedQuery: 'ALTER TABLE "people" ADD COLUMN "domain"',
+	},
+	{
 		name: 'the USING of a policy',
 		people: pgTable(
 			'people',
