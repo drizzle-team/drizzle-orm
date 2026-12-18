@@ -1,4 +1,3 @@
-import { postponed } from '@drizzle/test-utils';
 import { eq, exists, inArray, sql } from 'drizzle-orm';
 import {
 	alias,
@@ -185,12 +184,26 @@ test('view dependencies: aliased view in another schema', () => {
 	expect(dependenciesOf(target)).toStrictEqual([entityKey(schema.schemaName, getViewConfig(schemaView).name)]);
 });
 
-// TODO all below are enhancement
-test.skipIf(postponed)(
-	'view dependencies: plain text name in raw sql is not detected',
-	() => {
-		const target = pgView(viewName, { id: integer() }).as(sql`select * from "v1"`);
+test('view dependencies: plain text name in raw sql', () => {
+	const target = pgView(viewName, { id: integer() }).as(sql`select * from "v1"`);
 
-		expect(dependenciesOf(target)).toStrictEqual([entityKey('public', 'v1')]);
-	},
-);
+	expect(dependenciesOf(target)).toStrictEqual([entityKey('public', 'v1')]);
+});
+
+test('view dependencies: plain text name with a schema in raw sql', () => {
+	const target = pgView(viewName, { id: integer() }).as(sql`select * from v2 join "s"."sv" on true`);
+
+	expect(dependenciesOf(target)).toStrictEqual([entityKey('public', 'v2'), entityKey('s', 'sv')]);
+});
+
+test('view dependencies: a CTE in raw sql with the name of a view is not a dependency', () => {
+	const target = pgView(viewName, { id: integer() }).as(sql`with v1 as (select id from t) select * from v1, mv`);
+
+	expect(dependenciesOf(target)).toStrictEqual([entityKey('public', 'mv')]);
+});
+
+test('view dependencies: raw sql that does not parse gives no dependency', () => {
+	const target = pgView(viewName, { id: integer() }).as(sql`select * from v1 where`);
+
+	expect(dependenciesOf(target)).toStrictEqual([]);
+});

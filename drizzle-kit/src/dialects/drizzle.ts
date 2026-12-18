@@ -137,7 +137,9 @@ export const extractSqliteExisting = (
 	| .existing() view itself (no entry)                   | ✅             | ✅    | ✅    | ✅     |
 	| joined view, any join type (.leftJoin(v1, …), ...)   | ✅             | ✅    | ✅    | ✅     |
 	| aliased view in from or join (alias(v1, 'x'))        | ✅             | ✅    | ✅    | ✅     |
-	| sql`select * from "v1"` (plain text), sql.raw        | ❌             | ❌    | ❌    | ❌     |
+	| sql`select * from "v1"` (plain text), sql.raw        | ✅ pg only     | ❌    | ❌    | ❌     |
+
+	Postgres finds the last row from the parsed definition, see `relationsOfView` in postgres/grammar.ts
 	| sql.identifier('v1')                                 | ❌             | ❌    | ❌    | ❌     |
 
 	Dialects keep joined and aliased view objects in the SQL tree (an aliased view is rendered as its alias),

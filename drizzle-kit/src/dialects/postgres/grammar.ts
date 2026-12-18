@@ -1,5 +1,5 @@
 import { Temporal } from '@js-temporal/polyfill';
-import { type CstNode, isSameClause, parseClause } from 'open-grammar/postgres/query';
+import { createQueryDocument, type CstNode, isSameClause, parseClause, utils } from 'open-grammar/postgres/query';
 import type { possibleIntervals } from '../../utils';
 import {
 	hasTimeZoneSuffix,
@@ -2033,6 +2033,14 @@ export const checkExpressionOf = (definition: string): string => {
 	const element = constraint && find(constraint, 'ConstraintElem');
 	const expression = element && find(element, 'a_expr');
 	return expression ? definition.slice(expression.start, expression.end) : definition;
+};
+
+// The relations of the database that a view definition reads. A CTE is not in the list. `schema` is null for a
+// name without a schema. The result is null if the definition has a syntax error.
+export const relationsOfView = (definition: string): { schema: string | null; name: string }[] | null => {
+	const document = createQueryDocument(definition);
+	if (document.errors.length > 0 || document.statements.length !== 1) return null;
+	return utils.names.analyze(document.ast(0)).relations().map(({ schema, name }) => ({ schema, name }));
 };
 
 export const parseViewDefinition = (value: string | null | undefined): string | null => {
