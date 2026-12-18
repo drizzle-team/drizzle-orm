@@ -2371,8 +2371,7 @@ test('generated + fk', async (t) => {
 		'ALTER TABLE "table_with_gen" ADD CONSTRAINT "table_with_gen_bool_key" UNIQUE("bool");',
 		'ALTER TABLE "table" ADD CONSTRAINT "table_bool_table_with_gen_bool_fkey" FOREIGN KEY ("bool") REFERENCES "table_with_gen"("bool");',
 	]);
-	// push is not triggered on generated change
-	expect(pst).toStrictEqual([]);
+	expect(pst).toStrictEqual(st);
 });
 test('generated + unique', async (t) => {
 	const table1 = pgTable(

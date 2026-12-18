@@ -1,3 +1,4 @@
+import { isSameClause } from 'open-grammar/postgres/query';
 import type { RenameResolverOf } from '../../migrations/convert';
 import { trimChar } from '../../utils';
 import { mockResolver } from '../../utils/mocks';
@@ -23,6 +24,23 @@ export type ConcurrentlyResolver = (it: {
 	kind: 'create_index' | 'drop_index' | 'recreate_index';
 	index: Index;
 }) => Promise<boolean>;
+
+// The type of a column as SQL text. The name of an enum can need quotes.
+const typeTextOf = (it: Pick<Column, 'type' | 'typeSchema' | 'dimensions'>): string =>
+	(it.typeSchema ? `"${it.type.replaceAll('"', '""')}"` : it.type) + '[]'.repeat(it.dimensions);
+
+// An index column as SQL text. A schema can give a plain column, also with its order, as an expression, so both
+// kinds compare as one. The default order adds no text, because the text of an expression can hold the order.
+// The database gives an expression without the parentheses that an index column needs.
+const indexColumnText = (it: Index['columns'][number], fromDatabase: boolean): string => {
+	const value = !it.isExpression
+		? `"${it.value.replaceAll('"', '""')}"`
+		: fromDatabase
+		? `(${it.value})`
+		: it.value;
+	if (it.asc) return it.nullsFirst ? `${value} NULLS FIRST` : value;
+	return `${value} DESC NULLS ${it.nullsFirst ? 'FIRST' : 'LAST'}`;
+};
 
 const columnKey = (it: { schema: string; table: string; name: string }) =>
 	JSON.stringify([it.schema, it.table, it.name]);
@@ -85,6 +103,17 @@ export const ddlDiff = async (
 	const deletedPrivileges = privilegesDiff.filter((it) => it.$diffType === 'drop');
 
 	const { created: columnsToCreate, deleted: columnsToDelete, renamed: columnRenames } = await entities.diff('columns');
+
+	// The table, the types of its columns and its renamed columns, for the comparison of two expressions over the table.
+	const expressionScopeOf = (ddl: PostgresDDL, schema: string, table: string) => ({
+		table,
+		columnTypes: Object.fromEntries(ddl.columns.list({ schema, table }).map((it) => [it.name, typeTextOf(it)])),
+		renamedColumns: Object.fromEntries(
+			columnRenames.filter((it) => it.to.schema === schema && it.to.table === table).map((
+				it,
+			) => [it.from.name, it.to.name]),
+		),
+	});
 
 	if (keepGeneratedNames) {
 		preserveEntityNames(ddl1.uniques, ddl2.uniques, mode);
@@ -205,8 +234,19 @@ export const ddlDiff = async (
 
 	const jsonRecreateIndex: JsonRecreateIndex[] = [];
 	for (const idx of indexesAlters) {
-		const forWhere = !!idx.where && (idx.where.from !== null && idx.where.to !== null ? mode !== 'push' : true);
-		const forColumns = !!idx.columns && (idx.columns.from.length === idx.columns.to.length ? mode !== 'push' : true);
+		// Postgres gives an expression back in another form than the schema has it, so push compares the meaning.
+		const scope = expressionScopeOf(ddl2, idx.schema, idx.table);
+		const isSameInPush = (clause: 'a_expr' | 'index_elem', from: string, to: string) =>
+			mode === 'push' && isSameClause(clause, from, to, scope);
+		const forWhere = !!idx.where
+			&& (idx.where.from !== null && idx.where.to !== null
+				? !isSameInPush('a_expr', idx.where.from, idx.where.to)
+				: true);
+		const forColumns = !!idx.columns && (idx.columns.from.length === idx.columns.to.length
+			? idx.columns.from.some((from, i) =>
+				!isSameInPush('index_elem', indexColumnText(from, true), indexColumnText(idx.columns!.to[i]!, false))
+			)
+			: true);
 
 		if (idx.isUnique || idx.method || idx.with || forColumns || forWhere) {
 			const index = ddl2.indexes.one({ schema: idx.schema, table: idx.table, name: idx.name })!;
@@ -285,6 +325,7 @@ export const ddlDiff = async (
 			if (
 				it.type.from === it.type.to.replace('numeric', 'decimal')
 				|| it.type.to === it.type.from.replace('numeric', 'decimal')
+				|| isSameClause('Typename', it.type.from, it.type.to)
 			) {
 				delete it.type;
 			}
@@ -453,7 +494,10 @@ export const ddlDiff = async (
 		// We should check on push only here since
 		// if check definition was updated because of dropping column - we need to create
 		// that check back and ignore other
-		if (mode === 'push') return;
+		if (
+			mode === 'push'
+			&& isSameClause('a_expr', it.$left.value, it.$right.value, expressionScopeOf(ddl2, it.schema, it.table))
+		) return;
 
 		jsonAlterCheckConstraints.push(prepareStatement('alter_check', {
 			diff: it,
@@ -474,6 +518,13 @@ export const ddlDiff = async (
 				delete it.withCheck;
 			}
 		}
+		if (mode === 'push') {
+			const scope = expressionScopeOf(ddl2, it.schema, it.table);
+			for (const key of ['using', 'withCheck'] as const) {
+				const change = it[key];
+				if (change?.from && change.to && isSameClause('a_expr', change.from, change.to, scope)) delete it[key];
+			}
+		}
 		return ddl1.policies.hasDiff(it);
 	});
 
@@ -483,7 +534,7 @@ export const ddlDiff = async (
 	// using/withcheck in policy is a SQL expression which can be formatted by database in a different way,
 	// thus triggering recreations/alternations on push
 	const jsonAlterOrRecreatePoliciesStatements = alteredPolicies.filter((it) => {
-		return it.as || it.for || it.roles || !((it.using || it.withCheck) && mode === 'push');
+		return it.as || it.for || it.roles || it.using || it.withCheck;
 	}).map(
 		(it) => {
 			const to = ddl2.policies.one({
@@ -780,7 +831,11 @@ export const ddlDiff = async (
 
 	const columnsToRecreate = columnAlters.filter((it) => it.generated && it.generated.to !== null).filter((it) => {
 		// if push and definition changed
-		return !(it.generated?.to && it.generated.from && mode === 'push');
+		return !(it.generated?.to && it.generated.from && mode === 'push'
+			&& isSameClause('a_expr', it.generated.from.as, it.generated.to.as, {
+				...expressionScopeOf(ddl2, it.schema, it.table),
+				type: typeTextOf(it.$right),
+			}));
 	});
 
 	const isSameFk = (a: ForeignKey, b: ForeignKey) => a.schema === b.schema && a.table === b.table && a.name === b.name;

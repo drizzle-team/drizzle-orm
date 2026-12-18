@@ -1,4 +1,5 @@
 import { Temporal } from '@js-temporal/polyfill';
+import { type CstNode, isSameClause, parseClause } from 'open-grammar/postgres/query';
 import type { possibleIntervals } from '../../utils';
 import {
 	hasTimeZoneSuffix,
@@ -2023,6 +2024,17 @@ export const parseCheckDefinition = (value: string): string => {
 	return value.replace(/^CHECK\s*\(\(/, '').replace(/\)\)\s*$/, '');
 };
 
+// The expression of a check as `pg_get_constraintdef` gives the check: `CHECK ((a > 0)) NOT VALID` gives `(a > 0)`.
+export const checkExpressionOf = (definition: string): string => {
+	const { cst, errors } = parseClause('TableConstraint', definition);
+	const find = (node: CstNode, kind: string): CstNode | undefined =>
+		node.children.find((child): child is CstNode => child.type === 'node' && child.kind === kind);
+	const constraint = errors.length === 0 ? find(cst, 'TableConstraint') : undefined;
+	const element = constraint && find(constraint, 'ConstraintElem');
+	const expression = element && find(element, 'a_expr');
+	return expression ? definition.slice(expression.start, expression.end) : definition;
+};
+
 export const parseViewDefinition = (value: string | null | undefined): string | null => {
 	if (!value) return null;
 	return value.replace(/\s+/g, ' ').replace(';', '').trim();
@@ -2236,6 +2248,10 @@ export const defaultsCommutative = (
 	// if define '[4.0]', psql will store it as '[4]'
 	if (type.startsWith('vector')) {
 		if (from?.replaceAll('.0', '') === to) return true;
+	}
+
+	if (from !== null && to !== null && isSameClause('a_expr', from, to, { type: type + '[]'.repeat(dimensions) })) {
+		return true;
 	}
 
 	return false;

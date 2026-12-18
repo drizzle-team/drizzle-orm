@@ -740,6 +740,9 @@ importers:
       ohm-js:
         specifier: ^17.1.0
         version: 17.2.1
+      open-grammar:
+        specifier: https://pkg.pr.new/drizzle-team/open-grammar@7385a65
+        version: https://pkg.pr.new/drizzle-team/open-grammar@7385a65
       orm044:
         specifier: npm:drizzle-orm@0.44.1
         version: drizzle-orm@0.44.1(1bdb02f4dd901200f9f5c316447938bd)
@@ -7663,6 +7666,7 @@ packages:
 
   fontfaceobserver@2.3.0:
     resolution: {integrity: sha512-6FPvD/IVyT4ZlNe7Wcn5Fb/4ChigpucKYSvD6a+0iMoLn2inpo711eyIcKjmDtE5XNcgAkSH9uN/nfAeZzHEfg==}
+    deprecated: No longer maintained. All modern browsers support the CSS Font Loading API (document.fonts and FontFace); use that instead.
 
   for-each@0.3.5:
     resolution: {integrity: sha512-dKx12eRCVIzqCxFGplyFKJMPvLEWgmNtUrpTiJIR5u97zEhRG8ySrtboPHZXx7daLxQVrl643cTzbab2tkQjxg==}
@@ -9035,6 +9039,30 @@ packages:
   onetime@7.0.0:
     resolution: {integrity: sha512-VXJjc87FScF88uafS3JllDgvAm+c/Slfz06lorj2uAY34rlUu0Nt+v8wreiImcrgAjjIHp1rXpTDlLOGw29WwQ==}
     engines: {node: '>=18'}
+
+  open-grammar@https://pkg.pr.new/drizzle-team/open-grammar@7385a65:
+    resolution: {integrity: sha512-WPgWYIwY/CDTvk24THVQdnO7zxv4rHPVMb9ul83arFfDfkNAX8AeU1nUEksooQ9OYOVoR2C2z6aV0jTQkjZRyA==, tarball: https://pkg.pr.new/drizzle-team/open-grammar@7385a65}
+    version: 0.0.0-preview-7385a65
+    peerDependencies:
+      '@codemirror/autocomplete': ^6.18.0
+      '@codemirror/language': ^6.10.0
+      '@codemirror/lint': ^6.8.0
+      '@codemirror/state': ^6.5.0
+      '@codemirror/view': ^6.35.0
+      '@lezer/highlight': ^1.2.0
+    peerDependenciesMeta:
+      '@codemirror/autocomplete':
+        optional: true
+      '@codemirror/language':
+        optional: true
+      '@codemirror/lint':
+        optional: true
+      '@codemirror/state':
+        optional: true
+      '@codemirror/view':
+        optional: true
+      '@lezer/highlight':
+        optional: true
 
   open@10.2.0:
     resolution: {integrity: sha512-YgBpdJHPyQ2UE5x+hlSXcnejzAvD0b22U2OuAP+8OnlJT+PjWPxtgmGqKKc+RgTM63U9gN0YzrYc71R2WT/hTA==}
@@ -18714,6 +18742,8 @@ snapshots:
     dependencies:
       mimic-function: 5.0.1
 
+  open-grammar@https://pkg.pr.new/drizzle-team/open-grammar@7385a65: {}
+
   open@10.2.0:
     dependencies:
       default-browser: 5.4.0
@@ -20075,7 +20105,7 @@ snapshots:
       '@azure/identity': 4.13.0(supports-color@10.2.2)
       '@azure/keyvault-keys': 4.10.0(supports-color@10.2.2)
       '@js-joda/core': 5.6.5
-      '@types/node': 25.5.0
+      '@types/node': 26.1.2
       bl: 6.1.5
       iconv-lite: 0.6.3
       js-md4: 0.3.2

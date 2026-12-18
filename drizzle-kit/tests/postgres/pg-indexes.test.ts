@@ -218,6 +218,8 @@ test('altering indexes', async () => {
 		'DROP INDEX "changeName";',
 		'DROP INDEX "addColumn";',
 		'CREATE INDEX "addColumn" ON "users" ("name" DESC NULLS LAST,"id") WITH (fillfactor=70);',
+		'DROP INDEX "changeExpression";',
+		'CREATE INDEX "changeExpression" ON "users" ("id" DESC NULLS LAST,name desc);',
 		'DROP INDEX "changeUsing";',
 		'CREATE INDEX "changeUsing" ON "users" USING hash ("name");',
 		'DROP INDEX "changeWith";',
@@ -278,7 +280,7 @@ test('indexes test case #1', async () => {
 	expect(pst).toStrictEqual(st0);
 });
 
-test('Indexes properties that should not trigger push changes', async () => {
+test('Push compares index expressions and predicates, and ignores the operator class', async () => {
 	const schema1 = {
 		users: pgTable('users', {
 			id: serial('id').primaryKey(),
@@ -301,7 +303,7 @@ test('Indexes properties that should not trigger push changes', async () => {
 			index('indx1').on(t.name.desc()),
 			index('indx2').on(t.name.desc()).where(sql`false`),
 			index('indx3').on(t.name.op('test')).where(sql`true`),
-			index('indx4').on(sql`lower(id)`).where(sql`true`),
+			index('indx4').on(sql`upper(name)`).where(sql`true`),
 		]),
 	};
 
@@ -318,11 +320,15 @@ test('Indexes properties that should not trigger push changes', async () => {
 		'DROP INDEX "indx3";',
 		'CREATE INDEX "indx3" ON "users" ("name" test);',
 		'DROP INDEX "indx4";',
-		'CREATE INDEX "indx4" ON "users" (lower(id));',
+		'CREATE INDEX "indx4" ON "users" (upper(name));',
 	]);
 	expect(pst).toStrictEqual([
+		'DROP INDEX "changeExpression";',
+		'CREATE INDEX "changeExpression" ON "users" ("id" DESC NULLS LAST,name desc);',
 		'DROP INDEX "indx2";',
 		'CREATE INDEX "indx2" ON "users" ("name" DESC NULLS LAST) WHERE false;',
+		'DROP INDEX "indx4";',
+		'CREATE INDEX "indx4" ON "users" (upper(name));',
 	]);
 });
 
@@ -394,12 +400,12 @@ test('indexes #0', async (t) => {
 		'CREATE INDEX "newName" ON "users" ("name" DESC NULLS LAST,name) WITH (fillfactor=70);',
 	]);
 
-	// for push we ignore change of index expressions
 	expect(pst).toStrictEqual([
 		'DROP INDEX "changeName";',
 		'DROP INDEX "addColumn";',
 		'CREATE INDEX "addColumn" ON "users" ("name" DESC NULLS LAST,"id") WITH (fillfactor=70);',
-		// 'DROP INDEX "changeExpression";',
+		'DROP INDEX "changeExpression";',
+		'CREATE INDEX "changeExpression" ON "users" ("id" DESC NULLS LAST,name desc);',
 		'DROP INDEX "changeUsing";',
 		'CREATE INDEX "changeUsing" ON "users" USING hash ("name");',
 		'DROP INDEX "changeWith";',
@@ -409,7 +415,6 @@ test('indexes #0', async (t) => {
 		'DROP INDEX "removeExpression";',
 		'CREATE INDEX "removeExpression" ON "users" ("name" DESC NULLS LAST);',
 		'CREATE INDEX "newName" ON "users" ("name" DESC NULLS LAST,name) WITH (fillfactor=70);',
-		// 'CREATE INDEX "changeExpression" ON "users" ("id" DESC NULLS LAST,name desc);',
 	]);
 });
 
@@ -711,7 +716,7 @@ test('index #9', async () => {
 		`CREATE UNIQUE INDEX "email_unique_idx" ON "table1" ("email");`,
 	];
 	expect(st2).toStrictEqual(expectedSt2);
-	expect(pst2).toStrictEqual([]); // diffs for columns on push are ignored
+	expect(pst2).toStrictEqual(expectedSt2);
 
 	const { sqlStatements: st3 } = await diff(n2, schema2, []);
 	const { sqlStatements: pst3 } = await push({ db, to: schema2 });
