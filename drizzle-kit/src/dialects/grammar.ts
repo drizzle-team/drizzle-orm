@@ -74,9 +74,9 @@ export type Dependencies = { tables: Named[]; views: Named[]; sequences: Named[]
 type Text = string | null | undefined;
 
 // The names that a parser reads from one SQL text. `sequences` holds the string literals of `nextval`, `currval`,
-// `setval` and `::regclass`. A reader gives null for a text that it cannot parse.
+// `setval` and `::regclass`. A text that the parser rejects gives no names.
 export type TextNames = { relations: string[][]; columns: string[][]; sequences: string[] };
-export type TextNamesReader = (text: string, isOfTable: boolean) => TextNames | null;
+export type TextNamesReader = (text: string, isOfTable: boolean) => TextNames;
 
 // The lists of a DDL that `dependenciesOf` reads, read one time for all texts. `order` is the position of a column
 // in the column list, so that the result keeps the order of the DDL.
@@ -95,8 +95,8 @@ const columnKey = (schema: string, table: string) => JSON.stringify([schema, tab
 // table of the texts can be an alias, so it matches every table.
 // Drizzle quotes every name that it writes into the texts of a table, and an unquoted word there can be a
 // function, a type or a keyword with the name of a column. So for such texts only quoted paths count.
-// With `namesOf`, a text that it can parse gives its names from the parser: a relation is then a name in FROM or
-// a type name, and a column is a column reference, quoted or not. The rules above read the other texts.
+// With `namesOf`, the names come from the parser of the dialect, and the two rules above about paths and quotes
+// do not apply: a relation is then a name in FROM or a type name, and a column is a column reference, quoted or not.
 const dependenciesOf = (
 	texts: Text[],
 	ddl: DependencySource,
@@ -105,8 +105,8 @@ const dependenciesOf = (
 ): Dependencies => {
 	// Each text is read alone, because a name at the end of one text is not followed by the start of the next.
 	const read = texts.filter((text) => text !== null && text !== undefined).map((text) => {
-		const parsed = namesOf?.(text, table !== undefined);
-		if (parsed) {
+		if (namesOf) {
+			const parsed = namesOf(text, table !== undefined);
 			return {
 				...parsed,
 				sequences: parsed.sequences.flatMap((it) => pathsIn(it).map((path) => path.parts)),

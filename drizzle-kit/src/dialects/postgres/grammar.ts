@@ -2044,18 +2044,19 @@ export const checkExpressionOf = (definition: string): string => {
 };
 
 // The names in a SQL text of the schema, for `dependencyReader`. A text of a table is one expression, and the
-// column of an index, and the other texts are view definitions. A CTE is no relation. The result is null if the text has a syntax error.
+// column of an index, and the other texts are view definitions. A CTE is no relation. A text with a syntax error gives no names.
 export const namesOfText: TextNamesReader = (text, isOfTable) => {
+	const noNames = { relations: [], columns: [], sequences: [] };
 	let ast: AstNode | null;
 	try {
 		const document = isOfTable ? null : createQueryDocument(text);
-		if (document && (document.errors.length > 0 || document.statements.length !== 1)) return null;
+		if (document && (document.errors.length > 0 || document.statements.length !== 1)) return noNames;
 		// An index column with an order or an operator class, such as `name desc`, is no expression.
 		ast = document ? document.ast(0) : (parseClause('a_expr', text).ast ?? parseClause('index_elem', text).ast);
 	} catch {
-		return null;
+		return noNames;
 	}
-	if (ast === null) return null;
+	if (ast === null) return noNames;
 	const all = (kind: string) => utils.ast.findAll(ast, kind) as unknown as Record<string, any>[];
 	const literalOf = (node: Record<string, any> | undefined): string[] => {
 		const literal = node?.kind === 'cast' ? node.expression : node;
