@@ -130,7 +130,7 @@
 		"mysql2": "catalog:",
 		"node-fetch": "^3.3.2",
 		"ohm-js": "^17.1.0",
-		"open-grammar": "https://pkg.pr.new/drizzle-team/open-grammar@ac64c57",
+		"open-grammar": "https://pkg.pr.new/drizzle-team/open-grammar@1d020f0",
 		"orm044": "npm:drizzle-orm@0.44.1",
 		"oxc-parser": "^0.157.0",
 		"pg": "catalog:",
