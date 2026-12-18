@@ -741,8 +741,8 @@ importers:
         specifier: ^17.1.0
         version: 17.2.1
       open-grammar:
-        specifier: https://pkg.pr.new/drizzle-team/open-grammar@7385a65
-        version: https://pkg.pr.new/drizzle-team/open-grammar@7385a65
+        specifier: https://pkg.pr.new/drizzle-team/open-grammar@ac64c57
+        version: https://pkg.pr.new/drizzle-team/open-grammar@ac64c57
       orm044:
         specifier: npm:drizzle-orm@0.44.1
         version: drizzle-orm@0.44.1(1bdb02f4dd901200f9f5c316447938bd)
@@ -9040,9 +9040,9 @@ packages:
     resolution: {integrity: sha512-VXJjc87FScF88uafS3JllDgvAm+c/Slfz06lorj2uAY34rlUu0Nt+v8wreiImcrgAjjIHp1rXpTDlLOGw29WwQ==}
     engines: {node: '>=18'}
 
-  open-grammar@https://pkg.pr.new/drizzle-team/open-grammar@7385a65:
-    resolution: {integrity: sha512-WPgWYIwY/CDTvk24THVQdnO7zxv4rHPVMb9ul83arFfDfkNAX8AeU1nUEksooQ9OYOVoR2C2z6aV0jTQkjZRyA==, tarball: https://pkg.pr.new/drizzle-team/open-grammar@7385a65}
-    version: 0.0.0-preview-7385a65
+  open-grammar@https://pkg.pr.new/drizzle-team/open-grammar@ac64c57:
+    resolution: {integrity: sha512-D/zc0TpZ1bl6D4LvQhA7CiGcJ+QFE17Nl3UFjcw+44Z5YppZAyJJ2ZQm8MglxGzPohrRjSzAXL6y3chwsteNkw==, tarball: https://pkg.pr.new/drizzle-team/open-grammar@ac64c57}
+    version: 0.0.0-preview-ac64c57
     peerDependencies:
       '@codemirror/autocomplete': ^6.18.0
       '@codemirror/language': ^6.10.0
@@ -18742,7 +18742,7 @@ snapshots:
     dependencies:
       mimic-function: 5.0.1
 
-  open-grammar@https://pkg.pr.new/drizzle-team/open-grammar@7385a65: {}
+  open-grammar@https://pkg.pr.new/drizzle-team/open-grammar@ac64c57: {}
 
   open@10.2.0:
     dependencies:

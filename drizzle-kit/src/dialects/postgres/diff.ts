@@ -1,4 +1,4 @@
-import { isSameClause } from 'open-grammar/postgres/query';
+import { compareQueries, isSameClause, type SchemaDescription } from 'open-grammar/postgres/query';
 import type { RenameResolverOf } from '../../migrations/convert';
 import { trimChar } from '../../utils';
 import { mockResolver } from '../../utils/mocks';
@@ -758,11 +758,31 @@ export const ddlDiff = async (
 			}),
 	);
 
+	// The tables with their columns for `*` in a view. The columns have the order of the database, and a column
+	// that the schema adds comes last, where ALTER TABLE puts it. Views are not listed, so each schema is partial.
+	const tablesInDatabaseOrder = (): SchemaDescription => {
+		const schemas = new Map<string, SchemaDescription['schemas'][number]['relations'][number][]>();
+		for (const table of ddl2.tables.list()) {
+			const names = ddl2.columns.list({ schema: table.schema, table: table.name }).map((column) => column.name);
+			const stored = ddl1.columns.list({ schema: table.schema, table: table.name }).map((column) => column.name)
+				.filter((name) => names.includes(name));
+			const columns = [...stored, ...names.filter((name) => !stored.includes(name))].map((name) => ({ name }));
+			schemas.set(table.schema, [...(schemas.get(table.schema) ?? []), { name: table.name, kind: 'table', columns }]);
+		}
+		return { schemas: [...schemas].map(([name, relations]) => ({ name, relations, isPartial: true })) };
+	};
+	let viewSchema: SchemaDescription | undefined;
+
 	const filteredViewAlters = alters.filter((it): it is DiffEntities['views'] => {
 		if (it.entityType !== 'views') return false;
 
+		// Postgres stores the query of a view in its own form. Push recreates the view only if the parsed queries
+		// differ. A query that cannot be compared stays as it is in the database.
 		if (it.definition && mode === 'push') {
-			delete it.definition;
+			const { from, to } = it.definition;
+			const isChanged = from !== null && to !== null
+				&& compareQueries(from, to, { schema: viewSchema ??= tablesInDatabaseOrder() }) === 'different';
+			if (!isChanged) delete it.definition;
 		}
 
 		// default access method
