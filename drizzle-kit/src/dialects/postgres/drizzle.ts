@@ -67,6 +67,7 @@ import {
 	maxRangeForIdentityBasedOn,
 	minRangeForIdentityBasedOn,
 	Point,
+	relationsOfView,
 	splitSqlType,
 	stringFromIdentityProperty,
 	trimDefaultValueSuffix,
@@ -798,6 +799,21 @@ export const fromDrizzleSchema = (
 		});
 
 		metadata.viewDependencies.set(entityKey(viewSchema, viewName), findViewDependencies(query!, viewKey));
+	}
+
+	// A view that is named in plain SQL text is not an object of the query, so the definition is parsed for it.
+	// A name without a schema matches the view in every schema, because the search path is not known here.
+	for (const view of res.views) {
+		const key = entityKey(view.schema, view.name);
+		const found = new Set(metadata.viewDependencies.get(key));
+		for (const relation of relationsOfView(view.definition ?? '') ?? []) {
+			for (const it of combinedViews) {
+				const schemaOfView = it.schema ?? 'public';
+				if (it.name !== relation.name || (relation.schema !== null && relation.schema !== schemaOfView)) continue;
+				if (schemaOfView !== view.schema || it.name !== view.name) found.add(entityKey(schemaOfView, it.name));
+			}
+		}
+		metadata.viewDependencies.set(key, [...found]);
 	}
 
 	res.enums = schema.enums.map<Enum>((e) => {

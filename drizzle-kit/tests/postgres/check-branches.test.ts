@@ -410,6 +410,16 @@ test.each([
 		hints: [indexAsUsual('people', 'people_email')],
 	},
 	{
+		name: 'an index column with an order and a name without quotes',
+		people: pgTable(
+			'people',
+			{ id: integer(), email: text() },
+			() => [index('people_email').on(sql`email desc`)],
+		),
+		failedQuery: 'CREATE INDEX "people_email"',
+		hints: [indexAsUsual('people', 'people_email')],
+	},
+	{
 		name: 'the WHERE of a partial index',
 		people: pgTable('people', { id: integer(), email: text() }, (t) => [
 			index('people_id').on(t.id).where(sql`${t.email} is not null`),
@@ -423,6 +433,15 @@ test.each([
 			id: integer(),
 			email: text(),
 			domain: text().generatedAlwaysAs(sql`split_part("email", '@', 2)`),
+		}),
+		failedQuery: 'ALTER TABLE "people" ADD COLUMN "domain"',
+	},
+	{
+		name: 'a generated column with a column name without quotes',
+		people: pgTable('people', {
+			id: integer(),
+			email: text(),
+			domain: text().generatedAlwaysAs(sql`split_part(email, '@', 2)`),
 		}),
 		failedQuery: 'ALTER TABLE "people" ADD COLUMN "domain"',
 	},

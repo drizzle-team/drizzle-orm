@@ -71,9 +71,9 @@
 	},
 	"devDependencies": {
 		"@aws-sdk/client-rds-data": "catalog:",
-		"@clickhouse/client": "^1.23.1",
 		"@aws/aurora-dsql-node-postgres-connector": "catalog:",
 		"@aws/aurora-dsql-postgresjs-connector": "catalog:",
+		"@clickhouse/client": "^1.23.1",
 		"@cloudflare/workers-types": "catalog:",
 		"@drizzle-team/brocli": "0.12.1",
 		"@drizzle-team/postgres": "workspace:*",
@@ -130,6 +130,7 @@
 		"mysql2": "catalog:",
 		"node-fetch": "^3.3.2",
 		"ohm-js": "^17.1.0",
+		"open-grammar": "https://pkg.pr.new/drizzle-team/open-grammar@1d020f0",
 		"orm044": "npm:drizzle-orm@0.44.1",
 		"oxc-parser": "^0.157.0",
 		"pg": "catalog:",

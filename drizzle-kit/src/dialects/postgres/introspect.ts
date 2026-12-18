@@ -25,6 +25,7 @@ import type {
 	ViewColumn,
 } from './ddl';
 import {
+	checkExpressionOf,
 	defaultForColumn,
 	isSerialExpression,
 	isSystemNamespace,
@@ -1122,7 +1123,7 @@ export const introspectDetails = async (
 			schema: table.schema,
 			table: table.name,
 			name: check.name,
-			value: check.definition.startsWith('CHECK (') ? check.definition.slice(7, -1) : check.definition,
+			value: checkExpressionOf(check.definition),
 		});
 	}
 	progressCallback('checks', checks.length, 'done');

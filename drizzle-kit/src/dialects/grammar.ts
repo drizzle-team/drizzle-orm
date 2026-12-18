@@ -73,6 +73,11 @@ type ColumnNamed = Named & { table: string };
 export type Dependencies = { tables: Named[]; views: Named[]; sequences: Named[]; columns: ColumnNamed[] };
 type Text = string | null | undefined;
 
+// The names that a parser reads from one SQL text. `sequences` holds the string literals of `nextval`, `currval`,
+// `setval` and `::regclass`. A text that the parser rejects gives no names.
+export type TextNames = { relations: string[][]; columns: string[][]; sequences: string[] };
+export type TextNamesReader = (text: string, isOfTable: boolean) => TextNames;
+
 // The lists of a DDL that `dependenciesOf` reads, read one time for all texts. `order` is the position of a column
 // in the column list, so that the result keeps the order of the DDL.
 type DependencySource = {
@@ -90,20 +95,41 @@ const columnKey = (schema: string, table: string) => JSON.stringify([schema, tab
 // table of the texts can be an alias, so it matches every table.
 // Drizzle quotes every name that it writes into the texts of a table, and an unquoted word there can be a
 // function, a type or a keyword with the name of a column. So for such texts only quoted paths count.
-const dependenciesOf = (texts: Text[], ddl: DependencySource, table?: Named): Dependencies => {
+// With `namesOf`, the names come from the parser of the dialect, and the two rules above about paths and quotes
+// do not apply: a relation is then a name in FROM or a type name, and a column is a column reference, quoted or not.
+const dependenciesOf = (
+	texts: Text[],
+	ddl: DependencySource,
+	table?: Named,
+	namesOf?: TextNamesReader,
+): Dependencies => {
 	// Each text is read alone, because a name at the end of one text is not followed by the start of the next.
-	const names = texts.flatMap((text) => pathsIn(text ?? null, table !== undefined));
-	const relationPaths = names.map((it) => it.parts);
-	const paths = names.filter((it) => !it.isType).map((it) => it.parts);
-	const sequencePaths = texts
-		.flatMap((text) => [
-			...(text ?? '').matchAll(
+	const read = texts.filter((text) => text !== null && text !== undefined).map((text) => {
+		if (namesOf) {
+			const parsed = namesOf(text, table !== undefined);
+			return {
+				...parsed,
+				sequences: parsed.sequences.flatMap((it) => pathsIn(it).map((path) => path.parts)),
+			};
+		}
+		const names = pathsIn(text, table !== undefined);
+		const literals = [
+			...text.matchAll(
 				/(\b(?:nextval|currval|setval)\s*\(\s*)?('(?:[^']|'')*')(\s*::\s*regclass\b)?|"(?:[^"]|"")+"/gi,
 			),
-		])
-		.filter(([, call, literal, cast]) => literal && (call || cast))
-		.flatMap(([, , literal]) => pathsIn(literal!.slice(1, -1).replaceAll("''", "'")).map((it) => it.parts));
-	if (relationPaths.length === 0 && sequencePaths.length === 0) {
+		].filter(([, call, literal, cast]) => literal && (call || cast));
+		return {
+			relations: names.map((it) => it.parts),
+			columns: names.filter((it) => !it.isType).map((it) => it.parts),
+			sequences: literals.flatMap(([, , literal]) =>
+				pathsIn(literal!.slice(1, -1).replaceAll("''", "'")).map((it) => it.parts)
+			),
+		};
+	});
+	const relationPaths = read.flatMap((it) => it.relations);
+	const paths = read.flatMap((it) => it.columns);
+	const sequencePaths = read.flatMap((it) => it.sequences);
+	if (relationPaths.length === 0 && paths.length === 0 && sequencePaths.length === 0) {
 		return { tables: [], views: [], sequences: [], columns: [] };
 	}
 	const isNamedIn = (list: string[][]) => ({ schema, name }: Named) =>
@@ -135,13 +161,13 @@ const dependenciesOf = (texts: Text[], ddl: DependencySource, table?: Named): De
 };
 
 // The names of `ddl` in the SQL texts of indexes, policies, views and the objects of a table. `ofTexts` reads the
-// texts of an object of table `schema`.`table`.
+// texts of an object of table `schema`.`table`. `namesOf` is the parser of the dialect, if it has one.
 export const dependencyReader = (ddl: {
 	tables: { list: () => Named[] };
 	views: { list: () => Named[] };
 	sequences: { list: () => Named[] };
 	columns: { list: () => ColumnNamed[] };
-}) => {
+}, namesOf?: TextNamesReader) => {
 	const columnsByTable: DependencySource['columnsByTable'] = new Map();
 	ddl.columns.list().forEach((column, order) => {
 		const key = columnKey(column.schema, column.table);
@@ -156,7 +182,7 @@ export const dependencyReader = (ddl: {
 		columnsByTable,
 	};
 	const ofTexts = (schema: string, table: string, ...texts: Text[]) =>
-		dependenciesOf(texts, source, { schema, name: table });
+		dependenciesOf(texts, source, { schema, name: table }, namesOf);
 	return {
 		ofTexts,
 		ofIndex: (index: {
@@ -173,6 +199,6 @@ export const dependencyReader = (ddl: {
 			),
 		ofPolicy: (policy: { schema: string; table: string; using: Text; withCheck: Text }) =>
 			ofTexts(policy.schema, policy.table, policy.using, policy.withCheck),
-		ofView: (view: { definition: Text }) => dependenciesOf([view.definition], source),
+		ofView: (view: { definition: Text }) => dependenciesOf([view.definition], source, undefined, namesOf),
 	};
 };

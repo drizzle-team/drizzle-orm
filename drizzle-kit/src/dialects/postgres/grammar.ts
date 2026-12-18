@@ -1,4 +1,12 @@
 import { Temporal } from '@js-temporal/polyfill';
+import {
+	type AstNode,
+	createQueryDocument,
+	type CstNode,
+	isSameClause,
+	parseClause,
+	utils,
+} from 'open-grammar/postgres/query';
 import type { possibleIntervals } from '../../utils';
 import {
 	hasTimeZoneSuffix,
@@ -23,6 +31,7 @@ import {
 	parseParams,
 	unescapeFromSqlDefault,
 } from '../grammar';
+import type { TextNamesReader } from '../grammar';
 import type { Column, DiffEntities, PostgresEntities } from './ddl';
 import type { Import } from './typescript';
 
@@ -2023,6 +2032,65 @@ export const parseCheckDefinition = (value: string): string => {
 	return value.replace(/^CHECK\s*\(\(/, '').replace(/\)\)\s*$/, '');
 };
 
+// The expression of a check as `pg_get_constraintdef` gives the check: `CHECK ((a > 0)) NOT VALID` gives `(a > 0)`.
+export const checkExpressionOf = (definition: string): string => {
+	const { cst, errors } = parseClause('TableConstraint', definition);
+	const find = (node: CstNode, kind: string): CstNode | undefined =>
+		node.children.find((child): child is CstNode => child.type === 'node' && child.kind === kind);
+	const constraint = errors.length === 0 ? find(cst, 'TableConstraint') : undefined;
+	const element = constraint && find(constraint, 'ConstraintElem');
+	const expression = element && find(element, 'a_expr');
+	return expression ? definition.slice(expression.start, expression.end) : definition;
+};
+
+// The names in a SQL text of the schema, for `dependencyReader`. A text of a table is one expression, and the
+// column of an index, and the other texts are view definitions. A CTE is no relation. A text with a syntax error gives no names.
+export const namesOfText: TextNamesReader = (text, isOfTable) => {
+	const noNames = { relations: [], columns: [], sequences: [] };
+	let ast: AstNode | null;
+	try {
+		const document = isOfTable ? null : createQueryDocument(text);
+		if (document && (document.errors.length > 0 || document.statements.length !== 1)) return noNames;
+		// An index column with an order or an operator class, such as `name desc`, is no expression.
+		ast = document ? document.ast(0) : (parseClause('a_expr', text).ast ?? parseClause('index_elem', text).ast);
+	} catch {
+		return noNames;
+	}
+	if (ast === null) return noNames;
+	const all = (kind: string) => utils.ast.findAll(ast, kind) as unknown as Record<string, any>[];
+	const literalOf = (node: Record<string, any> | undefined): string[] => {
+		const literal = node?.kind === 'cast' ? node.expression : node;
+		return literal?.kind === 'stringLiteral' ? [literal.value] : [];
+	};
+	return {
+		relations: [
+			...utils.names.analyze(ast).relations().map((it) => (it.schema === null ? [it.name] : [it.schema, it.name])),
+			...all('typeName').map((it) => it.name),
+		],
+		// A field of a row, as in `(t).name`, can be a column of the table that gives the row its type.
+		columns: [
+			...all('columnReference').map((it) => it.name),
+			...all('fieldSelection').map((it) => [it.name]),
+			...all('indexElement').filter((it) => it.column !== null).map((it) => [it.column]),
+			...all('join').flatMap((it) => it.using.map((name: string) => [name])),
+		],
+		sequences: [
+			...all('functionCall')
+				.filter((it) => ['nextval', 'currval', 'setval'].includes(it.name.at(-1)))
+				.flatMap((it) => literalOf(it.arguments[0])),
+			...all('cast').filter((it) => it.type.name.at(-1) === 'regclass').flatMap((it) => literalOf(it)),
+		],
+	};
+};
+
+// The relations of the database that a view definition reads. A CTE is not in the list. `schema` is null for a
+// name without a schema. The result is null if the definition has a syntax error.
+export const relationsOfView = (definition: string): { schema: string | null; name: string }[] | null => {
+	const document = createQueryDocument(definition);
+	if (document.errors.length > 0 || document.statements.length !== 1) return null;
+	return utils.names.analyze(document.ast(0)).relations().map(({ schema, name }) => ({ schema, name }));
+};
+
 export const parseViewDefinition = (value: string | null | undefined): string | null => {
 	if (!value) return null;
 	return value.replace(/\s+/g, ' ').replace(';', '').trim();
@@ -2236,6 +2304,10 @@ export const defaultsCommutative = (
 	// if define '[4.0]', psql will store it as '[4]'
 	if (type.startsWith('vector')) {
 		if (from?.replaceAll('.0', '') === to) return true;
+	}
+
+	if (from !== null && to !== null && isSameClause('a_expr', from, to, { type: type + '[]'.repeat(dimensions) })) {
+		return true;
 	}
 
 	return false;
