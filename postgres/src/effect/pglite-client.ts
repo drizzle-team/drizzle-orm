@@ -25,6 +25,9 @@ export interface PGliteClientConfig extends
 		| 'metrics'
 		| 'decode'
 		| 'temporal'
+		| 'int8'
+		| 'jsonBigints'
+		| 'textValues'
 		| 'prepare'
 		| 'pipeline'
 		| 'types'
@@ -40,6 +43,9 @@ export const make = (pg: PGliteLike, config: PGliteClientConfig = {}) =>
 			applicationName: config.applicationName,
 			decode: config.decode,
 			temporal: config.temporal,
+			int8: config.int8,
+			jsonBigints: config.jsonBigints,
+			textValues: config.textValues,
 			prepare: config.prepare,
 			pipeline: config.pipeline,
 			types: config.types,

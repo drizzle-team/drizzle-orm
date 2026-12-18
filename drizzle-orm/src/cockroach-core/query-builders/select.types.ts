@@ -10,6 +10,8 @@ import type {
 	SelectedFields as SelectedFieldsBase,
 	SelectedFieldsFlat as SelectedFieldsFlatBase,
 	SelectedFieldsOrdered as SelectedFieldsOrderedBase,
+	SelectedFieldsReturning as SelectedFieldsReturningBase,
+	SelectedFieldsReturningNested as SelectedFieldsReturningNestedBase,
 } from '~/operations.ts';
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
 import type {
@@ -20,6 +22,7 @@ import type {
 	JoinNullability,
 	JoinType,
 	MapColumnsToTableAlias,
+	MapSelectionToAlias,
 	SelectMode,
 	SelectResult,
 	SetOperator,
@@ -51,14 +54,14 @@ export type BuildAliasTable<TTable extends CockroachTable | View, TAlias extends
 	: TTable extends CockroachMaterializedView ? CockroachMaterializedViewWithSelection<
 			UpdateViewConfig<TTable['_'], {
 				name: TAlias;
-				selectedFields: MapColumnsToTableAlias<TTable['_']['selectedFields'], TAlias, 'cockroach'>;
+				selectedFields: MapSelectionToAlias<TTable['_']['selectedFields'], TAlias, 'cockroach'>;
 				isAlias: true;
 			}>
 		>
 	: TTable extends View ? CockroachViewWithSelection<
 			UpdateViewConfig<TTable['_'], {
 				name: TAlias;
-				selectedFields: MapColumnsToTableAlias<TTable['_']['selectedFields'], TAlias, 'cockroach'>;
+				selectedFields: MapSelectionToAlias<TTable['_']['selectedFields'], TAlias, 'cockroach'>;
 				isAlias: true;
 			}>
 		>
@@ -164,6 +167,10 @@ export type CockroachSelectCrossJoinFn<
 ) => CockroachSelectJoin<T, TDynamic, 'cross', TJoinedTable, TJoinedName>;
 
 export type SelectedFieldsFlat = SelectedFieldsFlatBase<CockroachColumn>;
+
+export type SelectedFieldsReturning = SelectedFieldsReturningBase<CockroachColumn>;
+
+export type SelectedFieldsReturningNested = SelectedFieldsReturningNestedBase<CockroachColumn, CockroachTable>;
 
 export type SelectedFields = SelectedFieldsBase<CockroachColumn, CockroachTable>;
 

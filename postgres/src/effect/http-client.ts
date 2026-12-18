@@ -10,9 +10,9 @@ import { toSqlError } from './shared.ts';
 
 export * from './DrizzlePostgresHttpClient.ts';
 
-/** The gateway client's settings, with the token as Redacted (or a getter), plus span attributes. */
-export interface DrizzlePostgresHttpClientConfig extends Omit<HttpConfig, 'token'>, Shared.FromClientOptions {
-	readonly token?: Redacted.Redacted | (() => string | Promise<string>) | undefined;
+/** The gateway client's settings, with the auth token as Redacted (or a getter), plus span attributes. */
+export interface DrizzlePostgresHttpClientConfig extends Omit<HttpConfig, 'authToken'>, Shared.FromClientOptions {
+	readonly authToken?: Redacted.Redacted | (() => string | Promise<string>) | undefined;
 }
 
 const hostOf = (url: string) => {
@@ -31,8 +31,11 @@ export const fromClient = (client: HttpClient, options?: Shared.FromClientOption
 export const make = (config: DrizzlePostgresHttpClientConfig) =>
 	Effect.try({
 		try: () => {
-			const { token, spanAttributes, ...rest } = config;
-			const client = new HttpClient({ ...rest, token: Redacted.isRedacted(token) ? Redacted.value(token) : token });
+			const { authToken, spanAttributes, ...rest } = config;
+			const client = new HttpClient({
+				...rest,
+				authToken: Redacted.isRedacted(authToken) ? Redacted.value(authToken) : authToken,
+			});
 			return Shared.fromClient('gateway', client, { spanAttributes, host: hostOf(config.url) });
 		},
 		catch: (e) => toSqlError(e, 'connect'),

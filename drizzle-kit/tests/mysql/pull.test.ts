@@ -40,6 +40,8 @@ import {
 	varchar,
 } from 'drizzle-orm/mysql-core';
 import * as fs from 'fs';
+import { createDDL, interimToDDL } from 'src/dialects/mysql/ddl';
+import { ddlDiffDry } from 'src/dialects/mysql/diff';
 import { Year } from 'src/dialects/mysql/grammar';
 import { fromDatabaseForDrizzle } from 'src/dialects/mysql/introspect';
 import { prepareEntityFilter } from 'src/dialects/pull-utils';
@@ -1333,6 +1335,24 @@ references parent (other_id, child_id);`);
 	expect(generateSqlStatements).toStrictEqual([]);
 });
 
+test('introspect check with a string literal', async () => {
+	await db.query(
+		"create table `users` (`id` int, `name` varchar(100), constraint `name_check` check (`name` <> 'Alex'));",
+	);
+
+	const {
+		pushStatements,
+		pushSqlStatements,
+		generateStatements,
+		generateSqlStatements,
+	} = await diffIntrospect(db, {}, 'check-with-string-literal');
+
+	expect(pushStatements).toStrictEqual([]);
+	expect(generateStatements).toStrictEqual([]);
+	expect(pushSqlStatements).toStrictEqual([]);
+	expect(generateSqlStatements).toStrictEqual([]);
+});
+
 test('introspect check with a backslash, a backtick and "${"', async () => {
 	await db.query(
 		"create table `users` (`id` int, `name` varchar(100), constraint `name_check` check (`name` <> 'a\\\\b${id}'));",
@@ -1361,6 +1381,22 @@ test('introspect check with a backslash, a backtick and "${"', async () => {
 	expect(generateSqlStatements).toStrictEqual([]);
 	for (const part of ['\\', '`', '${']) expect(clauses['name_check']).toContain(part);
 	expect(clauses['name_check_copy']).toBe(clauses['name_check']);
+});
+
+test('table created from a pulled check with a backslash rejects the same values', async () => {
+	await db.query(
+		"create table `users` (`id` int, `name` varchar(100), constraint `name_check` check (`name` <> 'a\\\\b'));",
+	);
+
+	const pulled = await fromDatabaseForDrizzle(db, 'drizzle', () => true, () => {}, {
+		schema: 'drizzle',
+		table: '__drizzle_migrations',
+	});
+	const { sqlStatements } = await ddlDiffDry(createDDL(), interimToDDL(pulled).ddl, 'push');
+	await db.query('drop table `users`;');
+	for (const st of sqlStatements) await db.query(st);
+
+	await expect(db.query("insert into `users` (`name`) values ('a\\\\b');")).rejects.toThrowError(/name_check/);
 });
 
 test('introspect default expressions with a backslash, a backtick and "${"', async () => {

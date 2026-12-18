@@ -5,9 +5,7 @@ import { PgAsyncDatabase } from '~/pg-core/async/db.ts';
 import { PgDialect } from '~/pg-core/dialect.ts';
 import type { PgTransactionConfig } from '~/pg-core/session.ts';
 import type { PgTable } from '~/pg-core/table.ts';
-import type { DrizzlePgConfig } from '~/pg-core/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
 import { postgresCodecs } from './codecs.ts';
 import type {
 	PostgresBatchItem,
@@ -26,6 +24,7 @@ import type {
 } from './session.ts';
 import { PostgresSession } from './session.ts';
 import { createShapeGenerator } from './shape.ts';
+import type { DrizzlePostgresConfig } from './utils.ts';
 
 export class PostgresDatabase<
 	TRelations extends AnyRelations = EmptyRelations,
@@ -184,14 +183,13 @@ export function construct<
 	TClient extends PostgresClient = PostgresClient,
 >(
 	client: TClient,
-	config: DrizzlePgConfig<TRelations> = {},
+	config: DrizzlePostgresConfig<TRelations> = {},
 ): PostgresDatabase<TRelations> & {
 	$client: PostgresClient extends TClient ? Pool : TClient;
 } {
 	const codecs = config.codecs ?? postgresCodecs;
 	const dialect = new PgDialect({
 		codecs,
-		useJitMappers: jitCompatCheck(config.jit),
 		shapeGenerator: createShapeGenerator(codecs),
 	});
 	let logger;

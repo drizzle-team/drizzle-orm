@@ -70,13 +70,20 @@ function construct<TRelations extends AnyRelations = EmptyRelations>(
 
 /**
  * Driver quirks:
- * - `time` values are cut to milliseconds
- * - `timestamp` values with fractional seconds lose `BC`
- * - `null` elements of arrays are dropped (`[1, null, 3]` is returned as `[1, 3]`)
+ * - `time` `24:00:00` is returned as `00:00:00`
+ * - before `@aws-sdk/client-rds-data` 3.1057.0, `null` elements of arrays are dropped (`[1, null, 3]` is returned as
+ *   `[1, 3]`)
+ * - non-integer numbers in `json`, `jsonb` values are returned as doubles (`1.10` as `1.1`): Data API re-serializes them
+ * - string params are typed as `text`: untyped `sql` params need casts to other types
+ * - Data API rejects results holding `interval`, `point`, `line`, `"char"`, `money`, `bit`, `varbit`, `macaddr`,
+ *   `macaddr8`, `xml`, `tsvector`, `tsquery`, `box`, `circle`, `lseg`, `path`, `polygon`, `daterange`, `tsrange`,
+ *   multiranges, `timetz` values, multidimensional arrays, `NaN` / `Infinity` floats and numerics, `infinity` dates,
+ *   dates past year 262142 and `bytea[]` elements that aren't valid UTF-8 (it has no binary arrays and returns their
+ *   elements as text)
  *
  * Unsupported column types (throw on non-null values):
- * - `timetz`, `timestamptz` in `string` mode (converted to UTC, offset dropped)
- * - `bytea[]` (returned empty)
+ * - `timestamptz` in `string` mode (converted to UTC, offset dropped)
+ * - `bigint[]` values past 2^53 (AWS SDK parses the response's JSON numbers, losing their precision)
  */
 export function drizzle<
 	TRelations extends AnyRelations = EmptyRelations,

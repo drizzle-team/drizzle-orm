@@ -1,3 +1,8 @@
+import { normalizeDDL } from 'src/dialects/ddl-canonical';
+import type { DDL, Delta } from 'src/dialects/dialect';
+import { applyDeltas } from 'src/migrations/reconstruct';
+import { expect } from 'vitest';
+
 export const measure = <T>(prom: Promise<T>, label: string): Promise<T> => {
 	return new Promise<T>(async (res, rej) => { // oxlint-disable-line no-async-promise-executor
 		console.time(label);
@@ -151,3 +156,17 @@ export const tsc = makeTSC2(options).tsc2;
 // 		throw new Error(typeCheckResult.stderr || typeCheckResult.stdout);
 // 	}
 // };
+
+// Checks that the deltas from a diff turn `parent` into `next`. A diff changes both of its states, so `parent`
+// must be a copy taken before the call.
+export const expectDeltasRebuildState = <T extends Pick<DDL, 'entities' | 'key' | '_'> & { clone: () => T }>(
+	parent: T,
+	deltas: Delta[],
+	next: T,
+) => {
+	expect(
+		normalizeDDL(applyDeltas(parent.clone(), deltas).entities.list()),
+		'the deltas from the diff rebuild the new state',
+	)
+		.toStrictEqual(normalizeDDL(next.entities.list()));
+};

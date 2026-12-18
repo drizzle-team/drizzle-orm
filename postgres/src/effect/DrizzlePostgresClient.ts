@@ -36,10 +36,20 @@ import { metricAttributes } from '../plugin.ts';
 import type { Pool } from '../pool.ts';
 import type { PgType } from '../spec.ts';
 import type { ConnectConfig, QueryOptions as PostgresQueryOptions, QueryResult } from '../types.ts';
-import { makeCompiler, PostgresJson, toSqlError, type TransactionOptions } from './shared.ts';
+import {
+	type BatchItem,
+	makeCompiler,
+	PostgresJson,
+	type QueryEffect,
+	type StatementBatch,
+	type StatementBatchResult,
+	toSqlError,
+	type TransactionOptions,
+} from './shared.ts';
 
 // Shared with the Aurora and HTTP clients, which load them from ./shared.ts without this client's connection code
 export { makeCompiler, toSqlError } from './shared.ts';
+export type { BatchItem, QueryEffect } from './shared.ts';
 
 export const TypeId = '~@drizzle/postgres/DrizzlePostgresClient';
 export type TypeId = typeof TypeId;
@@ -61,53 +71,52 @@ export interface DrizzlePostgresClient extends Client.Base {
 	/** Runs one Drizzle Postgres query with Drizzle Postgres's options. The result type follows `mode`, as in the async entry
 	 *  point. Inside withTransaction it runs on the transaction's connection. */
 	readonly query: PostgresQuery;
-	/** Runs the Effects as a Batch: one transaction, every statement pipelined on its connection, all or nothing.
-	 *  A tuple of Effects gives a tuple of results, as in Effect.all. */
-	readonly batch: <const Arg extends Iterable<Effect.Effect<any, any, any>>>(effects: Arg) => BatchResult<Arg>;
-	/** Runs the Effects as a Pipeline: concurrently on one connection, without a transaction, so each
-	 *  statement commits on its own. An interrupted statement that waits behind another one still runs
-	 *  on the server. Inside withTransaction it uses the transaction's connection. A tuple of Effects gives a
-	 *  tuple of results, as in Effect.all. */
-	readonly pipeline: <const Arg extends Iterable<Effect.Effect<any, any, any>>>(effects: Arg) => BatchResult<Arg>;
-	/** Connection.bulkInsert as an Effect. Inside withTransaction it uses the transaction's connection, and inside a
-	 *  Pipeline the Pipeline's one. A call whose rows go out in more than one chunk with `atomic` (the default)
-	 *  outside a transaction runs them in a transaction of its own, which the Pipeline's other statements stay out of. */
+	/** SqlClient.batch: runs the Statements and `query` Effects as a Batch, one transaction with every statement
+	 *  pipelined on its connection, all or nothing, and gives each one's value in order: a Statement's rows, a
+	 *  `query`'s result. Inside withTransaction it is a savepoint on the transaction's connection. An empty batch
+	 *  returns `[]` without a transaction. */
+	readonly batch: StatementBatch;
+	/** Runs the Statements and `query` Effects as a Pipeline: concurrently on one connection, without a transaction,
+	 *  so each statement commits on its own. Every statement runs to the end, and the first failure in statement order
+	 *  fails the result; otherwise each item's value, in order, as `batch` gives it. An interrupted statement that
+	 *  waits behind another one still runs on the server. Inside withTransaction it uses the transaction's connection.
+	 *  An empty pipeline returns `[]` without a connection. */
+	readonly pipeline: StatementBatch;
+	/** Connection.bulkInsert as an Effect. Inside withTransaction it uses the transaction's connection. A call whose
+	 *  rows go out in more than one chunk with `atomic` (the default) outside a transaction runs them in a
+	 *  transaction of its own. */
 	readonly bulkInsert: <R = never>(
 		table: string,
 		columns: BulkColumns,
 		rows: BulkRows,
 		options?: BulkInsertOptions<R>,
-	) => Effect.Effect<QueryResult<never>, BulkError, R>;
+	) => Effect.Effect<QueryResult<unknown>, BulkError, R>;
 	/** Connection.bulkUpdate as an Effect, with the connection and transaction rules of bulkInsert. */
 	readonly bulkUpdate: <R = never>(
 		table: string,
 		columns: BulkColumns,
 		rows: BulkRows,
 		options: BulkUpdateOptions<R>,
-	) => Effect.Effect<QueryResult<never>, BulkError, R>;
+	) => Effect.Effect<QueryResult<unknown>, BulkError, R>;
 	/** Connection.copyMany as an Effect, with the connection and transaction rules of bulkInsert. */
 	readonly copyMany: <R = never>(
 		table: string,
 		columns: BulkColumns,
 		rows: BulkRows,
 		options?: CopyManyOptions<R>,
-	) => Effect.Effect<QueryResult<never>, BulkError, R>;
+	) => Effect.Effect<QueryResult<unknown>, BulkError, R>;
 	/** COPY … FROM STDIN with the COPY payload read from a Stream. An interrupt or a failed source sends
 	 *  CopyFail, so no rows from the COPY remain. */
 	readonly copyFrom: <E, R>(
 		sql: string,
 		source: Stream.Stream<Uint8Array | string, E, R>,
-	) => Effect.Effect<QueryResult<never>, SqlError | E, R>;
+	) => Effect.Effect<QueryResult<unknown>, SqlError | E, R>;
 	/** COPY … TO STDOUT as a Stream of raw bytes. Closing the Stream early cancels the COPY on the server,
 	 *  except inside a transaction, where the rest of the COPY is read and dropped. */
 	readonly copyTo: (sql: string, options?: { readonly highWaterMark?: number }) => Stream.Stream<Uint8Array, SqlError>;
 	/** A server-side cursor on a dedicated connection, as a Stream of row batches of up to `fetchSize` rows. */
 	readonly cursor: <Row = Record<string, unknown>>(options: CursorOptions) => Stream.Stream<Row[], SqlError>;
 }
-
-/** The result of `batch` and `pipeline`: the results in the order of the Effects, or the first failure. */
-export type BatchResult<Arg extends Iterable<Effect.Effect<any, any, any>>> = Effect.All.Return<Arg, {}> extends
-	Effect.Effect<infer A, infer E, infer R> ? Effect.Effect<A, E | SqlError, R> : never;
 
 /** `true` while an Effect runs inside `batch` or `pipeline`. The statements there share one connection and
  *  reach it in the order that they are sent. Code that runs before a statement must not wait for async work,
@@ -157,30 +166,30 @@ export type QueryOptions = Omit<PostgresQueryOptions, 'signal' | 'timeout' | 'tr
 type Params = unknown[] | RawParams;
 
 export interface PostgresQuery {
-	(sql: string, params: Params, options: QueryOptions & { mode: 'wire' }): Effect.Effect<Uint8Array[], SqlError>;
+	(sql: string, params: Params, options: QueryOptions & { mode: 'wire' }): QueryEffect<Uint8Array[]>;
 	(
 		sql: string,
 		params: Params,
 		options: QueryOptions & { mode: 'buffer' },
-	): Effect.Effect<QueryResult<(Buffer | null)[]>, SqlError>;
-	(sql: string, params: Params, options: QueryOptions & { mode: 'raw' }): Effect.Effect<QueryResult<Buffer>, SqlError>;
+	): QueryEffect<QueryResult<(Buffer | null)[]>>;
+	(sql: string, params: Params, options: QueryOptions & { mode: 'raw' }): QueryEffect<QueryResult<Buffer>>;
 	(
 		sql: string,
 		params: Params,
 		options:
 			| (QueryOptions & { mode: 'object' })
 			| (QueryOptions & { mode?: 'object'; shape: NonNullable<QueryOptions['shape']> }),
-	): Effect.Effect<QueryResult<Record<string, unknown>>, SqlError>;
+	): QueryEffect<QueryResult<Record<string, unknown>>>;
 	(
 		sql: string,
 		params?: Params,
 		options?: QueryOptions & { mode?: 'array' },
-	): Effect.Effect<QueryResult<unknown[]>, SqlError>;
+	): QueryEffect<QueryResult<unknown[]>>;
 	(
 		sql: string,
 		params: Params,
 		options: QueryOptions & { mode: 'array' | 'object' },
-	): Effect.Effect<QueryResult<unknown[] | Record<string, unknown>>, SqlError>;
+	): QueryEffect<QueryResult<unknown[] | Record<string, unknown>>>;
 }
 
 export type { TransactionOptions };
@@ -192,6 +201,8 @@ export const DrizzlePostgresClient = Context.Service<DrizzlePostgresClient, Driz
 /** Effect-style names and types, as in @effect/sql-pg, plus the Drizzle Postgres settings that have no Effect equivalent. */
 export interface DrizzlePostgresClientConfig {
 	readonly url?: Redacted.Redacted | undefined;
+	/** Alias for `url`. Setting both throws. */
+	readonly connectionString?: Redacted.Redacted | undefined;
 	readonly host?: string | undefined;
 	readonly port?: number | undefined;
 	/** A unix-domain socket path, used instead of host and port. */
@@ -217,6 +228,9 @@ export interface DrizzlePostgresClientConfig {
 
 	readonly decode?: ConnectConfig['decode'];
 	readonly temporal?: ConnectConfig['temporal'];
+	readonly int8?: ConnectConfig['int8'];
+	readonly jsonBigints?: ConnectConfig['jsonBigints'];
+	readonly textValues?: ConnectConfig['textValues'];
 	readonly prepare?: ConnectConfig['prepare'];
 	readonly pooler?: ConnectConfig['pooler'];
 	readonly pipeline?: ConnectConfig['pipeline'];
@@ -320,10 +334,9 @@ export const fromPool = Effect.fnUntraced(
 		const scopedConnection = Effect.flatMap(
 			Effect.serviceOption(transactionService),
 			(tx) =>
-				Effect.map(
-					Option.isSome(tx) ? Effect.succeed(tx.value[0]) : acquirer,
-					(sqlConnection) => (sqlConnection as TargetConnection).target as Connection,
-				),
+				Option.isSome(tx)
+					? Effect.succeed((tx.value[0] as TargetConnection).target as Connection)
+					: Effect.map(acquirer, (sqlConnection) => sqlConnection.target as Connection),
 		);
 
 		// A span per operation, named and attributed as Effect names the spans of sql statements. Like those, it
@@ -411,7 +424,7 @@ export const fromPool = Effect.fnUntraced(
 			});
 
 		// A bulk call whose rows go out in more than one chunk with `atomic` runs them in a transaction: the open one, or
-		// its own, which the driver queues in one piece, so a Pipeline's other statements stay out of it.
+		// its own, which the driver queues in one piece.
 		const bulk = <O extends { readonly chunk?: number; readonly atomic?: boolean }, R>(
 			operation: BulkOperation,
 			table: string,
@@ -425,8 +438,8 @@ export const fromPool = Effect.fnUntraced(
 					metrics?: boolean;
 					onProgress?: (progress: BulkProgress) => void;
 				},
-			) => Promise<QueryResult<never>>,
-		): Effect.Effect<QueryResult<never>, BulkError, R> => {
+			) => Promise<QueryResult<unknown>>,
+		): Effect.Effect<QueryResult<unknown>, BulkError, R> => {
 			const { onProgress, ...driverOptions } = options;
 			const atomic = driverOptions.atomic !== false;
 			const chunked = bulkIsChunked(operation, Object.keys(columns), rows, driverOptions.chunk);
@@ -447,7 +460,7 @@ export const fromPool = Effect.fnUntraced(
 				operation,
 				table,
 				Effect.flatMap(Effect.serviceOption(transactionService), (tx): Effect.Effect<
-					QueryResult<never>,
+					QueryResult<unknown>,
 					BulkError,
 					R
 				> => {
@@ -586,7 +599,8 @@ export const fromPool = Effect.fnUntraced(
 
 		const all = <A, E, R>(effects: Iterable<Effect.Effect<A, E, R>>) =>
 			Effect.provideService(Effect.all(effects, { concurrency: 'unbounded' }), Pipelined, true);
-		const batch = <A, E, R>(effects: Iterable<Effect.Effect<A, E, R>>) => withTransaction(all(effects));
+		const batch = <const S extends ReadonlyArray<BatchItem>>(statements: S) =>
+			(statements.length === 0 ? Effect.succeed([]) : withTransaction(all(statements))) as StatementBatchResult<S>;
 		// Effect.all interrupts the other statements when one fails. Each pipeline statement commits on its own, so all
 		// of them run to the end, and the first failure in statement order is the result.
 		const allSettled = <A, E, R>(effects: Iterable<Effect.Effect<A, E, R>>) =>
@@ -598,14 +612,18 @@ export const fromPool = Effect.fnUntraced(
 				),
 				(exits) => Effect.all(exits),
 			);
-		const pipeline = <A, E, R>(effects: Iterable<Effect.Effect<A, E, R>>) =>
-			Effect.flatMap(Effect.serviceOption(client.transactionService), (tx) =>
-				Option.isSome(tx)
-					? allSettled(effects)
-					: Effect.scoped(
-						Effect.flatMap(poolConnection, (conn) =>
-							Effect.provideService(allSettled(effects), pipelineConnection, conn)),
-					));
+		const pipeline = <const S extends ReadonlyArray<BatchItem>>(statements: S) =>
+			(statements.length === 0
+				? Effect.succeed([])
+				: Effect.flatMap(Effect.serviceOption(client.transactionService), (tx) =>
+					Option.isSome(tx)
+						? allSettled(statements)
+						: Effect.scoped(
+							Effect.flatMap(
+								poolConnection,
+								(conn) => Effect.provideService(allSettled(statements), pipelineConnection, conn),
+							),
+						))) as StatementBatchResult<S>;
 
 		return Object.assign(client, {
 			[TypeId]: TypeId,
@@ -794,8 +812,8 @@ class SourceFailure {
 }
 addBrand(SourceFailure, 'SourceFailure');
 
-/** Maps a Drizzle Postgres failure to a SqlError. A failure that leaves the connection closed, or that the driver
- *  marks as one that lost its connection, is a ConnectionError. */
+/** A layer from an Effect that builds the client: provides it as DrizzlePostgresClient and as SqlClient, with
+ *  Reactivity, and turns on span propagation when the client's `metrics` is on. */
 export const layerFrom = <E, R>(
 	build: Effect.Effect<DrizzlePostgresClient & Client.SqlClient, E, R>,
 ) =>

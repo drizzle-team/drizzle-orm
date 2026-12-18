@@ -14,9 +14,8 @@ import type { SelectResultFields } from '~/query-builders/select.types.ts';
 import { QueryPromise } from '~/query-promise.ts';
 import type { Query, SQL, SQLWrapper } from '~/sql/sql.ts';
 import { Table } from '~/table.ts';
-import { orderSelectedFields } from '~/utils.ts';
-import type { MsSqlColumn } from '../columns/common.ts';
-import type { SelectedFieldsFlat, SelectedFieldsOrdered } from './select.types.ts';
+import { orderOutputFields } from '../utils.ts';
+import type { SelectedFieldsOrderedOutput, SelectedFieldsOutput } from './select.types.ts';
 
 export type MsSqlDeleteWithout<
 	T extends AnyMsSqlDeleteBase,
@@ -54,7 +53,7 @@ export type MsSqlDeleteReturningAll<
 export type MsSqlDeleteReturning<
 	T extends AnyMsSqlDeleteBase,
 	TDynamic extends boolean,
-	TSelectedFields extends SelectedFieldsFlat,
+	TSelectedFields extends SelectedFieldsOutput,
 > = MsSqlDeleteWithout<
 	MsSqlDeleteBase<
 		T['_']['table'],
@@ -78,7 +77,7 @@ export type MsSqlDelete<
 export interface MsSqlDeleteConfig {
 	where?: SQL | undefined;
 	table: MsSqlTable;
-	output?: SelectedFieldsOrdered;
+	output?: SelectedFieldsOrderedOutput;
 }
 
 export type MsSqlDeletePrepare<T extends AnyMsSqlDeleteBase> = PreparedQueryKind<
@@ -195,13 +194,13 @@ export class MsSqlDeleteBase<
 	 * ```
 	 */
 	output(): MsSqlDeleteReturningAll<this, TDynamic>;
-	output<TSelectedFields extends SelectedFieldsFlat>(
+	output<TSelectedFields extends SelectedFieldsOutput>(
 		fields: TSelectedFields,
 	): MsSqlDeleteReturning<this, TDynamic, TSelectedFields>;
 	output(
-		fields: SelectedFieldsFlat = this.config.table[Table.Symbol.Columns],
+		fields: SelectedFieldsOutput = this.config.table[Table.Symbol.Columns],
 	): MsSqlDeleteWithout<AnyMsSqlDeleteBase, TDynamic, 'output'> {
-		this.config.output = orderSelectedFields<MsSqlColumn>(fields, undefined, this.dialect.codecs);
+		this.config.output = orderOutputFields(fields, undefined, this.dialect.codecs);
 		return this as any;
 	}
 

@@ -76,10 +76,10 @@ describe('DrizzleAuroraClient transactions', () => {
 				),
 				{ isolation: 'serializable' },
 			);
-			const batched = yield* client.batch([client.query('select 1 as v'), client.query('select 1 as v')]);
-			return [inTx.rows, batched.map((r) => r.rows)];
+			const batched = yield* client.batch([client.query('select 1 as v'), client.unsafe('select 1 as v')]);
+			return [inTx.rows, batched[0].rows, batched[1]];
 		}));
-		expect(result).toEqual([[{ v: 1 }], [[[1]], [[1]]]]);
+		expect(result).toEqual([[{ v: 1 }], [[1]], [{ v: 1 }]]);
 		expect(calls.map((c) => [c.op, c.sql ?? null, c.transactionId ?? null])).toEqual([
 			['BeginTransaction', null, null],
 			['Execute', 'set transaction isolation level serializable', 'TX-1'],
@@ -97,7 +97,7 @@ describe('DrizzleAuroraClient transactions', () => {
 		const { calls, run } = dataApi();
 		await run(Effect.gen(function*() {
 			const client = yield* DrizzleAuroraClient.DrizzleAuroraClient;
-			yield* client.pipeline([client.query('select 1 as v'), client.query('select 1 as v')]);
+			yield* client.pipeline([client.query('select 1 as v'), client.unsafe('select 1 as v')]);
 		}));
 		expect(calls.map((c) => [c.op, c.transactionId ?? null])).toEqual([['Execute', null], ['Execute', null]]);
 	});

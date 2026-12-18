@@ -115,7 +115,7 @@ export type MySqlUpdate<
 export type AnyMySqlUpdate = MySqlUpdateBase<any, any, any, any, any>;
 
 export interface MySqlUpdateHKTBase {
-	/** How the builder's runtime wraps it's results */
+	/** How the builder's runtime wraps its results */
 	runtime: MySqlRuntimeHKT;
 	table: unknown;
 	queryResult: unknown;

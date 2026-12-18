@@ -570,7 +570,7 @@ test('index #4', async (t) => {
 	expect(st).toStrictEqual([
 		`ALTER TABLE \"table\" RENAME COLUMN \"column2\" TO \"column3\";`,
 		`ALTER TABLE \"table\" DROP COLUMN \"bool\";`,
-		`ALTER TABLE \"table\" ADD COLUMN \"bool\" boolean GENERATED ALWAYS AS ((((\"table\".\"column1\" is null)) and ((\"table\".\"column3\" is null)))) STORED;`,
+		`ALTER TABLE \"table\" ADD COLUMN \"bool\" boolean GENERATED ALWAYS AS ((((\"table\".\"column1\" is null)) and ((\"table\".\"column3\" is null)))) STORED NOT NULL;`,
 		`CREATE INDEX "table_uid_bool_idx" ON "table" ("uid","bool");`,
 	]);
 	// push is not triggered on generated change
@@ -875,4 +875,46 @@ test('an index that keeps its name and moves to another table is dropped and cre
 	const st0 = ['DROP INDEX "x_idx";', 'CREATE INDEX "x_idx" ON "b" ("x");'];
 	expect(st).toStrictEqual(st0);
 	expect(pst).toStrictEqual(st0);
+});
+
+test('drop table: its indexes go with it, without an index statement', async () => {
+	const before = {
+		users: pgTable('users', { id: integer(), email: text(), name: text() }, (t) => [
+			index('users_email_idx').on(t.email),
+			index('users_email_name_idx').on(t.email, t.name),
+		]),
+	};
+
+	const { sqlStatements: st, noTransaction } = await diff(before, {}, []);
+
+	await push({ db, to: before });
+	const { sqlStatements: pst } = await push({ db, to: {} });
+
+	const st0 = ['DROP TABLE "users";'];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+	expect(noTransaction).toBe(false);
+});
+
+test('drop column: the indexes that use it go with it, without an index statement', async () => {
+	const before = {
+		users: pgTable('users', { id: integer(), email: text(), name: text() }, (t) => [
+			index('users_email_idx').on(t.email),
+			index('users_email_name_idx').on(t.email, t.name),
+			index('users_name_idx').on(t.name),
+		]),
+	};
+	const after = {
+		users: pgTable('users', { id: integer(), name: text() }, (t) => [index('users_name_idx').on(t.name)]),
+	};
+
+	const { sqlStatements: st, noTransaction } = await diff(before, after, []);
+
+	await push({ db, to: before });
+	const { sqlStatements: pst } = await push({ db, to: after });
+
+	const st0 = ['ALTER TABLE "users" DROP COLUMN "email";'];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+	expect(noTransaction).toBe(false);
 });

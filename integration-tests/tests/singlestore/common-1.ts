@@ -1347,7 +1347,7 @@ export function tests(test: Test) {
 				city: {
 					id: citiesTable.id,
 					name: citiesTable.name,
-					nameUpper: sql<string>`upper(${citiesTable.name})`,
+					nameUpper: sql<string | null>`upper(${citiesTable.name})`,
 				},
 			}).from(users2Table)
 				.leftJoin(citiesTable, eq(users2Table.cityId, citiesTable.id))

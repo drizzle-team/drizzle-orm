@@ -1,11 +1,11 @@
-// A single PostgreSQL connection: transport (net/tls), auth, and the extended
-// query protocol. One query in flight at a time (queries queue). No LISTEN/NOTIFY.
+// A single PostgreSQL connection: transport (the entry's, or a custom socket), auth, and the extended
+// query protocol. Queries pipeline up to the connection's depth (see `pipeline`); the rest queue. No LISTEN/NOTIFY.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
 import { md5Password, peerCertDer, type Scram, scramForChannel } from './auth.ts';
 import { addBrand } from './brand.ts';
-import { buildDecoders, decoderFor } from './decode.ts';
-import { ASCII_TEXT, BINARY_FAST, type CodegenCol, hasTypeDefinition, INSTANT_OIDS, tagArrayCol } from './decode.ts';
+import { buildDecoders, decodeRow } from './decode.ts';
+import { BINARY_FAST, type CodegenCol, withDecodeDefaults } from './decode.ts';
 import {
 	type BindEncoder,
 	compileBindEncoder,
@@ -15,6 +15,8 @@ import {
 	copyRowsText,
 	encodeValueInto,
 	isRawParams,
+	quoteIdent,
+	quoteTable,
 	type RawParams,
 	setTransactionSnapshotSql,
 } from './encode.ts';
@@ -23,7 +25,6 @@ import { isEvalAvailable, type RowMapper, RowMappers, type ShapePlan } from './m
 import {
 	type ParamsEncoder,
 	parseCommandComplete,
-	parseDataRow,
 	parseParameterDescription,
 	Parser,
 	W,
@@ -41,7 +42,6 @@ import {
 	type ParamType,
 	paramTypeOid,
 	type PgType,
-	resolveParamTypes,
 	shapeCols,
 	type ShapeEntries,
 	type ShapeOf,
@@ -63,25 +63,12 @@ import type {
 	Transport,
 	TxOptions,
 } from './types.ts';
-import { resolveUrl } from './url.ts';
+import { envVar, hostPortOf, requireTlsForBinding, resolveUrl, targetOf } from './url.ts';
 
-// QueryOptions keys, for the query(sql, opts) arg-shift — an unknown key means "not an options object"
-const OPTION_KEYS = new Set([
-	'name',
-	'snapshot',
-	'mode',
-	'params',
-	'shape',
-	'binary',
-	'metrics',
-	'debug',
-	'timeout',
-	'signal',
-	'cancel',
-	'trace',
-]);
 import { Cursor, type CursorOptions } from './cursor.ts';
 import type { Plugin, QueryInfo, QueryMetrics } from './plugin.ts';
+import { checkIsolation, declaredParamOids, paramsNotArrayError, resultMode, shiftQueryArgs } from './query-args.ts';
+import { checkShapeWidth, ShapeWidthError } from './shape-compat.ts';
 import type { ShapeMapper } from './shape.ts';
 
 type ConnState = 'idle' | 'connecting' | 'ready' | 'reconnecting' | 'closed';
@@ -134,6 +121,8 @@ export interface NormalizedConfig {
 	isBehindPooler?: boolean;
 	viaNeonProxy?: boolean; // Neon's proxy drops startup parameters but forwards `options` (styleStartupParams)
 }
+
+const fieldName = (f: Field): string => f.name;
 
 const RTT_WINDOW = 5; // keep this many most-recent round-trip samples (ms) for connection.rtt
 const DEFAULT_PIPELINE_DEPTH = 100; // the 'auto' floor, and the depth before the first round-trip sample
@@ -212,8 +201,6 @@ export interface BulkProgress {
  *  arrays of chunks, generators, Node Readable streams. Chunks need not align with row boundaries. */
 export type CopySource = Iterable<string | Uint8Array> | AsyncIterable<string | Uint8Array>;
 
-const qIdent = (s: string): string => '"' + s.replace(/"/g, '""') + '"';
-
 // Default bulkInsert chunk: 64 rows, pulled DOWN for FAT rows (bytes guard) so ONE unnest statement's array
 // materialization stays ~<=32KB server-side. Re-derived on a REALISTIC WAL-on server across shapes
 // (playground/inserts/shape-sweep.bench.ts): 64 is at/above the best chunk for EVERY shape — narrow/standard/
@@ -282,9 +269,9 @@ function pivotRows(
 }
 
 // merge per-chunk QueryResults (bulkInsert/copyMany chunked modes): rows concat in input order
-function mergeResults(rs: QueryResult<never>[]): QueryResult<never> {
+function mergeResults<Row>(rs: QueryResult<Row>[]): QueryResult<Row> {
 	return {
-		rows: ([] as never[]).concat(...rs.map((r) => r.rows)),
+		rows: ([] as Row[]).concat(...rs.map((r) => r.rows)),
 		columns: rs[0]?.columns ?? [],
 		rowCount: rs.reduce((s, r) => s + (r.rowCount ?? 0), 0),
 		command: rs[0]?.command ?? null,
@@ -321,7 +308,7 @@ export type TxFn<T, Config extends ConnectionTypeConfig = ConnectionTypeConfig> 
 ) => T | Promise<T>;
 
 // Build the `BEGIN …` statement from TxOptions. String form is sanitized (letters/spaces only) like
-// postgres.js; the object form composes the standard clauses. Values are a fixed vocabulary, so safe.
+// postgres.js; the object form composes the standard clauses, its isolation level checked against the four.
 function beginClause(o: TxOptions | undefined): string {
 	if (o == null) return 'begin';
 	if (typeof o === 'string') {
@@ -329,7 +316,10 @@ function beginClause(o: TxOptions | undefined): string {
 		return s ? 'begin ' + s : 'begin';
 	}
 	const parts: string[] = [];
-	if (o.isolation) parts.push('isolation level ' + o.isolation);
+	if (o.isolation) {
+		checkIsolation(o.isolation, '@drizzle/postgres');
+		parts.push('isolation level ' + o.isolation);
+	}
 	if (o.readOnly != null) parts.push(o.readOnly ? 'read only' : 'read write');
 	if (o.deferrable != null) parts.push(o.deferrable ? 'deferrable' : 'not deferrable');
 	return parts.length ? 'begin ' + parts.join(' ') : 'begin';
@@ -347,7 +337,7 @@ function transactionPoolerDetected(host: string, port: number): boolean {
 	// endpoint on it, on the same host as the direct one.
 	if (port === 6432) return true;
 	if (/^pooled\.db\.prisma\.io$/i.test(host)) return true; // Prisma Postgres: PgBouncer in transaction mode
-	if (process.env.VERCEL || process.env.VERCEL_ENV) return true; // Vercel serverless: connections are ~always pooled
+	if (envVar('VERCEL') || envVar('VERCEL_ENV')) return true; // Vercel serverless: connections are ~always pooled
 	return false;
 }
 
@@ -391,18 +381,30 @@ export function viaNeonProxy(host: string, socket: unknown): boolean {
 // changes interval strings, so it stays off behind a transaction pooler: PgBouncer before 1.20 rejects a
 // startup parameter it doesn't track, and it has always tracked DateStyle. Through Neon's proxy, which drops
 // both, they go into `options` as -c settings, also on Neon's pooled endpoints, where PgBouncer applies them
-// (checked against a live -pooler endpoint). A style the caller sets in `options` is theirs.
+// (checked against a live -pooler endpoint). A style the caller sets in `options` is theirs. `settings` (the
+// session timeouts) go the same way: startup parameters of their own, or -c settings through Neon's proxy.
 export function styleStartupParams(
 	options: string | undefined,
 	behindPooler: boolean,
 	neonProxy: boolean,
-): { options?: string; DateStyle?: string; IntervalStyle?: string } {
+	settings: Record<string, string | undefined> = {},
+): Record<string, string | undefined> {
 	const date = !options || !/datestyle/i.test(options);
 	const interval = (neonProxy || !behindPooler) && (!options || !/intervalstyle/i.test(options));
 	if (!neonProxy) {
-		return { options, DateStyle: date ? 'ISO' : undefined, IntervalStyle: interval ? 'postgres' : undefined };
+		return {
+			options,
+			DateStyle: date ? 'ISO' : undefined,
+			IntervalStyle: interval ? 'postgres' : undefined,
+			...settings,
+		};
 	}
-	const set = [options, date && '-c DateStyle=ISO', interval && '-c IntervalStyle=postgres'].filter(Boolean);
+	const set = [
+		options,
+		date && '-c DateStyle=ISO',
+		interval && '-c IntervalStyle=postgres',
+		...Object.entries(settings).map(([k, v]) => v !== undefined && `-c ${k}=${v}`),
+	].filter(Boolean);
 	return { options: set.length ? set.join(' ') : undefined };
 }
 // Errors that won't fix themselves on retry (bad auth/config) — stop reconnecting.
@@ -452,8 +454,7 @@ export function pipelineDepthOf(config: ConnectConfig): number {
 /** Whether the pooler in front of a config's connections turns the `pipeline` default off: any transaction
  *  pooler but one known to take pipelined queries. */
 function pipelineOffByPooler(config: ConnectConfig): boolean {
-	const host = config.host || process.env.PGHOST || 'localhost';
-	const port = config.port || Number(process.env.PGPORT) || 5432;
+	const { host, port } = hostPortOf(config);
 	return behindPoolerOf(config) && !poolerPipelines(host, port);
 }
 
@@ -461,8 +462,7 @@ function pipelineOffByPooler(config: ConnectConfig): boolean {
  *  `?pooler=` / `?pgbouncer=` in its URL), else detected from the host and port. The one place a Connection
  *  and a Pool both read it from. */
 export function behindPoolerOf(config: ConnectConfig): boolean {
-	const host = config.host || process.env.PGHOST || 'localhost';
-	const port = config.port || Number(process.env.PGPORT) || 5432;
+	const { host, port } = hostPortOf(config);
 	return config.pooler ?? transactionPoolerDetected(host, port);
 }
 
@@ -471,8 +471,7 @@ export function behindPoolerOf(config: ConnectConfig): boolean {
 export function prepareOf(config: ConnectConfig): boolean {
 	if (config.prepare !== undefined) return config.prepare;
 	if (!behindPoolerOf(config)) return true;
-	const host = config.host || process.env.PGHOST || 'localhost';
-	const port = config.port || Number(process.env.PGPORT) || 5432;
+	const { host, port } = hostPortOf(config);
 	return keepsNamedStatements(host, port);
 }
 
@@ -582,10 +581,6 @@ interface Task {
 	reject?: (e: Error) => void;
 }
 
-function defaultUser(): string {
-	// env-derived so the core needs no node:os (absent on workerd); Node/Bun always set one of these.
-	return process.env.USER || process.env.USERNAME || process.env.LOGNAME || 'postgres';
-}
 function readCstrings(buf: Buffer): string[] {
 	const out: string[] = [];
 	let i = 0;
@@ -598,49 +593,27 @@ function readCstrings(buf: Buffer): string[] {
 	return out;
 }
 
-function makeRow(
-	cells: (Buffer | null)[],
-	body: Buffer,
-	mode: ResultMode,
-	fields: Field[],
-	decoders: Map<number, Decoder>,
-): unknown {
-	switch (mode) {
-		case 'raw':
-			return Buffer.from(body);
-		case 'buffer':
-			return cells.map((c) => (c == null ? null : Buffer.from(c)));
-		case 'object': {
-			const o: Record<string, unknown> = Object.create(null); // null-proto: a column named __proto__ can't pollute
-			for (let i = 0; i < fields.length; i++) {
-				const f = fields[i]!;
-				const c = cells[i];
-				o[f.name] = c == null ? null : decoderFor(f.dataTypeOid, decoders)(c);
-			}
-			return o;
-		}
-		default: { // 'array'
-			const r = new Array(fields.length);
-			for (let i = 0; i < fields.length; i++) {
-				const f = fields[i]!;
-				const c = cells[i];
-				r[i] = c == null ? null : decoderFor(f.dataTypeOid, decoders)(c);
-			}
-			return r;
-		}
-	}
-}
-
 export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConfig> {
+	/** The resolved settings: the config with its url and defaults applied. */
 	readonly cfg: NormalizedConfig;
+	/** 'idle' before connect(), then 'connecting', 'ready', 'reconnecting' (with `reconnect` on) and 'closed'. */
 	state: ConnState = 'idle';
+	/** The server's ParameterStatus values (`server_version`, `TimeZone`, `DateStyle`…), kept up to date. */
 	serverParams: Record<string, string> = {};
+	/** The backend's process id and cancel secret from BackendKeyData, or `null` before startup. Through a proxy
+	 *  (Neon) the pid is the proxy's: `select pg_backend_pid()` gives the server's. */
 	backendKey: { pid: number; secret: number } | null = null;
-	txStatus = 'I'; // last ReadyForQuery transaction status: I idle | T in-tx | E failed-tx
+	/** The transaction status of the last ReadyForQuery: 'I' idle, 'T' in a transaction, 'E' in a failed one. */
+	txStatus = 'I';
 
 	/** True if the connection is inside (or in a failed) transaction. */
 	get inTransaction(): boolean {
 		return this.txStatus === 'T' || this.txStatus === 'E';
+	}
+
+	/** True if the server runs in this process (PGlite): see `PostgresSocket.inProcess`. */
+	get inProcess(): boolean {
+		return (this.socket as { inProcess?: boolean } | null)?.inProcess === true;
 	}
 
 	// The task currently receiving results — the head of the in-flight FIFO. Every backend message
@@ -649,8 +622,6 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		return this.inflight[0] ?? null;
 	}
 
-	/** Live scheduler snapshot: how many queries are queued, in flight now, and the max ever in flight
-	 *  at once (a nonzero-above-1 max confirms pipelining actually engaged). */
 	/** @internal Socket writes and round trips so far, which pool.batch compares to report a batch's own. */
 	get _wireCounters(): { writes: number; roundTrips: number } {
 		return { writes: this._flushes, roundTrips: this._roundTrips };
@@ -676,6 +647,8 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		return this.queue.length + this.inflight.length;
 	}
 
+	/** Live scheduler snapshot: how many queries are queued, in flight now, the max ever in flight at once (above 1
+	 *  confirms pipelining engaged), the pipeline depth in effect, and the socket writes so far. */
 	get stats(): { queued: number; inflight: number; maxInflight: number; pipelineDepth: number; writes: number } {
 		return {
 			queued: this.queue.length,
@@ -744,6 +717,11 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	private lastPingAt = 0; // send time of the last handshake msg awaiting a reply (0 = none pending)
 	private prepared = new Map<string, PreparedEntry>();
 	private staleStatements = new Set<string>(); // names invalidated by DDL (0A000/26000) — Close before re-Parse
+	// Behind a transaction pooler, the names re-Parsed after a 0A000, and how many times. PgBouncer keeps the server
+	// statements itself, one per statement TEXT: it answers a Close on its own, and a Parse of a text it has prepared
+	// on that server is not sent on, so the re-Parse gets the stale plan back and every run fails 0A000 again
+	// (checked on Neon's -pooler endpoint). The count, as a leading comment, makes a text the pooler hasn't seen.
+	private reparses = new Map<string, number>();
 	// (name -> sql) of a NAMED Parse written to the wire but not yet confirmed by its Describe response.
 	// A concurrent burst of first-uses of the same name would otherwise each write their own Parse and
 	// the server rejects the duplicate with 42P05 — later tasks in the burst skip Parse and Bind against
@@ -794,32 +772,16 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	/** @param decode - @internal a pool's decode state, shared by all of its connections */
 	constructor(config: ConnectConfig = {}, decode?: DecodeState) {
 		config = resolveUrl(config); // fold a `url` connection string into defaults (explicit fields still win)
-		// Only the no-TLS-at-all case is decidable here. A custom `socket` owns its own TLS (so `ssl: false`
-		// means "I handle it", not "no encryption") and may well expose the certificate — see the `socket`
-		// docs — so whether binding is possible is only known once the transport has connected. scramForChannel
-		// makes that call at auth time, with a more specific message than a blanket refusal could give.
-		if (config.channelBinding === 'require' && !config.socket && (!config.ssl || config.ssl === 'disable')) {
-			throw new Error(
-				'@drizzle/postgres: channel_binding=require needs TLS — the binding is a property of the TLS channel. Enable `ssl`, or use `channel_binding=prefer` to connect unbound.',
-			);
-		}
-		const user = config.user || process.env.PGUSER || defaultUser();
-		const host = config.host || process.env.PGHOST || 'localhost';
-		// The DNS error would repeat the host, and with it any password inside. So the host is not echoed.
-		if (host.includes('@')) {
-			throw new Error(
-				'@drizzle/postgres: the host contains "@", so it looks like a connection URL or includes credentials. Pass a connection URL as `url`, and credentials as `user` and `password`.',
-			);
-		}
-		const port = config.port || Number(process.env.PGPORT) || 5432;
+		requireTlsForBinding(config);
+		const { host, port, user, password, database } = targetOf(config);
 		// a transaction pooler (PgBouncer, Supavisor), not a Pool connection (that is pooledConnections)
 		const behindPooler = behindPoolerOf(config); // gates the `prepare` + `pipeline` auto-defaults
 		this.cfg = {
 			host,
 			port,
 			user,
-			password: config.password ?? process.env.PGPASSWORD ?? '',
-			database: config.database || process.env.PGDATABASE || user,
+			password,
+			database,
 			ssl: config.ssl && config.ssl !== 'disable' ? config.ssl : false, // 'disable'/falsy -> no TLS
 			applicationName: config.applicationName || 'drizzle-postgres',
 			connectTimeout: config.connectTimeout ?? 30000,
@@ -982,6 +944,8 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		return m;
 	}
 
+	/** Open the socket, negotiate TLS, authenticate, and resolve once the server is ready. Idempotent: every call
+	 *  returns the same promise. `connect()` from the entry does this for you. */
 	connect(): Promise<this> {
 		if (this.connectPromise) return this.connectPromise;
 		this.connectPromise = this.establish().then(
@@ -1065,11 +1029,14 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			application_name: this.cfg.applicationName,
 			client_encoding: 'UTF8',
 			// options: '-c key=val …' — server-applied, so RESET ALL restores rather than wipes
-			...styleStartupParams(this.cfg.options, !!this.cfg.isBehindPooler, !!this.cfg.viaNeonProxy),
-			statement_timeout: this.cfg.statementTimeout != null ? String(Math.floor(this.cfg.statementTimeout)) : undefined,
-			idle_in_transaction_session_timeout: this.cfg.idleInTransactionSessionTimeout != null
-				? String(Math.floor(this.cfg.idleInTransactionSessionTimeout))
-				: undefined,
+			...styleStartupParams(this.cfg.options, !!this.cfg.isBehindPooler, !!this.cfg.viaNeonProxy, {
+				statement_timeout: this.cfg.statementTimeout != null
+					? String(Math.floor(this.cfg.statementTimeout))
+					: undefined,
+				idle_in_transaction_session_timeout: this.cfg.idleInTransactionSessionTimeout != null
+					? String(Math.floor(this.cfg.idleInTransactionSessionTimeout))
+					: undefined,
+			}),
 		}));
 	}
 
@@ -1180,6 +1147,9 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 					}
 					if (this.current._typed && this.current._plan) {
 						try {
+							// the statement's Describe answers ahead of its Bind, which the server rejects for a shape of
+							// another width (its result-format count); this error is the one the caller gets ('E')
+							checkShapeWidth(this.current._plan.cols.length, this.current.fields, fieldName);
 							this.applyShape(this.current, this.current.fields);
 						} catch (e) {
 							this.current.error = e as Error;
@@ -1208,6 +1178,14 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			case 'n':
 				if (this.current) {
 					this.current.fields = [];
+					// a statement without result columns fits no shape; this error wins over the Bind's ('E')
+					if (this.current._plan && !this.current.error) {
+						try {
+							checkShapeWidth(this.current._plan.cols.length, this.current.fields, fieldName);
+						} catch (e) {
+							this.current.error = e as Error;
+						}
+					}
 					if (this.current._cacheName) this.cacheStatement(this.current);
 				}
 				return;
@@ -1221,7 +1199,8 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			case 'E': {
 				const err = new PgError(parseErrorFields(body));
 				if (this.connecting) return this.failAttempt(err);
-				if (this.current) this.current.error = err;
+				// a shape found too wide or narrow at the Describe keeps its error over the Bind's that follows
+				if (this.current && !(this.current.error instanceof ShapeWidthError)) this.current.error = err;
 				return;
 			}
 			case 'N':
@@ -1324,39 +1303,9 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	// Build (cached) the row mapper for a shape. array/object only; buffer/raw fall through to makeRow.
 	// Serves BOTH the standard path (cols from RowDescription fields) and queryTyped (cols from caller).
 	// Normalize a shape/typed column plan against connection config before building the mapper AND choosing
-	// result formats (callers use this for both, so they agree). Built-in array OIDs are bound to the array
-	// decoder here, so a PLAIN query yields JS arrays like a shaped one does (tagArrayCol).
-	// temporal:'string' forces date/timestamp(tz)
-	// columns with no explicit target to the exact-string TEXT decode — dropping any binary upgrade, since
-	// binary can't yield the PG text (lossless for µs/BC/infinity that a JS Date can't represent).
-	// int8:'string'|'number' sets the target of int8 columns and int8[] elements with none; binary
-	// decoding has both targets, so the format stays as resolved.
+	// result formats (callers use this for both, so they agree); see withDecodeDefaults.
 	private resolveCols(cols: CodegenCol[]): CodegenCol[] {
-		const tsString = this.cfg.temporal === 'string';
-		const int8 = this.cfg.int8;
-		if (this.cfg.textValues) {
-			// every column as its server text (oid 25 = text), unless a shape says otherwise: latin1 for types whose
-			// text is always ASCII (skips the UTF-8 scan), UTF-8 for the rest
-			return cols.map((c): CodegenCol => {
-				if (c.js || c.json || hasTypeDefinition(c)) return tagArrayCol(c);
-				return ASCII_TEXT.has(c.oid)
-					? { name: c.name, oid: 25, js: 'latin1', format: 'text' }
-					: { name: c.name, oid: 25, format: 'text' };
-			});
-		}
-		return cols.map((c0) => {
-			const c = tagArrayCol(c0); // wire array OID -> decode '{…}' to a JS array (no-op on already-tagged shape cols)
-			if (int8 !== 'bigint' && !c.json) {
-				if (c.oid === 20 && !c.js) return { ...c, js: int8 };
-				if (c.array && c.array.elem === 20 && !c.array.js) return { ...c, array: { ...c.array, js: int8 } };
-			}
-			if (!tsString) return c;
-			if (!c.js && !c.json && INSTANT_OIDS.has(c.oid)) return { ...c, js: 'string', format: 'text' };
-			if (c.array && !c.array.js && INSTANT_OIDS.has(c.array.elem)) {
-				return { ...c, array: { ...c.array, js: 'string' } }; // temporal[] elements follow the global too
-			}
-			return c;
-		});
+		return withDecodeDefaults(cols, this.cfg);
 	}
 
 	// Build + assign the row mapper for a task, capturing the resolved column plan when { debug: true }.
@@ -1419,8 +1368,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		try {
 			if (t.mapper) row = t.mapper(buf, start);
 			else {
-				const body = buf.subarray(start, end);
-				row = makeRow(parseDataRow(body), body, t.mode, t.fields ?? [], this.cfg.decoders);
+				row = decodeRow(buf.subarray(start, end), t.mode, t.fields ?? [], this.cfg.decoders);
 			}
 		} catch (e) {
 			t.error = e as Error;
@@ -1649,9 +1597,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			// COPY: simple 'Q' (cleanest copy state machine); 'G' pumps the source, 'd' feeds copyTo
 			else { // ---- everything below is the extended-protocol serialization ----
 				if (!Array.isArray(t.params)) {
-					throw new TypeError(
-						'@drizzle/postgres: params must be an array — pass options as the THIRD argument: query(sql, [], opts)',
-					);
+					throw paramsNotArrayError();
 				}
 				// statements dropped by valuesStatement(): closed on the server in front of this one. Nothing queued
 				// uses them, and their names are not given out again
@@ -1674,8 +1620,12 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 						t.fields = cached.fields;
 						if (t._typed) {
 							// shape / queryTyped: the caller already chose per-column formats in query(). A shape's mapper
-							// follows the statement's real column types, here from the cached fields.
-							if (t._plan) this.applyShape(t, cached.fields);
+							// follows the statement's real column types, here from the cached fields. A shape of another
+							// width rejects here, before its Bind is written (startTask's catch)
+							if (t._plan) {
+								checkShapeWidth(t._plan.cols.length, cached.fields, fieldName);
+								this.applyShape(t, cached.fields);
+							}
 						} else if (t.binary && (t.mode === 'array' || t.mode === 'object')) {
 							// { binary: true }: all binary (mapper slot on the statement entry)
 							const m = cached.binary ??= this.statementMappers(
@@ -1730,7 +1680,8 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 							writeClose(w, 'S', t.name);
 							this.parseInflight.delete(t.name);
 						} // same name, DIFFERENT sql/types still in flight
-						writeParse(w, name, t.sql, t.paramTypes);
+						const reparse = t.name ? this.reparses.get(t.name) : undefined;
+						writeParse(w, name, reparse ? `/* drizzle-reparse:${reparse} */ ${t.sql}` : t.sql, t.paramTypes);
 						if (t.name) parsedName = t.name;
 					}
 					writeDescribe(w, 'S', name);
@@ -2032,6 +1983,9 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			if (code === '0A000' || code === '26000') {
 				this.prepared.delete(t.name);
 				this.staleStatements.add(t.name);
+				if (code === '0A000' && this.cfg.isBehindPooler) {
+					this.reparses.set(t.name, (this.reparses.get(t.name) ?? 0) + 1);
+				}
 				// NOT for queryTyped: the caller-declared mapper isn't rebuilt from the fresh RowDescription, so a
 				// schema change would silently decode with the stale plan — surface instead. A { shape } query is
 				// re-run: its mapper is settled against the fresh RowDescription (applyShape).
@@ -2236,6 +2190,8 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	// ---- public query API ----
 	// a shape (without an explicit non-object mode) decodes to objects — matches the runtime default.
 	// generic over the shape's column names so editors autocomplete each value to the known type list.
+	/** Run one statement with positional `$1…$n` params. Concurrent calls pipeline on this connection (see
+	 *  `pipeline`). Rejects with a PgError when the server refuses the statement. The row type follows `mode`. */
 	query<K extends string>(
 		sql: string,
 		params: readonly unknown[],
@@ -2253,7 +2209,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		opts?: {
 			name?: string;
 			snapshot?: string;
-			params?: readonly ParamType[];
+			paramTypes?: readonly ParamType[];
 			mode?: 'array';
 			metrics?: boolean | 'ms' | 'us';
 			debug?: boolean;
@@ -2268,7 +2224,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		opts: {
 			name?: string;
 			snapshot?: string;
-			params?: readonly ParamType[];
+			paramTypes?: readonly ParamType[];
 			mode: 'object';
 			metrics?: boolean | 'ms' | 'us';
 			debug?: boolean;
@@ -2285,7 +2241,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		params: readonly unknown[] | RawParams,
 		opts: {
 			name?: string;
-			params?: readonly ParamType[];
+			paramTypes?: readonly ParamType[];
 			mode: 'wire';
 			metrics?: boolean | 'ms' | 'us';
 			trace?: boolean;
@@ -2297,7 +2253,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		opts: {
 			name?: string;
 			snapshot?: string;
-			params?: readonly ParamType[];
+			paramTypes?: readonly ParamType[];
 			mode: 'buffer';
 			metrics?: boolean | 'ms' | 'us';
 			debug?: boolean;
@@ -2311,7 +2267,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		opts: {
 			name?: string;
 			snapshot?: string;
-			params?: readonly ParamType[];
+			paramTypes?: readonly ParamType[];
 			mode: 'raw';
 			metrics?: boolean | 'ms' | 'us';
 			debug?: boolean;
@@ -2325,13 +2281,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	query(sql: string, params: readonly unknown[] | RawParams = [], opts: QueryOptions = {}): Promise<any> {
 		// query(sql, opts) arg-shift for untyped callers: a non-array second argument whose keys are
 		// all KNOWN options (and no third argument) is an options object, not a params mistake.
-		if (params && !Array.isArray(params) && typeof params === 'object' && Object.keys(opts).length === 0) {
-			const keys = Object.keys(params);
-			if (keys.length > 0 && keys.every((k) => OPTION_KEYS.has(k))) {
-				opts = params as QueryOptions;
-				params = [];
-			}
-		}
+		[params, opts] = shiftQueryArgs(params, opts) as [readonly unknown[] | RawParams, QueryOptions];
 		if (opts.snapshot) {
 			if (!this.canCancel(opts)) return Promise.reject(cancelNeedsPoolError());
 			// snapshot-pinned one-shot: BEGIN + SET SNAPSHOT + query + COMMIT fired back-to-back so
@@ -2343,7 +2293,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			const { snapshot, ...rest } = opts;
 			const parts = [
 				this.query('begin isolation level repeatable read read only'),
-				this.query(`set transaction snapshot '${snapshot.replace(/'/g, "''")}'`),
+				this.query(setTransactionSnapshotSql(snapshot)),
 				this.query(sql, params, rest as never) as Promise<QueryResult<never>>,
 				this.query('commit'),
 			] as const;
@@ -2361,72 +2311,33 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 					),
 				);
 			}
-			const text = sql;
-			let name = opts.name;
-			if (!this.cfg.prepare) name = undefined; // pooler-safe: never a server-side named prepared statement
-			const mode = opts.mode ?? (opts.shape ? 'object' : 'array'); // a shape implies named columns -> object
 			let raw: RawParams | undefined;
 			if (isRawParams(params)) {
 				raw = params;
 				params = [];
 			} // pre-encoded Bind bytes: nothing to encode
-			const nParams = raw ? raw.values.length : (params as unknown[]).length;
-			if (opts.params && nParams !== opts.params.length) {
-				return reject(
-					new Error(
-						`@drizzle/postgres: ${nParams} param value(s) but ${opts.params.length} type(s) declared in params:[…] — they must match one-to-one`,
-					),
-				);
-			}
 			const task: Task = {
-				sql: text,
+				sql,
 				params: params as unknown[],
 				raw,
-				name,
-				mode,
+				name: undefined,
+				mode: resultMode(opts.mode, opts.shape),
 				rows: [],
 				resolve,
 				reject,
 				timeout: opts.timeout,
 				signal: opts.signal,
-				cancel: opts.cancel === false && (opts.signal !== undefined || opts.timeout != null) ? false : undefined,
-				debug: opts.debug,
-				paramTypes: opts.params && resolveParamTypes(opts.params),
+				cancel: undefined,
+				debug: undefined,
+				paramTypes: undefined,
 				group: this.batchGroup,
 				groupEnd: this.batchTail,
 				explicit: this.explicitPipeline,
 			};
-			if (mode === 'wire') {
-				if (opts.shape || opts.binary) {
-					return reject(
-						new Error(
-							"@drizzle/postgres: mode:'wire' returns undecoded backend frames — shape/binary decode options don't apply (and binary would make the frames lie about their format)",
-						),
-					);
-				}
-				task.wire = []; // frames collect in handle(); resultFormat stays TEXT — remote clients decode by the T frame, which always claims text
-			} else if (opts.shape) {
-				// declared column shape: decode with the SAME cached jit/interpreted mapper as any query, and
-				// request binary wire format for any column marked format:'binary'. (mode is array|object here.)
-				// resolved once per shape object (identity); an inline shape is a new object each call -> resolved each call
-				const shape = opts.shape;
-				const plan = this.rowMappers.plan(
-					shape,
-					() => this.resolveCols(typeof shape === 'function' ? (shape.$cols as CodegenCol[]) : shapeCols(shape)),
-				);
-				task._plan = plan; // the mapper is settled against the real column types when they arrive ('T' or cached fields)
-				if (plan.deferred) task._shapeCols = plan.cols; // 'unknown' cols: no mapper until then
-				else if (mode === 'array' || mode === 'object') {
-					task.mapper = this.rowMappers.planMapper(plan, mode);
-					if (opts.debug) task._debugCols = plan.cols;
-				} else this.assignMapper(task, plan.cols);
-				task.resultFormat = plan.resultFormat; // shapeCols upgraded boost types ('unknown' is always text)
-				task._typed = true;
-			} else if (opts.binary) {
-				// force BINARY for every column; the mapper is built binary from RowDescription OIDs in the 'T'
-				// handler (a scalar resultFormat of 1 tells the server "all columns binary").
-				task.binary = true;
-				task.resultFormat = 1;
+			try {
+				this.applyQueryOptions(task, opts, raw ? raw.values.length : (params as unknown[]).length);
+			} catch (e) {
+				return reject(e);
 			}
 			this.beginPerf(task, params, opts.metrics);
 			if (this.armSignal(task)) return;
@@ -2434,6 +2345,47 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			this.processQueue();
 		});
 		return opts.trace ? this.retraced(p) : p;
+	}
+
+	/** Applies the options `query()` and `stream()` share to `task`: the statement name (dropped when named statements
+	 *  are off, as behind a transaction pooler), `cancel`, `debug`, the declared param types, and the decode plan of a
+	 *  shape, `binary` or 'wire' mode. Throws what the options get wrong. */
+	private applyQueryOptions(task: Task, opts: QueryOptions, nParams: number): void {
+		task.name = this.cfg.prepare ? opts.name : undefined; // pooler-safe: never a server-side named prepared statement
+		task.cancel = opts.cancel === false && (opts.signal !== undefined || opts.timeout != null) ? false : undefined;
+		task.debug = opts.debug;
+		task.paramTypes = declaredParamOids(opts.paramTypes, nParams);
+		const mode = task.mode;
+		if (mode === 'wire') {
+			if (opts.shape || opts.binary) {
+				throw new Error(
+					"@drizzle/postgres: mode:'wire' returns undecoded backend frames — shape/binary decode options don't apply (and binary would make the frames lie about their format)",
+				);
+			}
+			task.wire = []; // frames collect in handle(); resultFormat stays TEXT — remote clients decode by the T frame, which always claims text
+		} else if (opts.shape) {
+			// declared column shape: decode with the SAME cached jit/interpreted mapper as any query, and
+			// request binary wire format for any column marked format:'binary'. (mode is array|object here.)
+			// resolved once per shape object (identity); an inline shape is a new object each call -> resolved each call
+			const shape = opts.shape;
+			const plan = this.rowMappers.plan(
+				shape,
+				() => this.resolveCols(typeof shape === 'function' ? (shape.$cols as CodegenCol[]) : shapeCols(shape)),
+			);
+			task._plan = plan; // the mapper is settled against the real column types when they arrive ('T' or cached fields)
+			if (plan.deferred) task._shapeCols = plan.cols; // 'unknown' cols: no mapper until then
+			else if (mode === 'array' || mode === 'object') {
+				task.mapper = this.rowMappers.planMapper(plan, mode);
+				if (opts.debug) task._debugCols = plan.cols;
+			} else this.assignMapper(task, plan.cols);
+			task.resultFormat = plan.resultFormat; // shapeCols upgraded boost types ('unknown' is always text)
+			task._typed = true;
+		} else if (opts.binary) {
+			// force BINARY for every column; the mapper is built binary from RowDescription OIDs in the 'T'
+			// handler (a scalar resultFormat of 1 tells the server "all columns binary").
+			task.binary = true;
+			task.resultFormat = 1;
+		}
 	}
 
 	/** Run a query whose result columns are declared upfront (name + wire OID + per-column format/target).
@@ -2450,7 +2402,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			debug?: boolean;
 			trace?: boolean;
 		} & CancelOptions<Config> = {},
-	): Promise<QueryResult<never>> {
+	): Promise<QueryResult<unknown>> {
 		const p = new Promise<QueryResult<never>>((resolve, reject) => {
 			if (this.state === 'closed') return reject(markConnectionLost(new Error('connection is closed')));
 			const mode = opts.mode ?? 'object';
@@ -2517,12 +2469,12 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			metrics?: boolean | 'ms' | 'us';
 			onProgress?: (p: BulkProgress) => void;
 		} & CancelOptions<Config> = {},
-	): Promise<QueryResult<never>> {
+	): Promise<QueryResult<unknown>> {
 		const names = Object.keys(columns);
 		if (names.length === 0) return Promise.reject(new Error('bulkInsert: columns must not be empty'));
 		if (opts.defaults) {
 			// VALUES codegen: undefined cell -> literal DEFAULT, null -> SQL NULL, value -> $n param.
-			const prefix = `insert into ${table.split('.').map(qIdent).join('.')} (${names.map(qIdent).join(',')}) values `;
+			const prefix = `insert into ${quoteTable(table)} (${names.map(quoteIdent).join(',')}) values `;
 			const suffix = opts.returning ? ` returning ${opts.returning}` : '';
 			const makeChunk = (start: number, end: number) => {
 				const params: unknown[] = [];
@@ -2553,9 +2505,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		if (!meta) {
 			const { casts, oids } = bulkCasts(names, columns);
 			const sql =
-				`insert into ${table.split('.').map(qIdent).join('.')} (${names.map(qIdent).join(',')}) select * from unnest(${
-					casts.join(',')
-				})`
+				`insert into ${quoteTable(table)} (${names.map(quoteIdent).join(',')}) select * from unnest(${casts.join(',')})`
 				+ (opts.returning ? ` returning ${opts.returning}` : '');
 			meta = { sql, oids, name: '_im' + this.insertMeta.size };
 			this.insertMeta.set(key, meta);
@@ -2654,7 +2604,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			metrics?: boolean | 'ms' | 'us';
 			onProgress?: (p: BulkProgress) => void;
 		} & CancelOptions<Config>,
-	): Promise<QueryResult<never>> {
+	): Promise<QueryResult<unknown>> {
 		const names = Object.keys(columns);
 		if (names.length === 0) return Promise.reject(new Error('bulkUpdate: columns must not be empty'));
 		const by = typeof opts.by === 'string' ? [opts.by] : [...(opts.by ?? [])];
@@ -2673,13 +2623,9 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			// unnest columns get POSITIONAL aliases (_c0.._cn) so user SQL in `returning` (and the
 			// SET/WHERE refs) can never be ambiguous against the real column names
 			const pos = (c: string) => `_c${names.indexOf(c)}`;
-			const sql = `update ${table.split('.').map(qIdent).join('.')} _t set ${
-				set.map((c) => `${qIdent(c)} = _u.${pos(c)}`).join(', ')
-			}`
-				+ ` from unnest(${casts.join(',')}) as _u(${
-					names.map((n) => pos(n)).join(',')
-				})`
-				+ ` where ${by.map((k) => `_t.${qIdent(k)} = _u.${pos(k)}`).join(' and ')}`
+			const sql = `update ${quoteTable(table)} _t set ${set.map((c) => `${quoteIdent(c)} = _u.${pos(c)}`).join(', ')}`
+				+ ` from unnest(${casts.join(',')}) as _u(${names.map((n) => pos(n)).join(',')})`
+				+ ` where ${by.map((k) => `_t.${quoteIdent(k)} = _u.${pos(k)}`).join(' and ')}`
 				+ (opts.returning ? ` returning ${opts.returning}` : '');
 			meta = { sql, oids, name: '_um' + this.insertMeta.size };
 			this.insertMeta.set(key, meta);
@@ -2760,7 +2706,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			const c = makeChunk(start, end);
 			const p = (this as Connection).query(c.sql, c.params, {
 				name: c.name,
-				params: c.oids,
+				paramTypes: c.oids,
 				timeout: opts.timeout,
 				signal: opts.signal,
 				metrics,
@@ -2847,7 +2793,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		sql: string,
 		source: CopySource,
 		opts: { metrics?: boolean | 'ms' | 'us' } & CancelOptions<Config> = {},
-	): Promise<QueryResult<never>> {
+	): Promise<QueryResult<unknown>> {
 		return new Promise<QueryResult<never>>((resolve, reject) => {
 			if (this.state === 'closed') return reject(markConnectionLost(new Error('connection is closed')));
 			const task: Task = {
@@ -2889,7 +2835,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			metrics?: boolean | 'ms' | 'us';
 			onProgress?: (p: BulkProgress) => void;
 		} & CancelOptions<Config> = {},
-	): Promise<QueryResult<never>> {
+	): Promise<QueryResult<unknown>> {
 		const names = Object.keys(columns);
 		if (names.length === 0) return Promise.reject(new Error('copyMany: columns must not be empty'));
 		if (!this.canCancel(opts)) return Promise.reject(cancelNeedsPoolError());
@@ -2900,7 +2846,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			return Promise.reject(e as Error);
 		} // also validates aliases
 		const format = opts.format ?? (copyBinarySupported(oids) ? 'binary' : 'text');
-		const sql = `copy ${table.split('.').map(qIdent).join('.')} (${names.map(qIdent).join(',')}) from stdin${
+		const sql = `copy ${quoteTable(table)} (${names.map(quoteIdent).join(',')}) from stdin${
 			format === 'binary' ? ' (format binary)' : ''
 		}`;
 		const enc = (part: readonly (readonly unknown[] | Readonly<Record<string, unknown>>)[]) =>
@@ -2909,7 +2855,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		const onProgress = opts.onProgress;
 		const cOpts = { metrics: onProgress ? ('us' as const) : opts.metrics, timeout: opts.timeout, signal: opts.signal };
 		const track = onProgress ? { rows: 0, bytes: 0, chunk: 0 } : null;
-		const report = (chunkRows: number, r: QueryResult<never>, chunks: number): void => {
+		const report = (chunkRows: number, r: QueryResult<unknown>, chunks: number): void => {
 			if (!track || !onProgress) return;
 			track.rows += chunkRows;
 			track.bytes += r.metrics?.bytesSent ?? 0;
@@ -2940,8 +2886,8 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		// a chunk's COPY payload, encoded when its COPY runs, not when it is queued
 		const lazy = (part: typeof rows): CopySource => ({ [Symbol.iterator]: () => enc(part)[Symbol.iterator]() });
 		// Chunked COPY: one COPY statement per chunk, SEQUENTIAL (COPY runs solo anyway).
-		const runSeq = async (): Promise<QueryResult<never>> => {
-			const rs: QueryResult<never>[] = [];
+		const runSeq = async (): Promise<QueryResult<unknown>> => {
+			const rs: QueryResult<unknown>[] = [];
 			let inserted = 0;
 			for (let i = 0; i < rows.length; i += chunk) {
 				try {
@@ -2971,7 +2917,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		// Our own transaction is a pipelinedTransaction, as in runBulk: every chunk's COPY is queued in this one tick,
 		// between BEGIN and COMMIT, so statements that other callers pipeline on this connection can't land inside it.
 		return this.pipelinedTransaction(undefined, (conn) => {
-			const ps: Promise<QueryResult<never>>[] = [];
+			const ps: Promise<QueryResult<unknown>>[] = [];
 			for (let i = 0; i < rows.length; i += chunk) {
 				const part = rows.slice(i, i + chunk);
 				const p = (conn as Connection).copyFrom(sql, lazy(part), cOpts);
@@ -3038,7 +2984,12 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		const group: BatchGroup = { failed: false };
 		// One transaction, so its statements pipeline at any depth, even behind a transaction pooler: the
 		// pooler keeps the same backend from BEGIN to COMMIT.
-		const beginSql = beginClause(options); // built first: a throw here must not leave the flag set
+		let beginSql: string;
+		try {
+			beginSql = beginClause(options); // built first: a throw here must not leave the flag set
+		} catch (e) {
+			return Promise.reject(e);
+		}
 		const snapSql = options?.snapshot != null ? setTransactionSnapshotSql(options.snapshot) : null;
 		const wasExplicit = this.explicitPipeline;
 		this.explicitPipeline = true;
@@ -3190,6 +3141,11 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		}
 	}
 
+	/** Iterate a query's rows as they arrive (`for await (const row of conn.stream(sql))`), buffering at most about
+	 *  `highWaterMark` rows before pausing the socket. Takes the query options that apply to rows as they arrive (see
+	 *  StreamOptions); rows are arrays unless `mode` or a `shape` says objects. The stream runs alone on the
+	 *  connection: other queries wait for it. Ending the loop early cancels the query on a pooled connection outside a
+	 *  transaction; otherwise the rest of the result is read and dropped. */
 	stream<Row = unknown[]>(
 		sql: string,
 		params: readonly unknown[] = [],
@@ -3201,15 +3157,46 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		let waiting: { resolve: (r: IteratorResult<Row>) => void; reject: (e: Error) => void } | null = null;
 		let done = false, err: Error | null = null, paused = false;
 		const HWM = opts.highWaterMark ?? 200;
+		// With a snapshot: BEGIN and SET TRANSACTION SNAPSHOT queue ahead of the stream and COMMIT behind it, as for
+		// query(). A failure among them aborts the transaction, so the stream fails with 25P02: it reports theirs.
+		// The stream ends once COMMIT has, so the loop's end leaves the connection out of the transaction.
+		let before: Promise<unknown>[] = [];
+		let after: Promise<unknown> | undefined;
+		const report = (r: Error) => {
+			err = r;
+			if (waiting) {
+				const w = waiting;
+				waiting = null;
+				w.reject(r);
+			}
+		};
+		const finish = () => {
+			done = true;
+			if (waiting) {
+				const w = waiting;
+				waiting = null;
+				w.resolve({ value: undefined, done: true });
+			}
+		};
+		const fail = (e: Error) => {
+			if (!before.length) return report(e);
+			void Promise.allSettled(before).then((rs) => {
+				const first = rs.find((r) => r.status === 'rejected');
+				report(first ? (first.reason as Error) : e);
+			});
+		};
 		const t: Task = {
 			sql,
-			params,
-			name: opts.name,
-			mode: opts.mode ?? 'array',
+			params: params as unknown[],
+			name: undefined,
+			mode: resultMode(opts.mode, opts.shape),
 			stream: true,
 			rows: [],
 			timeout: opts.timeout,
 			signal: opts.signal,
+			cancel: undefined,
+			debug: undefined,
+			paramTypes: undefined,
 			onRow(row) {
 				buf.push(row as Row);
 				if (waiting) {
@@ -3222,27 +3209,38 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 				}
 			},
 			streamEnd() {
-				done = true;
-				if (waiting) {
-					const w = waiting;
-					waiting = null;
-					w.resolve({ value: undefined, done: true });
-				}
+				if (after) void after.then(finish, report);
+				else finish();
 			},
-			streamError(e) {
-				err = e;
-				if (waiting) {
-					const w = waiting;
-					waiting = null;
-					w.reject(e);
-				}
-			},
+			streamError: fail,
 		};
-		if (this.state === 'closed') err = markConnectionLost(new Error('connection is closed'));
-		else if (!this.armSignal(t)) {
-			this.queue.push(t);
-			this.processQueue();
+		try {
+			if (this.state === 'closed') throw markConnectionLost(new Error('connection is closed'));
+			this.applyQueryOptions(t, opts, params.length);
+			if (opts.snapshot != null && this.inTransaction) {
+				throw new Error('snapshot queries need a fresh transaction — use them outside begin()');
+			}
+		} catch (e) {
+			err = e as Error;
 		}
+		if (!err) {
+			if (opts.snapshot != null) {
+				before = [
+					this.query('begin isolation level repeatable read read only'),
+					this.query(setTransactionSnapshotSql(opts.snapshot)),
+				];
+				for (const b of before) b.catch(() => {}); // reported through the stream
+			}
+			if (!this.armSignal(t)) {
+				this.queue.push(t);
+				this.processQueue();
+			}
+			if (opts.snapshot != null) {
+				after = this.query('commit'); // a ROLLBACK when anything above failed
+				after.catch(() => {}); // a failed stream reports its own error
+			}
+		}
+		const traced = (p: Promise<IteratorResult<Row>>) => (opts.trace ? this.retraced(p) : p);
 		return {
 			[Symbol.asyncIterator]() {
 				return this;
@@ -3256,11 +3254,13 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 					}
 					return Promise.resolve({ value: v, done: false });
 				}
-				if (err) return Promise.reject(err);
+				if (err) return traced(Promise.reject(err));
 				if (done) return Promise.resolve({ value: undefined, done: true });
-				return new Promise<IteratorResult<Row>>((resolve, reject) => {
-					waiting = { resolve, reject };
-				});
+				return traced(
+					new Promise<IteratorResult<Row>>((resolve, reject) => {
+						waiting = { resolve, reject };
+					}),
+				);
 			},
 			return(): Promise<IteratorResult<Row>> {
 				t.cancelled = true;
@@ -3414,6 +3414,8 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		return it;
 	}
 
+	/** Close the connection: sends Terminate, rejects every queued and in-flight query, and stops a reconnect loop.
+	 *  Idempotent. */
 	async end(): Promise<void> {
 		if (this.state === 'closed') return;
 		this.ended = true; // stop any reconnect loop

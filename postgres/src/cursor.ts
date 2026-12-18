@@ -10,6 +10,7 @@
 //   await cur.close()                            // early termination (idempotent)
 import { addBrand } from './brand.ts';
 import type { Connection } from './connection.ts';
+import { setTransactionSnapshotSql } from './encode.ts';
 import type { ShapeMapper } from './shape.ts';
 import type { ShapeSpec } from './spec.ts';
 
@@ -30,7 +31,8 @@ export interface CursorOptions {
 	/** Abandonment guard (default 300_000 = 5 min, 0 = off): if the consumer stops calling
 	 *  next() for this long, the cursor aborts (transaction rolled back). The same value is set
 	 *  as the server's idle_in_transaction_session_timeout, which kills the session even if
-	 *  this process is frozen — the transaction (and its snapshot) can never leak. */
+	 *  this process is frozen — the transaction (and its snapshot) can never leak. Not on an
+	 *  in-process server (PGlite), which is frozen with the process. */
 	idleTimeoutMs?: number;
 	/** Hard ceiling for the cursor's whole lifetime (default off). */
 	maxDurationMs?: number;
@@ -71,12 +73,14 @@ export class Cursor<Row = Record<string, unknown>> implements AsyncIterable<Row>
 			try {
 				const { conn } = lease;
 				await conn.query(this.opts.snapshot ? 'begin isolation level repeatable read read only' : 'begin');
-				if (this.idleMs > 0) {
+				// the server's own guard, for a client process frozen before its idle timer fires. An in-process
+				// server is frozen with it, and the timeout firing would end its only backend
+				if (this.idleMs > 0 && !conn.inProcess) {
 					await conn.query(`set local idle_in_transaction_session_timeout = ${Math.floor(this.idleMs)}`);
 				}
 				if (this.opts.fullScan) await conn.query('set local cursor_tuple_fraction = 1.0');
 				if (this.opts.snapshot) {
-					await conn.query(`set transaction snapshot '${this.opts.snapshot.replace(/'/g, "''")}'`);
+					await conn.query(setTransactionSnapshotSql(this.opts.snapshot));
 				}
 				await conn.query(`declare ${this.name} no scroll cursor for ${this.opts.sql}`, this.opts.params ?? []);
 				if (this.opts.maxDurationMs) {

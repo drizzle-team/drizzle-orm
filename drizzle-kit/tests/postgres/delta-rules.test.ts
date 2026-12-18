@@ -5,16 +5,16 @@ import type { Delta } from 'src/dialects/dialect';
 import { describe, expect, test } from 'vitest';
 import {
 	columnRow,
-	createFolderFlow,
-	type FolderFlow,
+	createMigrationFlow,
 	forkFlow,
 	malformedEnvelope,
+	type MigrationFlow,
 	reconstructFix,
 	rename,
 	schemaState,
 	type Step,
 	step,
-} from './folder-flow';
+} from './migration-flow';
 
 // Verifies the rules that `reconstruct` and the combined state of a merge follow for a delta that does not fit the
 // state, which a hand edit of a snapshot can give. A drop, an alter or a rename of a missing entity is skipped, and
@@ -41,7 +41,7 @@ const emailColumn = Object.fromEntries(Object.entries(columnRow('users', 'email'
 
 describe('a delta in the history of one leaf', () => {
 	const linear = async () => {
-		const flow = createFolderFlow();
+		const flow = createMigrationFlow();
 		await flow.generate('main', { users });
 		const { folder } = await flow.generate('main', { users: usersWithEmail });
 		return { flow, folder };
@@ -95,7 +95,7 @@ describe('a delta that reaches a merge only through another parent', () => {
 		return { flow, older };
 	};
 	const merged = { users: usersWithEmail, likes, groups };
-	const combinedState = async (flow: FolderFlow) =>
+	const combinedState = async (flow: MigrationFlow) =>
 		normalizeDDL((await flow.stateBeforeGenerate('main')).entities.list());
 
 	test('a drop, an alter and a rename of a missing entity are skipped, and an equal create does nothing', async () => {

@@ -2,7 +2,7 @@
 name: drizzle
 description: Work across the Drizzle ecosystem — drizzle-orm schema and query code, drizzle-kit migrations, and related tooling. Load before reading or editing any Drizzle file (anything importing `drizzle-orm/*`), defining or editing `drizzle.config.ts`, generating migrations, applying schema changes to a database (push), introspecting an existing database into a schema (pull), resolving drizzle-kit prompts or `missing_hints` output, choosing output modes, or decoding drizzle-kit JSON responses and errors — via CLI, SDK, or MCP. Load also when migrations from several git branches meet in one migrations folder, when a drizzle-kit command reports a broken migrations folder or branch conflicts, or when a command asks to run `drizzle-kit up`. Also runs a once-per-session staleness check against the installed `drizzle-kit`.
 metadata:
-  revision: 15
+  revision: 20
 ---
 
 # Drizzle
@@ -44,7 +44,7 @@ If `drizzle-kit` is found and runs but the call errors — non-zero exit, stdout
 
 ## Surface selection
 
-drizzle-kit exposes the same migration verbs (`generate`, `push`, `pull`, `up`, `check`, `export`) over three surfaces — CLI, SDK, and an MCP server — that all return the identical JSON envelope and consume the same `hints` array. The MCP server also has a `fix_conflicts` tool, for postgresql only. On the CLI it is `drizzle-kit generate --fix-conflicts`, and in the SDK it is `generate({ fixConflicts: true })`. The procedural topic files ([hints.md](hints.md), [responses-and-errors.md](responses-and-errors.md)) apply unchanged regardless of surface; only the invocation differs. Pick the surface per verb:
+drizzle-kit exposes the same migration verbs (`generate`, `push`, `pull`, `up`, `check`, `export`) over three surfaces — CLI, SDK, and an MCP server — that all return the identical JSON envelope and consume the same `hints` array. The MCP server also has a `fix_conflicts` tool, for postgresql and cockroach. On the CLI it is `drizzle-kit generate --fix-conflicts`, and in the SDK it is `generate({ fixConflicts: true })`. The procedural topic files ([hints.md](hints.md), [responses-and-errors.md](responses-and-errors.md)) apply unchanged regardless of surface; only the invocation differs. Pick the surface per verb:
 
 1. If a `mcp__drizzle__<verb>` tool is available in the session, prefer it over shelling out. Its `structuredContent` is the same envelope; resolve a `missing_hints` result with the same `hints` array and re-call the tool.
 2. Otherwise fall back to the CLI: `drizzle-kit <verb> --output json`.

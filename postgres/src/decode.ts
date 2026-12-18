@@ -12,6 +12,7 @@
 // it's faster while producing an identical string (ASCII bytes map 1:1 under both encodings).
 // Types that can carry non-ASCII (text/varchar/bpchar/name/money/xml/json/jsonb, and anything routed
 // to the helper closure) stay UTF-8 so unicode is preserved.
+import { addBrand } from './brand.ts';
 import { extAt, extLeafFor } from './geo.ts';
 import { buildJsonWalk, genJsonParsers, type JsonMarker, type JsonPlan, type JsTarget, specNeedsWalk } from './json.ts';
 import { parseJsonBuffer } from './jsonparse.ts';
@@ -27,6 +28,7 @@ import {
 	PG_EPOCH_MS,
 } from './temporal.ts';
 import type { Decoder } from './types.ts';
+import { envVar } from './url.ts';
 
 // ---------------------------------------------------------------------------------------------
 // Section 1a: the DEFAULT DECODER CATALOG — plain (Buffer) => value decoders keyed by OID. This is
@@ -164,6 +166,11 @@ export const ELEM_OID: Record<number, number> = {
 	629: 628,
 	1017: 600,
 };
+
+// Element type OID -> its array type OID (pg_type.typarray), for declared `paramTypes: ['int8[]']`, bulk casts and
+// array type names: ELEM_OID inverted, plus box[] (1020), whose ';'-delimited arrays ELEM_OID leaves undecoded.
+export const ARRAY_OID: Record<number, number> = { 603: 1020 };
+for (const arr in ELEM_OID) ARRAY_OID[ELEM_OID[arr]!] = +arr;
 
 // ---------------------------------------------------------------------------------------------
 // Section 1b: OUTPUT array decode — parse a PG '{…}' text literal into a JS array (shape-gated).
@@ -339,7 +346,7 @@ const byteaAt: AtDecoder = (b, o, l) => {
 	return s.startsWith('\\x') ? Buffer.from(s.slice(2), 'hex') : Buffer.from(s, 'utf8');
 };
 
-const DEBUG = !!process.env.DRIZZLE_POSTGRES_CODEGEN_DEBUG;
+const DEBUG = !!envVar('DRIZZLE_POSTGRES_CODEGEN_DEBUG');
 
 // utf8: the general slice (unicode-safe). latin1: faster, ONLY valid for ASCII-guaranteed bytes.
 const HAS_UTF8_SLICE = typeof Buffer !== 'undefined'
@@ -1139,6 +1146,48 @@ function pickText(oid: number, js?: Target): CellDecoder | null {
 }
 
 /** Resolve the CellDecoder for a column, mirroring decode2's dispatch exactly. */
+/** The config settings that pick a column's decode when nothing else does: `temporal`, `int8` and `textValues`. */
+export interface DecodeDefaults {
+	temporal: 'date' | 'string';
+	int8: 'bigint' | 'string' | 'number';
+	textValues: boolean;
+}
+
+/** `cols` with the config's decode defaults applied, for queries and replication. A built-in array OID is
+ *  bound to the array decoder, so a plain column yields a JS array as a shaped one does (tagArrayCol).
+ *  temporal:'string' forces date/timestamp(tz) columns with no explicit target to the exact-string TEXT decode,
+ *  dropping any binary upgrade, since binary can't yield the PG text (lossless for µs/BC/infinity that a JS Date
+ *  can't represent). int8:'string'|'number' sets the target of int8 columns and int8[] elements with none; binary
+ *  decoding has both targets, so the format stays as resolved. textValues decodes every column without a target
+ *  from a shape as its server text. */
+export function withDecodeDefaults(cols: CodegenCol[], defaults: DecodeDefaults): CodegenCol[] {
+	const tsString = defaults.temporal === 'string';
+	const int8 = defaults.int8;
+	if (defaults.textValues) {
+		// every column as its server text (oid 25 = text), unless a shape says otherwise: latin1 for types whose
+		// text is always ASCII (skips the UTF-8 scan), UTF-8 for the rest
+		return cols.map((c): CodegenCol => {
+			if (c.js || c.json || hasTypeDefinition(c)) return tagArrayCol(c);
+			return ASCII_TEXT.has(c.oid)
+				? { name: c.name, oid: 25, js: 'latin1', format: 'text' }
+				: { name: c.name, oid: 25, format: 'text' };
+		});
+	}
+	return cols.map((c0) => {
+		const c = tagArrayCol(c0); // wire array OID -> decode '{…}' to a JS array (no-op on already-tagged shape cols)
+		if (int8 !== 'bigint' && !c.json) {
+			if (c.oid === 20 && !c.js) return { ...c, js: int8 };
+			if (c.array && c.array.elem === 20 && !c.array.js) return { ...c, array: { ...c.array, js: int8 } };
+		}
+		if (!tsString) return c;
+		if (!c.js && !c.json && INSTANT_OIDS.has(c.oid)) return { ...c, js: 'string', format: 'text' };
+		if (c.array && !c.array.js && INSTANT_OIDS.has(c.array.elem)) {
+			return { ...c, array: { ...c.array, js: 'string' } }; // temporal[] elements follow the global too
+		}
+		return c;
+	});
+}
+
 export function pickDecoder(col: CodegenCol, map: Map<number, Decoder>): CellDecoder {
 	if (col.format === 'binary') return pickBinary(col.oid, col.js);
 	if (col.json) {
@@ -1319,4 +1368,477 @@ export function replBinaryForCol(col: CodegenCol, map: Map<number, Decoder>): Ce
 		return elem ? binArrayWith(elem) : null;
 	}
 	return replShapedLeaf(col.oid, map, col.js);
+}
+
+/** A 'buffer'-mode row: each cell of a DataRow body copied out of it (the body is a view of a buffer that gets
+ *  reused), null for SQL NULL. */
+export function bufferRow(body: Buffer): (Buffer | null)[] {
+	const n = body.readUInt16BE(0);
+	const cells: (Buffer | null)[] = new Array(n);
+	let off = 2;
+	for (let i = 0; i < n; i++) {
+		const len = body.readInt32BE(off);
+		off += 4;
+		if (len === -1) cells[i] = null;
+		else {
+			cells[i] = Buffer.from(body.subarray(off, off + len));
+			off += len;
+		}
+	}
+	return cells;
+}
+
+/** A row of a result with no row mapper: 'raw' is the DataRow body copied, 'buffer' its cells copied, and
+ *  array/object each cell decoded by its column's OID. */
+export function decodeRow(
+	body: Buffer,
+	mode: 'array' | 'object' | 'buffer' | 'raw' | 'wire',
+	fields: readonly { name: string; dataTypeOid: number }[],
+	decoders: Map<number, Decoder>,
+): unknown {
+	if (mode === 'raw' || mode === 'wire') return Buffer.from(body);
+	if (mode === 'buffer') return bufferRow(body);
+	const n = fields.length;
+	const row: unknown[] | Record<string, unknown> = mode === 'object' ? Object.create(null) : new Array(n); // null-proto: a column named __proto__ can't pollute
+	let off = 2;
+	const cols = body.readUInt16BE(0);
+	for (let i = 0; i < n; i++) {
+		let v: unknown = null;
+		if (i < cols) {
+			const len = body.readInt32BE(off);
+			off += 4;
+			if (len !== -1) {
+				v = decoderFor(fields[i]!.dataTypeOid, decoders)(body.subarray(off, off + len));
+				off += len;
+			}
+		}
+		if (mode === 'object') (row as Record<string, unknown>)[fields[i]!.name] = v;
+		else (row as unknown[])[i] = v;
+	}
+	return row;
+}
+
+// ---- rows of the HTTP transports whose response is JSON, not the wire protocol (/neon-http, /aurora) ----
+
+// Builds one result's rows as synthetic wire DataRow bodies (int16 count + per-cell int32 length + bytes),
+// written one after another into a few large chunks. A row is a view into its chunk, and a chunk is never
+// written again once a row has been handed out, so a decoder may keep the bytes it was given. That is
+// why this is not one scratch buffer reused per row. One instance per result. For the transports whose
+// response is not the wire protocol (/neon-http, /aurora): the wire ones get these bytes from the server.
+export class RowArena {
+	private buf = Buffer.allocUnsafe(2048);
+	private pos = 0;
+	private start = 0;
+	private nextSize = 8192;
+
+	// Room for `n` more bytes of the current row. A full chunk is left to the rows already in it: the
+	// row being built moves to the start of a new one.
+	private ensure(n: number): void {
+		if (this.pos + n <= this.buf.length) return;
+		const used = this.pos - this.start;
+		const nb = Buffer.allocUnsafe(Math.max(this.nextSize, used + n));
+		if (this.nextSize < 262144) this.nextSize *= 2;
+		this.buf.copy(nb, 0, this.start, this.pos);
+		this.buf = nb;
+		this.start = 0;
+		this.pos = used;
+	}
+	begin(): void {
+		this.start = this.pos;
+		this.ensure(2);
+		this.pos += 2;
+	}
+	push(s: string | null): void {
+		if (s === null) {
+			this.ensure(4);
+			this.buf.writeInt32BE(-1, this.pos);
+			this.pos += 4;
+			return;
+		}
+		// a short string reserves its worst case (3 bytes per UTF-16 unit); a long one is measured
+		this.ensure(4 + (s.length <= 256 ? s.length * 3 : Buffer.byteLength(s, 'utf8')));
+		const n = this.buf.write(s, this.pos + 4, 'utf8');
+		this.buf.writeInt32BE(n, this.pos);
+		this.pos += 4 + n;
+	}
+	/** A cell whose bytes already are its PG text: `src[start…end)`. */
+	pushSlice(src: Buffer, start: number, end: number): void {
+		const n = end - start;
+		this.ensure(4 + n);
+		this.buf.writeInt32BE(n, this.pos);
+		src.copy(this.buf, this.pos + 4, start, end);
+		this.pos += 4 + n;
+	}
+	end(ncols: number): Buffer {
+		this.buf.writeInt16BE(ncols, this.start);
+		return this.buf.subarray(this.start, this.pos);
+	}
+}
+addBrand(RowArena, 'RowArena');
+
+// JSON read in place, over the raw response bytes
+let scanEscaped = false; // the last string scanString read had an escape
+function scanString(buf: Buffer, i: number): number { // buf[i]==='"'; returns the index AFTER the closing quote
+	scanEscaped = false;
+	i++;
+	for (; i < buf.length; i++) {
+		const c = buf[i]!;
+		if (c === 0x5c) {
+			scanEscaped = true;
+			i += buf[i + 1] === 0x75 ? 5 : 1;
+			continue;
+		}
+		if (c === 0x22) return i + 1;
+	}
+	return i;
+}
+
+/** The index past the JSON value at `buf[i]` */
+export function jsonValueEnd(buf: Buffer, i: number): number {
+	const c = buf[i]!;
+	if (c === 0x22) return scanString(buf, i);
+	if (c === 0x7b || c === 0x5b) {
+		const open = c, close = c === 0x7b ? 0x7d : 0x5d;
+		let depth = 0;
+		for (; i < buf.length; i++) {
+			const d = buf[i]!;
+			if (d === 0x22) {
+				i = scanString(buf, i) - 1;
+				continue;
+			} else if (d === open) depth++;
+			else if (d === close) { if (--depth === 0) return i + 1; }
+		}
+		return i;
+	}
+	for (; i < buf.length; i++) {
+		const d = buf[i]!;
+		if (d === 0x2c || d === 0x7d || d === 0x5d || d <= 0x20) return i;
+	}
+	return i;
+}
+
+/** The index of the first non-whitespace byte at or after `i` */
+export function skipJsonWs(buf: Buffer, i: number): number {
+	while (i < buf.length) {
+		const c = buf[i]!;
+		if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) i++;
+		else break;
+	}
+	return i;
+}
+
+/** The string value of the first `key` (`'"name":'`) at or after `from`, or null when it is absent or not a string */
+export function jsonStringField(buf: Buffer, key: string, from: number): string | null {
+	const i = buf.indexOf(key, from);
+	if (i < 0) return null;
+	const j = skipJsonWs(buf, i + key.length);
+	if (buf[j] !== 0x22) return null;
+	return JSON.parse(buf.toString('utf8', j, scanString(buf, j))) as string;
+}
+
+/** The number value of the first `key` at or after `from`, or null when it is absent or null */
+export function jsonNumberField(buf: Buffer, key: string, from: number): number | null {
+	const i = buf.indexOf(key, from);
+	if (i < 0) return null;
+	const j = skipJsonWs(buf, i + key.length);
+	let e = j;
+	while (e < buf.length) {
+		const c = buf[e]!;
+		if (c === 0x2c || c === 0x7d || c <= 0x20) break;
+		e++;
+	}
+	const s = buf.toString('latin1', j, e);
+	return s === 'null' ? null : Number(s);
+}
+
+/** The rows of a JSON array of rows of text cells (Neon's raw-text, array-mode `rows`), read in place: `buf[i]` is
+ *  the array's '['. Each row is built as a DataRow body of `ncols` cells, which `row` turns into the row's value.
+ *  `end` is the index past the array. */
+export function jsonTextRows(
+	buf: Buffer,
+	i: number,
+	ncols: number,
+	row: (body: Buffer) => unknown,
+): { rows: unknown[]; end: number } {
+	i++; // past '['
+	const arena = new RowArena();
+	const rows: unknown[] = [];
+	for (;;) {
+		i = skipJsonWs(buf, i);
+		let c = buf[i]!;
+		while (c === 0x2c) {
+			i = skipJsonWs(buf, i + 1);
+			c = buf[i]!;
+		}
+		if (c === 0x5d || i >= buf.length) {
+			i++;
+			break;
+		} // end of the rows array
+		i++; // past the row's '['
+		arena.begin();
+		for (let col = 0; col < ncols; col++) {
+			i = skipJsonWs(buf, i);
+			c = buf[i]!;
+			while (c === 0x2c) {
+				i = skipJsonWs(buf, i + 1);
+				c = buf[i]!;
+			}
+			if (c === 0x6e) {
+				arena.push(null);
+				i += 4;
+			} // null
+			else {
+				const qs = i, se = scanString(buf, i);
+				if (scanEscaped) arena.push(JSON.parse(buf.toString('utf8', qs, se)) as string);
+				else arena.pushSlice(buf, qs + 1, se - 1);
+				i = se;
+			}
+		}
+		i = skipJsonWs(buf, i);
+		if (buf[i] === 0x5d) i++; // past the row's ']'
+		rows.push(row(arena.end(ncols)));
+	}
+	return { rows, end: i };
+}
+
+/** The rows of already-parsed text cells, each built as a DataRow body that `row` turns into the row's value */
+export function textRows(
+	src: readonly (readonly (string | null)[])[],
+	ncols: number,
+	row: (body: Buffer) => unknown,
+): unknown[] {
+	const arena = new RowArena();
+	const rows: unknown[] = new Array(src.length);
+	for (let r = 0; r < src.length; r++) {
+		const cells = src[r]!;
+		arena.begin();
+		for (let c = 0; c < ncols; c++) arena.push(cells[c] ?? null);
+		rows[r] = row(arena.end(ncols));
+	}
+	return rows;
+}
+
+// ---- the RDS Data API (/aurora): its typed fields written back as the text Postgres sends every other entry ----
+
+// ---- typeName (pg_type.typname, exactly what columnMetadata.typeName carries) -> OID -> Drizzle Postgres decoders ----
+export const TYPE_NAME_OID: Record<string, number> = {
+	bool: 16,
+	bytea: 17,
+	char: 18,
+	name: 19,
+	int8: 20,
+	int2: 21,
+	int4: 23,
+	text: 25,
+	oid: 26,
+	json: 114,
+	xml: 142,
+	point: 600,
+	lseg: 601,
+	path: 602,
+	box: 603,
+	polygon: 604,
+	line: 628,
+	cidr: 650,
+	float4: 700,
+	float8: 701,
+	circle: 718,
+	macaddr8: 774,
+	money: 790,
+	macaddr: 829,
+	inet: 869,
+	bpchar: 1042,
+	varchar: 1043,
+	date: 1082,
+	time: 1083,
+	timestamp: 1114,
+	timestamptz: 1184,
+	interval: 1186,
+	timetz: 1266,
+	bit: 1560,
+	varbit: 1562,
+	numeric: 1700,
+	uuid: 2950,
+	jsonb: 3802,
+	int4range: 3904,
+	numrange: 3906,
+	tsrange: 3908,
+	tstzrange: 3910,
+	daterange: 3912,
+	int8range: 3926,
+	// JDBC names, not pg_type ones: the Data API reports serial and identity columns as their pseudo-type.
+	serial: 23,
+	bigserial: 20,
+	smallserial: 21,
+};
+
+// pg_type names an array type by prefixing its element's name with '_' ('_int4' is int4[]), which is
+// exactly what columnMetadata.typeName carries. Derive those from the scalar map rather than listing
+// them, so the two can never drift.
+// The OID of a type name, or 0 for one this client doesn't know (enum, domain, composite, …)
+export function oidOfTypeName(t: string): number {
+	const direct = TYPE_NAME_OID[t];
+	if (direct !== undefined) return direct;
+	if (t.charCodeAt(0) === 0x5f) { // '_elem'
+		const elem = TYPE_NAME_OID[t.slice(1)];
+		const arr = elem === undefined ? undefined : ARRAY_OID[elem];
+		if (arr !== undefined) return arr;
+	}
+	return 0;
+}
+
+export interface DataApiColumn {
+	name?: string;
+	label?: string;
+	typeName: string;
+}
+// longValue(s) are strings when parseBody had to keep digits a JS number would round.
+// Data API sends `null` array elements as JSON `null`s
+export interface DataApiArray {
+	stringValues?: (string | null)[];
+	longValues?: (number | string | null)[];
+	doubleValues?: (number | null)[];
+	booleanValues?: (boolean | null)[];
+	arrayValues?: (DataApiArray | null)[];
+}
+export interface DataApiField {
+	isNull?: boolean;
+	stringValue?: string;
+	longValue?: number | string;
+	doubleValue?: number;
+	booleanValue?: boolean;
+	blobValue?: string;
+	arrayValue?: DataApiArray;
+}
+
+// The Data API sends timestamptz/timetz converted to UTC with the offset stripped. Put '+00' back so the
+// text matches what the server sends every other entry (temporal:'string' output, raw/buffer modes).
+const HAS_OFFSET = /[+-]\d\d(?::?\d\d){0,2}( BC)?$/;
+const withUtc = (s: string): string =>
+	// leaves 'infinity' & co alone; PG puts the offset before ' BC'
+	HAS_OFFSET.test(s) || !/^\d/.test(s) ? s : s.endsWith(' BC') ? s.slice(0, -3) + '+00 BC' : s + '+00';
+// The Data API pads fractional seconds to milliseconds ('12:00:00.500'); PG trims trailing zeros.
+const trimFraction = (s: string): string => s.replace(/\.(\d*?)0+$/, (_, d: string) => (d ? '.' + d : ''));
+// The Data API writes years in astronomical numbering ('0000' is 1 BC, '-0001' is 2 BC); PG suffixes ' BC'. Years
+// past 9999 get a '+' sign ('+10000-01-01'), which PG doesn't write.
+const bcFromAstronomical = (s: string): string => {
+	if (s.charCodeAt(0) === 0x2b) return s.slice(1);
+	if (s.charCodeAt(0) !== 0x2d && !s.startsWith('0000')) return s;
+	const year = Number.parseInt(s, 10);
+	return String(1 - year).padStart(4, '0') + s.slice(s.indexOf('-', 1)) + ' BC';
+};
+const pgTimestamp = (s: string): string => bcFromAstronomical(trimFraction(s));
+// jsonb[] elements arrive in jsonb's binary format: the text behind a format version byte (1).
+const jsonbFromBinary = (s: string): string => s.slice(1);
+// No binary array type: bytea[] elements arrive as their bytes decoded as UTF-8 (results holding bytes that aren't
+// valid UTF-8 are rejected by the Data API), re-encoded here to PG's hex text.
+const byteaHexFromUtf8 = (s: string): string => '\\x' + Buffer.from(s, 'utf8').toString('hex');
+const binaryRange = (typeName: string) => (): never => {
+	throw new Error(
+		`@drizzle-team/postgres/aurora: the Data API returns ${typeName} values in PG's binary format decoded as text, which loses bytes — cast the column to text`,
+	);
+};
+
+/** Rewrites of the Data API's text of a column type (scalars, and elements of its arrays) to PG's text output */
+const TEXT_FIXES: Record<string, (s: string) => string> = {
+	date: bcFromAstronomical,
+	timestamp: pgTimestamp,
+	timestamptz: (s) => withUtc(pgTimestamp(s)),
+	time: trimFraction,
+	timetz: withUtc,
+	int4range: binaryRange('int4range'),
+	int8range: binaryRange('int8range'),
+	numrange: binaryRange('numrange'),
+};
+const ELEMENT_TEXT_FIXES: Record<string, (s: string) => string> = {
+	jsonb: jsonbFromBinary,
+	bytea: byteaHexFromUtf8,
+};
+const textFixFor = (typeName: string): ((s: string) => string) | undefined =>
+	typeName.charCodeAt(0) === 0x5f
+		? ELEMENT_TEXT_FIXES[typeName.slice(1)] ?? TEXT_FIXES[typeName.slice(1)]
+		: TEXT_FIXES[typeName];
+
+// Quote an element exactly when PG's array_out would, so arrays with no element decoder (inet[], enum[],
+// …) come back as the same raw literal the wire driver returns: empty, NULL, or containing a delimiter,
+// quote, backslash, brace or whitespace.
+const NEEDS_QUOTE = { ',': /^$|^null$|[",\\{} \t\n\r\v\f]/i, ';': /^$|^null$|[";\\{} \t\n\r\v\f]/i }; // array_isspace is ASCII-only
+const quoteEl = (
+	s: string,
+	delim: ',' | ';',
+): string => (NEEDS_QUOTE[delim].test(s) ? '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"' : s);
+// An arrayValue -> its PG '{…}' literal, for the oid-based array decoders. Nested arrayValues are the
+// dimensions of a multi-dimensional array. box is the one built-in type whose array delimiter isn't ','.
+function arrayToLiteral(
+	a: DataApiArray,
+	fix: ((s: string) => string) | undefined,
+	delim: ',' | ';',
+): string {
+	const els = a.arrayValues
+		? a.arrayValues.map((x) => (x === null ? 'NULL' : arrayToLiteral(x, fix, delim)))
+		: a.stringValues
+		? a.stringValues.map((s) => (s === null ? 'NULL' : quoteEl(fix ? fix(s) : s, delim)))
+		: a.longValues
+		? a.longValues.map((v) => (v === null ? 'NULL' : String(v)))
+		: a.doubleValues
+		? a.doubleValues.map((v) => (v === null ? 'NULL' : String(v)))
+		: a.booleanValues
+		? a.booleanValues.map((b) => (b === null ? 'NULL' : b ? 't' : 'f'))
+		: [];
+	return '{' + els.join(delim) + '}';
+}
+
+// A Field -> its PG text (so the SAME compiled mapper the wire driver uses can decode it); null = SQL NULL.
+function fieldToText(
+	f: DataApiField,
+	fix: ((s: string) => string) | undefined,
+	delim: ',' | ';',
+): string | null {
+	if (f.isNull) return null;
+	if (f.stringValue !== undefined) return fix ? fix(f.stringValue) : f.stringValue;
+	if (f.longValue !== undefined) return String(f.longValue);
+	if (f.doubleValue !== undefined) return String(f.doubleValue);
+	if (f.booleanValue !== undefined) return f.booleanValue ? 't' : 'f';
+	if (f.blobValue !== undefined) return '\\x' + Buffer.from(f.blobValue, 'base64').toString('hex');
+	if (f.arrayValue !== undefined) return arrayToLiteral(f.arrayValue, fix, delim);
+	return null;
+}
+
+// Native JSON.parse, unless a longValue/longValues entry holds an integer of 16+ digits (one JSON.parse
+// may round): then the bigint-safe buffer parser, which returns those as exact digit strings. The gate is
+// keyed on the field names, not jsonDecoder's any-16-digit-run check — a full-precision doubleValue has
+// one of those in nearly every row. Inside a JSON string every '"' is escaped, so `"longValue":` can only
+// match a real key.
+const LONG_BIG = /"longValues?"\s*:\s*(?:\[(?:[-\d,\s]|null)*?)?-?\d{16}/;
+/** A Data API response body */
+export function parseDataApiBody(b: Buffer): unknown {
+	const s = b.toString('utf8');
+	return LONG_BIG.test(s) ? parseJsonBuffer(b, 0, b.length, 'string') : JSON.parse(s);
+}
+
+/** The rows of a Data API result: each record's fields written as Postgres text into a DataRow body of `ncols`
+ *  cells, which `row` turns into the row's value. */
+export function dataApiRows(
+	records: readonly (readonly DataApiField[])[],
+	columns: readonly DataApiColumn[],
+	ncols: number,
+	row: (body: Buffer) => unknown,
+): unknown[] {
+	const n = columns.length;
+	const fixes: (((s: string) => string) | undefined)[] = new Array(n);
+	const delims: (',' | ';')[] = new Array(n);
+	for (let i = 0; i < n; i++) {
+		const t = columns[i]!.typeName;
+		fixes[i] = textFixFor(t);
+		delims[i] = t === '_box' ? ';' : ',';
+	}
+	const arena = new RowArena();
+	const rows: unknown[] = new Array(records.length);
+	for (let r = 0; r < records.length; r++) {
+		const rec = records[r]!;
+		arena.begin();
+		for (let i = 0; i < rec.length; i++) arena.push(fieldToText(rec[i]!, fixes[i], delims[i]!));
+		rows[r] = row(arena.end(ncols));
+	}
+	return rows;
 }

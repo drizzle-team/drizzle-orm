@@ -4,6 +4,8 @@
 // Same driver, Deno's TCP transport: Deno.connect (plus Deno.startTls for the SSLRequest upgrade —
 // never connectTls, see below) gives WHATWG streams, bridged to the Node Duplex the core uses.
 // (node:stream + node:crypto come from Deno's Node-compat layer.)
+import type { Duplex } from 'node:stream';
+import type * as tls from 'node:tls';
 import { registerDefaultTransport } from './connection.ts';
 import { connect as coreConnect, type Connection, createPool as corePool, type Pool } from './core.ts';
 import type { ConnectConfig, PoolConfig, Transport, TransportTarget } from './types.ts';
@@ -18,6 +20,7 @@ async function openConnection(c: TransportTarget) {
 			'@drizzle-team/postgres/deno: the Deno global is not available (run under Deno, or use @drizzle-team/postgres/node)',
 		);
 	}
+	refuseSsl(c.ssl, '@drizzle-team/postgres/deno');
 	// unix socket (?host=/var/run/postgresql) — never TLS, same as the node transport
 	if (c.path) return Deno.connect({ transport: 'unix', path: c.path });
 	const conn = await Deno.connect({ hostname: c.address ?? c.host, port: c.port });
@@ -35,7 +38,8 @@ async function openConnection(c: TransportTarget) {
 
 /** Dials and cancels through Deno.connect. */
 export const denoTransport = {
-	connect: async (c: TransportTarget) => {
+	// annotated: inferred, the declarations name the type by `import("stream")`, not `node:stream`
+	connect: async (c: TransportTarget): Promise<Duplex & { remoteAddress: string | undefined }> => {
 		const conn = await openConnection(c);
 		return Object.assign(duplexFromWeb(conn.readable, conn.writable), { remoteAddress: conn.remoteAddr.hostname });
 	},
@@ -62,12 +66,44 @@ function certList(ca: unknown): string[] | undefined {
 
 const NO_BINDING =
 	'Deno.TlsConn exposes only handshake(), and node:tls under Deno returns a certificate with no raw DER';
-export async function connect(config: string | ConnectConfig = {}): Promise<Connection<{ pooled: false }>> {
-	const c = typeof config === 'string' ? { url: config } : config;
+export type DenoSsl =
+	| Exclude<ConnectConfig['ssl'], object>
+	| {
+		ca?: tls.ConnectionOptions['ca'];
+		servername?: string;
+	};
+
+export type DenoConnectConfig = Omit<ConnectConfig, 'transport' | 'ssl'> & { ssl?: DenoSsl };
+export type DenoPoolConfig = Omit<PoolConfig, 'transport' | 'ssl'> & { ssl?: DenoSsl };
+
+// `rejectUnauthorized: true` is what Deno.startTls does anyway
+const SSL_OPTIONS = new Set(['ca', 'servername', 'rejectUnauthorized']);
+// The `ssl` options Deno.startTls can't take. The entries' types leave them out, but a `transport: denoTransport`
+// passed to the core entry takes a full ConnectConfig. `fatal`, so a pool fails at once.
+function refuseSsl(ssl: ConnectConfig['ssl'], entry: string): void {
+	if (typeof ssl !== 'object' || ssl === null) return;
+	const other = Object.keys(ssl).filter((k) =>
+		!SSL_OPTIONS.has(k) && (ssl as Record<string, unknown>)[k] !== undefined
+	);
+	const reason = other.length > 0
+		? `\`ssl\` ${
+			other.map((k) => `\`${k}\``).join(', ')
+		} can't apply: Deno.startTls takes only \`ca\` and \`servername\`.`
+		: ssl.rejectUnauthorized === false
+		? "`ssl.rejectUnauthorized: false` can't apply: Deno.startTls always verifies the server certificate. Pass `ca` to trust another CA."
+		: undefined;
+	if (reason !== undefined) throw Object.assign(new TypeError(`${entry}: ${reason}`), { fatal: true });
+}
+
+/** Open and authenticate a single connection over Deno (Deno.connect). Accepts a config or a `postgres://…` connection
+ *  string. */
+export async function connect(config: string | DenoConnectConfig = {}): Promise<Connection<{ pooled: false }>> {
+	const c: ConnectConfig = typeof config === 'string' ? { url: config } : config;
 	return coreConnect({ ...refuseChannelBinding(c, 'deno', NO_BINDING), transport: denoTransport });
 }
-export function createPool(config: string | PoolConfig = {}): Pool {
-	const c = typeof config === 'string' ? { url: config } : config;
+/** Create a lazy connection pool over Deno (Deno.connect). Accepts a config or a `postgres://…` connection string. */
+export function createPool(config: string | DenoPoolConfig = {}): Pool {
+	const c: PoolConfig = typeof config === 'string' ? { url: config } : config;
 	return corePool({ ...refuseChannelBinding(c, 'deno', NO_BINDING), transport: denoTransport });
 }
 export * from './api.ts'; // the rest of the public API (everything but connect/createPool)

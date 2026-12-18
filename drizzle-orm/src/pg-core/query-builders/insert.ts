@@ -22,7 +22,7 @@ import { type Assume, type DrizzleTypeError, mapUpdateSet, orderSelectedFields }
 import type { AnyPgColumn, PgColumn } from '../columns/common.ts';
 import { prepareMutation } from './prepare.ts';
 import { QueryBuilder } from './query-builder.ts';
-import type { SelectedFieldsFlat, SelectedFieldsOrdered } from './select.types.ts';
+import type { SelectedFieldsOrdered, SelectedFieldsReturning } from './select.types.ts';
 import type { PgUpdateSetSource } from './update.ts';
 
 export interface PgInsertConfig<TTable extends PgTable = PgTable> {
@@ -30,7 +30,7 @@ export interface PgInsertConfig<TTable extends PgTable = PgTable> {
 	values: Record<string, unknown>[] | TypedQueryBuilder<PgInsertSelection<TTable>> | SQL;
 	withList?: Subquery[];
 	onConflict?: SQL;
-	returningFields?: SelectedFieldsFlat;
+	returningFields?: SelectedFieldsReturning;
 	returning?: SelectedFieldsOrdered;
 	shape?: any;
 	select?: boolean;
@@ -234,7 +234,7 @@ export class PgInsertBuilder<
 }
 
 export interface PgInsertHKTBase {
-	/** How the builder's runtime wraps it's results */
+	/** How the builder's runtime wraps its results */
 	runtime: QueryRuntimeHKT;
 	table: unknown;
 	queryResult: unknown;
@@ -293,7 +293,7 @@ export type PgInsertWithout<T extends AnyPgInsert, TDynamic extends boolean, K e
 export type PgInsertReturning<
 	T extends AnyPgInsert,
 	TDynamic extends boolean,
-	TSelectedFields extends SelectedFieldsFlat,
+	TSelectedFields extends SelectedFieldsReturning,
 > = T extends any ? PgInsertWithout<
 		PgInsertKind<
 			T['_']['hkt'],
@@ -444,12 +444,12 @@ export class PgInsertBase<
 	 * ```
 	 */
 	returning(): PgInsertReturningAll<this, TDynamic>;
-	returning<TSelectedFields extends SelectedFieldsFlat>(
+	returning<TSelectedFields extends SelectedFieldsReturning>(
 		fields: TSelectedFields,
 	): PgInsertReturning<this, TDynamic, TSelectedFields>;
 	returning(
-		fields: SelectedFieldsFlat = this.config.table[Table.Symbol.Columns],
-	): PgInsertReturningAll<this, TDynamic> | PgInsertReturning<this, TDynamic, SelectedFieldsFlat> {
+		fields: SelectedFieldsReturning = this.config.table[Table.Symbol.Columns],
+	): PgInsertReturningAll<this, TDynamic> | PgInsertReturning<this, TDynamic, SelectedFieldsReturning> {
 		this.config.returningFields = fields;
 		this.config.returning = orderSelectedFields<PgColumn>(
 			this.config.returningFields,
@@ -463,7 +463,7 @@ export class PgInsertBase<
 	/**
 	 * Adds an `on conflict do nothing` clause to the query.
 	 *
-	 * Calling this method simply avoids inserting a row as it's alternative action.
+	 * Calling this method simply avoids inserting a row as its alternative action.
 	 *
 	 * See docs: {@link https://orm.drizzle.team/docs/insert#on-conflict-do-nothing}
 	 *
@@ -502,7 +502,7 @@ export class PgInsertBase<
 	/**
 	 * Adds an `on conflict do update` clause to the query.
 	 *
-	 * Calling this method will update the existing row that conflicts with the row proposed for insertion as it's alternative action.
+	 * Calling this method will update the existing row that conflicts with the row proposed for insertion as its alternative action.
 	 *
 	 * See docs: {@link https://orm.drizzle.team/docs/insert#upserts-and-conflicts}
 	 *

@@ -19,6 +19,8 @@ import type { NeonAuthToken } from '~/utils.ts';
 
 export type NeonHttpClient = NeonQueryFunction<any, any>;
 
+type NeonHttpQuery = (sql: string, params?: unknown[], opts?: Record<string, unknown>) => NeonQueryPromise<any, any>;
+
 /**
  * Per-query `types` returning `pgRawTextOids` as text for codecs to decode, other types through the client's default
  * parsers. Applied to queries decoded by codecs (queries with a mapper, but not `call` ones), proxy servers apply them
@@ -73,7 +75,7 @@ export class NeonHttpSession<TRelations extends AnyRelations>
 			// `client.query` is for @neondatabase/serverless v1.0.0 and up, where the
 			// root query function `httpClient` is only usable as a template function;
 			// `client` is a fallback for earlier versions
-			const q = ((this.client as any).query ?? this.client as any) as NeonHttpClient;
+			const q: NeonHttpQuery = (this.client as any).query ?? this.client;
 			if (mode === 'raw') {
 				// otherwise raw queries with .then crash due to .then not existing on raw mode queries
 				return (async () =>

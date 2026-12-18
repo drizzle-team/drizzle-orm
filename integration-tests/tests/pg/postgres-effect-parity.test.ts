@@ -105,7 +105,7 @@ const users = pgTable(`parity_users_${Math.random().toString(36).slice(2, 8)}`, 
 });
 
 describe.skipIf(!connectionString)('async and Effect drivers call the pool the same way', () => {
-	// Each side runs on a fresh pool: a connection's state, such as it's savepoint counter and the names it gives
+	// Each side runs on a fresh pool: a connection's state, such as its savepoint counter and the names it gives
 	// repeated VALUES statements, then starts the same for both.
 	let pools: Pool[] = [];
 	let runtimes: ManagedRuntime.ManagedRuntime<any, any>[] = [];

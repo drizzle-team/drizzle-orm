@@ -179,15 +179,20 @@ export class Pool {
 	 *  A `{ name }` on a query is dropped when this is false. */
 	readonly prepare: boolean;
 
+	/** Connections open, idle and checked out. */
 	get size(): number {
 		return this.all.size;
 	}
+	/** Connections open and idle. */
 	get idleCount(): number {
 		return this.idle.length;
 	}
+	/** Calls waiting for a connection. */
 	get waiting(): number {
 		return this.waiters.length + this.sharedWaiters.length;
 	}
+	/** True while the pool can't reach the server: new connections fail, and with `reconnect` on, acquires wait
+	 *  for a probe to succeed (see `lastError`). */
 	get isDown(): boolean {
 		return this.down;
 	}
@@ -232,12 +237,15 @@ export class Pool {
 	}
 
 	/** Start a managed CDC session, the same as {@link replicate}. The replication connection uses the
-	 *  connection settings of this pool, so `options` has no `url`. The session does not use a pool
-	 *  connection, and `end()` does not stop it. */
+	 *  connection settings of this pool, so `options` has no `url`: where it connects and how, and how values
+	 *  decode (`types`, `jsonBigints`, `temporal`, `int8`, `textValues`), with its `plugins`. The session does not
+	 *  use a pool connection, and `end()` does not stop it. */
 	replicate(options: Omit<ReplicateOptions, 'url'>): ReplicateHandle {
 		return replicate({ ...options, url: this.cfg });
 	}
 
+	/** Check out a connection for your own use: reuses an idle one, opens one while below `max`, else waits (up to
+	 *  `acquireTimeoutMillis`). Give it back with `release()`. `connect()` returns it with a `release` bound. */
 	async acquire(): Promise<Connection<{ pooled: true }>> {
 		if (this.closed) throw new Error('pool is closed');
 		// Every pool op funnels through acquire(), so ONE check covers query/execute/batch/pipeline/
@@ -471,6 +479,8 @@ export class Pool {
 	}
 
 	// ---- checkout/checkin ----
+	/** Return a connection from `acquire()`. A transaction it left open is rolled back first. Releasing a connection
+	 *  twice, or one from another pool, does nothing. */
 	release(conn: Connection): void {
 		if (!this.out.has(conn)) return; // double-release / foreign connection
 		this.out.delete(conn);
@@ -556,7 +566,7 @@ export class Pool {
 		params: unknown[],
 		opts: QueryOptions,
 		onConnection?: (c: Connection) => void,
-	): Promise<QueryResult<never>> {
+	): Promise<QueryResult<unknown>> {
 		// A cancel stops whatever the backend runs at that moment, which on a shared connection can be
 		// someone else's query, so only an abort that sends none (`cancel: false`) may share; a snapshot query is
 		// a transaction of its own.
@@ -585,7 +595,7 @@ export class Pool {
 		}
 		const c = this.pickShared();
 		if (c) return this.runShared(c, sql, params, opts, onConnection);
-		return new Promise<QueryResult<never>>((resolve, reject) => {
+		return new Promise<QueryResult<unknown>>((resolve, reject) => {
 			this.waitShared(
 				(conn) => this.runShared(conn, sql, params, opts, onConnection).then(resolve, reject),
 				reject,
@@ -600,7 +610,7 @@ export class Pool {
 		params: unknown[],
 		opts: QueryOptions,
 		onConnection?: (c: Connection) => void,
-	): Promise<QueryResult<never>> {
+	): Promise<QueryResult<unknown>> {
 		const conn = await this.acquire();
 		try {
 			onConnection?.(conn);
@@ -664,7 +674,7 @@ export class Pool {
 		params: unknown[],
 		opts: QueryOptions,
 		onConnection?: (c: Connection) => void,
-	): Promise<QueryResult<never>> {
+	): Promise<QueryResult<unknown>> {
 		if (this.idleMs > 0) this.clearIdleTimer(c);
 		onConnection?.(c);
 		const p = (c.query as unknown as Runner)(sql, params, opts);
@@ -763,15 +773,18 @@ export class Pool {
 
 	/** Build a LAZY query. It does NOT run until awaited, `.execute()`d, or passed to `pool.batch(...)`.
 	 *  Awaiting it (or `.execute()`) runs it as a one-shot autocommit query, pipelined with other callers'
-	 *  queries on the least-loaded connection (see the pipelining note at the top of this file). Its value
-	 *  is composition: hand un-run queries to `pool.batch`. */
+	 *  queries on the least-loaded connection (see the pipelining note at the top of this file) — or on a
+	 *  connection of its own with `pipeline: false`, or when its `timeout`/`signal` may send a CancelRequest
+	 *  (see `cancel`). Its value is composition: hand un-run queries to `pool.batch`. Its rows are typed
+	 *  `unknown` whatever the `mode`: a typed `query` here, as on `Connection`, would leave a `Pool | Connection`
+	 *  union with no callable `query`. */
 	query(sql: string, params: unknown[] = [], opts: QueryOptions = {}): PoolQuery {
 		return new PoolQuery(this, sql, params, opts);
 	}
 
 	/** Run a query NOW and return a Promise. The eager sibling of `query()` —
 	 *  use it for fire-and-forget or when you don't want lazy semantics. `pool.execute(x)` ≡ `pool.query(x).execute()`. */
-	execute(sql: string, params: unknown[] = [], opts: QueryOptions = {}): Promise<QueryResult<never>> {
+	execute(sql: string, params: unknown[] = [], opts: QueryOptions = {}): Promise<QueryResult<unknown>> {
 		return new PoolQuery(this, sql, params, opts).execute();
 	}
 
@@ -825,7 +838,7 @@ export class Pool {
 	 *  `Promise.allSettled`-style entry per query, in input order — the same shape as `parallel()`.
 	 *  Pipelines even with `pipeline: false`, which only covers independent queries. Behind a transaction
 	 *  pooler it sends one query per round trip, since each is its own transaction. */
-	async pipeline(queries: PoolQuery[]): Promise<PromiseSettledResult<QueryResult<never>>[]> {
+	async pipeline(queries: PoolQuery[]): Promise<PromiseSettledResult<QueryResult<unknown>>[]> {
 		const conn = await this.acquire();
 		try {
 			return await Promise.allSettled(conn._pipelined(() => queries.map((q) => q.runOn(conn))));
@@ -839,12 +852,12 @@ export class Pool {
 	 *  pipeline on the least-loaded ones. No atomicity, and it NEVER rejects: it waits for every query to settle and
 	 *  resolves with one `Promise.allSettled`-style entry per query, in input order — `{ status: 'fulfilled',
 	 *  value }` for a result or `{ status: 'rejected', reason }` for that query's error. */
-	parallel(queries: PoolQuery[]): Promise<PromiseSettledResult<QueryResult<never>>[]> {
+	parallel(queries: PoolQuery[]): Promise<PromiseSettledResult<QueryResult<unknown>>[]> {
 		return Promise.allSettled(queries); // each PoolQuery self-acquires its own connection
 	}
 
 	/** Batch-insert via unnest on one checked-out connection — see Connection.bulkInsert. */
-	async bulkInsert(...args: Parameters<Connection['bulkInsert']>): Promise<QueryResult<never>> {
+	async bulkInsert(...args: Parameters<Connection['bulkInsert']>): Promise<QueryResult<unknown>> {
 		const { client, release } = await this.connect();
 		try {
 			return await client.bulkInsert(...args);
@@ -854,7 +867,7 @@ export class Pool {
 	}
 
 	/** Bulk-UPDATE by key on one checked-out connection — see Connection.bulkUpdate. */
-	async bulkUpdate(...args: Parameters<Connection['bulkUpdate']>): Promise<QueryResult<never>> {
+	async bulkUpdate(...args: Parameters<Connection['bulkUpdate']>): Promise<QueryResult<unknown>> {
 		const { client, release } = await this.connect();
 		try {
 			return await client.bulkUpdate(...args);
@@ -864,7 +877,7 @@ export class Pool {
 	}
 
 	/** COPY FROM STDIN on one checked-out connection — see Connection.copyFrom. */
-	async copyFrom(...args: Parameters<Connection['copyFrom']>): Promise<QueryResult<never>> {
+	async copyFrom(...args: Parameters<Connection['copyFrom']>): Promise<QueryResult<unknown>> {
 		const { client, release } = await this.connect();
 		try {
 			return await client.copyFrom(...args);
@@ -874,7 +887,7 @@ export class Pool {
 	}
 
 	/** Bulk-load rows with COPY on one checked-out connection — see Connection.copyMany. */
-	async copyMany(...args: Parameters<Connection['copyMany']>): Promise<QueryResult<never>> {
+	async copyMany(...args: Parameters<Connection['copyMany']>): Promise<QueryResult<unknown>> {
 		const { client, release } = await this.connect();
 		try {
 			return await client.copyMany(...args);
@@ -935,6 +948,8 @@ export class Pool {
 		} // release() rolls back if fn left the conn in a tx (defensive) and checks it back in
 	}
 
+	/** Close the pool: rejects calls waiting for a connection, and closes every connection, checked out ones too.
+	 *  Later calls reject with 'pool is closed'. */
 	async end(): Promise<void> {
 		this.closed = true;
 		this.cancelProbeNap(); // a probe mid-backoff would otherwise keep its timer armed past end()
@@ -959,7 +974,7 @@ function batchMetrics(
 	t0: number,
 	acquired: number,
 	end: number,
-	results: QueryResult<never>[],
+	results: QueryResult<unknown>[],
 	wire: { statements: number; writes: number; roundTrips: number; backendPid: number | undefined },
 ): BatchMetrics {
 	// The same conversion as a query's metrics: 'us' multiplies float ms by 1000, 'ms' rounds, true keeps floats.
@@ -990,7 +1005,7 @@ function runIndexed(
 	conn: Connection,
 	index: number,
 	metrics?: true | 'ms' | 'us',
-): Promise<QueryResult<never>> {
+): Promise<QueryResult<unknown>> {
 	return query.runOn(conn, metrics).catch((e: unknown) => {
 		if (typeof e === 'object' && e !== null && (e as { failedQueryIndex?: number }).failedQueryIndex === undefined) {
 			(e as { failedQueryIndex?: number }).failedQueryIndex = index;
@@ -1003,8 +1018,8 @@ function runIndexed(
  *  `.execute()`, or pass it to `pool.batch(...)`. Execution is memoized — awaiting more than once runs
  *  it once. Standalone (`await` / `.execute()`) it runs on a shared, pipelined connection; `pool.batch(...)` runs
  *  it on a shared connection via `runOn` so a set pipelines on one connection, BEGIN and COMMIT included. */
-export class PoolQuery implements PromiseLike<QueryResult<never>> {
-	private promise?: Promise<QueryResult<never>>;
+export class PoolQuery implements PromiseLike<QueryResult<unknown>> {
+	private promise?: Promise<QueryResult<unknown>>;
 	constructor(private pool: Pool, private sql: string, private params: unknown[], private opts: QueryOptions) {}
 
 	/** Inspect WITHOUT executing: the statement exactly as it will be sent (side-effect-free — the
@@ -1015,13 +1030,13 @@ export class PoolQuery implements PromiseLike<QueryResult<never>> {
 	}
 
 	/** Run now, returning the Promise. Idempotent — the same Promise every call. */
-	execute(): Promise<QueryResult<never>> {
+	execute(): Promise<QueryResult<unknown>> {
 		return (this.promise ??= this.pool._run(this.sql, this.params, this.opts));
 	}
 
 	/** Run on an ALREADY checked-out connection (pool.batch uses this to pipeline a set on one connection).
 	 *  Enqueues synchronously — pool.batch relies on that to keep the set contiguous between BEGIN and COMMIT. */
-	runOn(conn: Connection, metrics?: true | 'ms' | 'us'): Promise<QueryResult<never>> {
+	runOn(conn: Connection, metrics?: true | 'ms' | 'us'): Promise<QueryResult<unknown>> {
 		// pool.batch's `metrics` turns on this query's own metrics, unless the query already chose a unit
 		const opts = metrics && !this.opts.metrics ? { ...this.opts, metrics } : this.opts;
 		return (this.promise ??= (conn.query as unknown as Runner)(this.sql, this.params, opts));
@@ -1029,20 +1044,20 @@ export class PoolQuery implements PromiseLike<QueryResult<never>> {
 
 	// PromiseLike surface: awaiting (or .then/.catch/.finally) forces execution via the standalone path.
 	// oxlint-disable-next-line unicorn/no-thenable -- pg-compatible queries must be awaitable
-	then<R1 = QueryResult<never>, R2 = never>(
-		onF?: ((v: QueryResult<never>) => R1 | PromiseLike<R1>) | null,
+	then<R1 = QueryResult<unknown>, R2 = never>(
+		onF?: ((v: QueryResult<unknown>) => R1 | PromiseLike<R1>) | null,
 		onR?: ((e: unknown) => R2 | PromiseLike<R2>) | null,
 	): Promise<R1 | R2> {
 		return this.execute().then(onF, onR);
 	}
-	catch<R = never>(onR?: ((e: unknown) => R | PromiseLike<R>) | null): Promise<QueryResult<never> | R> {
+	catch<R = never>(onR?: ((e: unknown) => R | PromiseLike<R>) | null): Promise<QueryResult<unknown> | R> {
 		return this.execute().catch(onR);
 	}
-	finally(fn?: (() => void) | null): Promise<QueryResult<never>> {
+	finally(fn?: (() => void) | null): Promise<QueryResult<unknown>> {
 		return this.execute().finally(fn);
 	}
 }
 
 addBrand(PoolQuery, 'PoolQuery');
 
-type Runner = (s: string, p: unknown[], o: QueryOptions) => Promise<QueryResult<never>>;
+type Runner = (s: string, p: unknown[], o: QueryOptions) => Promise<QueryResult<unknown>>;

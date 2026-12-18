@@ -1773,6 +1773,9 @@ export const typeFor = (type: string, isEnum: boolean): SqlType => {
 	return Custom;
 };
 
+// drizzle-orm 0.x writes `timestamp (3)`, the current drizzle-orm writes `timestamp(3)`
+export const trimTimestampPrecisionSpace = (type: string) => type.replace(/^timestamp \(/, 'timestamp(');
+
 export const splitSqlType = (sqlType: string) => {
 	// timestamp(6) with time zone -> [timestamp, 6, with time zone]
 	const toMatch = sqlType.replaceAll('[]', '');

@@ -57,7 +57,7 @@ import { hash } from 'src/dialects/common';
 import { extractCrdbExisting } from 'src/dialects/drizzle';
 import { prepareEntityFilter } from 'src/dialects/pull-utils';
 import { loadModule } from 'src/utils/utils-node';
-import { measure, tsc } from 'tests/utils';
+import { expectDeltasRebuildState, measure, tsc } from 'tests/utils';
 import { expect, test as base } from 'vitest';
 
 mkdirSync('tests/cockroach/tmp', { recursive: true });
@@ -143,23 +143,15 @@ export const diff = async (
 
 	const renames = new Set(renamesArr);
 
-	const { sqlStatements, statements, groupedStatements } = await ddlDiff(
+	const parent = ddl1.clone();
+	const { sqlStatements, statements, groupedStatements, deltas } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'default',
 		metadata,
 	);
+	expectDeltasRebuildState(parent, deltas, ddl2);
 	return { sqlStatements, statements, groupedStatements, next: ddl2 };
 };
 
@@ -229,23 +221,15 @@ export const push = async (
 	// TODO: handle errors
 
 	const renames = new Set(config.renames ?? []);
-	const { sqlStatements, statements, groupedStatements } = await ddlDiff(
+	const parent = ddl1.clone();
+	const { sqlStatements, statements, groupedStatements, deltas } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'push',
 		metadata,
 	);
+	expectDeltasRebuildState(parent, deltas, ddl2);
 
 	const hints = await runWithCliContext(
 		{ output: 'text', interactive: true },
@@ -275,22 +259,14 @@ export const push = async (
 			);
 			const { ddl: ddl1, errors: err3 } = interimToDDL(schema);
 
-			const { sqlStatements, statements, groupedStatements } = await ddlDiff(
+			const parent = ddl1.clone();
+			const { sqlStatements, statements, groupedStatements, deltas } = await ddlDiff(
 				ddl1,
 				ddl2,
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
+				() => mockResolver(renames),
 				'push',
 			);
+			expectDeltasRebuildState(parent, deltas, ddl2);
 			if (sqlStatements.length > 0) {
 				// const msg = groupedStatements.map((x) => psqlExplain(x.jsonStatement, x.sqlStatements)).join('\n');
 				console.error('---- subsequent push is not empty ----');
@@ -613,19 +589,15 @@ const prepareClient = async (url: string, n: string, tx: boolean) => {
 	return db;
 };
 
-export const prepareTestDatabase = async (): Promise<TestDatabaseKit> => {
-	const envUrl = requireEnv('COCKROACH_CONNECTION_STRING', composeHint('cockroach'));
+// Gives the server URL for this worker. COCKROACH_CONNECTION_STRING can hold several URLs joined by `;`, and
+// VITEST_POOL_ID spreads the workers across them.
+export const cockroachUrl = () => {
+	const urls = requireEnv('COCKROACH_CONNECTION_STRING', composeHint('cockroach')).split(';').filter(Boolean);
+	return urls[parseInt(process.env.VITEST_POOL_ID || '1', 10) % urls.length]!;
+};
 
-	let url: string;
-	// Support multiple connection strings separated by ';'
-	const urls = envUrl.split(';').filter(Boolean);
-	if (urls.length > 1) {
-		// Use VITEST_POOL_ID to distribute workers across containers
-		const poolId = parseInt(process.env.VITEST_POOL_ID || '1', 10);
-		url = urls[poolId % urls.length]!;
-	} else {
-		url = urls[0]!;
-	}
+export const prepareTestDatabase = async (): Promise<TestDatabaseKit> => {
+	const url = cockroachUrl();
 
 	const clients = [
 		await prepareClient(url, 'db0', false),

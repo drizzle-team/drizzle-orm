@@ -11,8 +11,8 @@
 // PGlite is ONE Postgres backend with one session, which a server connection is not:
 //   - Startup parameters are ignored by PGlite (application_name, `options` such as `-c search_path=…`,
 //     statement_timeout). The socket applies them with set_config() right after startup, and forwards the
-//     ParameterStatus messages that produces, so the driver sees the session it asked for. `user` and
-//     `database` are whatever the PGlite instance runs as.
+//     ParameterStatus messages that produces, so the driver sees the session it asked for. The session runs as
+//     the user and in the database of the PGlite instance, so the config takes neither: they would be ignored.
 //   - The session outlives a connection: prepared statements, an open transaction, temporary tables and
 //     settings stay. When the driver closes its connection, the socket ends the session the way a
 //     disconnect would: ROLLBACK if a transaction is open, then DISCARD ALL. So prepared statements don't
@@ -30,6 +30,7 @@
 //     interrupted. Canceling a query (AbortSignal, a timeout) closes the connection once it is its turn.
 import { addBrand } from './brand.ts';
 import { connect as coreConnect, Connection, createPool as corePool, defaultDecoders, PgError, Pool } from './core.ts';
+import { quoteLiteral } from './encode.ts';
 import type { ConnectConfig, PoolConfig, PostgresSocket, Transport } from './types.ts';
 
 /** The part of a PGlite instance this entry uses (PGlite 0.3 and later). */
@@ -46,13 +47,25 @@ export interface PGliteLike {
 	_runExclusiveTransaction?<T>(fn: () => Promise<T>): Promise<T>;
 }
 
-/** Config for createPool()/connect() on a PGlite: a server's connection settings don't apply. */
-type Target = 'url' | 'host' | 'port' | 'path' | 'ssl' | 'socket' | 'transport' | 'channelBinding' | 'password';
-export type PGliteConnectConfig = Omit<ConnectConfig, Target>;
-export type PGlitePoolConfig = Omit<PoolConfig, Target | 'max'> & {
-	/** Always 1: PGlite runs one session (see the file header). */
-	max?: 1;
-};
+/** Config for createPool()/connect() on a PGlite: a server's connection settings don't apply, and the session
+ *  runs as the user and in the database of the PGlite instance. */
+type Target =
+	| 'url'
+	| 'connectionString'
+	| 'host'
+	| 'port'
+	| 'path'
+	| 'ssl'
+	| 'socket'
+	| 'transport'
+	| 'channelBinding'
+	| 'user'
+	| 'password'
+	| 'database';
+/** `reconnect` doesn't apply either: the connection has no network to come back from. */
+export type PGliteConnectConfig = Omit<ConnectConfig, Target | 'reconnect'>;
+/** No `max`: the pool has one connection, as PGlite runs one session (see the file header). */
+export type PGlitePoolConfig = Omit<PoolConfig, Target | 'max'>;
 
 const T_READY = 0x5a; // 'Z' ReadyForQuery
 const T_ERROR = 0x45; // 'E' ErrorResponse
@@ -140,8 +153,6 @@ const SESSION_PARAMS = [
 	'idle_in_transaction_session_timeout',
 ];
 
-const literal = (s: string): string => `'${s.replaceAll("'", "''")}'`;
-
 /** One PGlite instance's session, shared by the sockets opened on it one after another. */
 interface Session {
 	live: PGliteSocket | null; // the socket whose connection is open
@@ -154,6 +165,7 @@ type Listener = (...args: never[]) => void;
 /** A Postgres socket whose far end is an in-process PGlite. Use it through createPool()/connect(), or
  *  pgliteSocket() for a `socket` factory of your own. */
 export class PGliteSocket implements PostgresSocket {
+	readonly inProcess = true;
 	readonly #pg: PGliteLike;
 	readonly #session: Session;
 	readonly #listeners = new Map<string, Listener[]>();
@@ -368,7 +380,9 @@ export class PGliteSocket implements PostgresSocket {
 		const reply = await this.#collect(m);
 		let applied: Uint8Array[] = [];
 		if (settings.length > 0) {
-			const sql = `select ${settings.map(([k, v]) => `set_config(${literal(k)}, ${literal(v)}, false)`).join(', ')}`;
+			const sql = `select ${
+				settings.map(([k, v]) => `set_config(${quoteLiteral(k)}, ${quoteLiteral(v)}, false)`).join(', ')
+			}`;
 			const res = await this.#collect(queryMessage(sql));
 			for (const [type, msg] of messages(res)) {
 				if (type === T_ERROR) {
@@ -441,11 +455,6 @@ export function connect(pg: PGliteLike, config: PGliteConnectConfig = {}): Promi
 
 /** Create a pool on an in-process PGlite: one connection, which queries share (see the file header). */
 export function createPool(pg: PGliteLike, config: PGlitePoolConfig = {}): Pool {
-	if (config.max !== undefined && config.max !== 1) {
-		throw new TypeError(
-			`@drizzle-team/postgres/pglite: max must be 1 (got ${String(config.max)}): PGlite runs one session`,
-		);
-	}
 	const { reconnect: poolReconnect, ...rest } = config as PoolConfig;
 	return corePool({ ...pgliteConfig(pg, rest), max: 1, reconnect: poolReconnect } as PoolConfig);
 }

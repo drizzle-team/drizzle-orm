@@ -249,8 +249,11 @@ export const ddlDiff = async (
 		})
 		.flat();
 
+	// a recreated table loses its indexes with the old table and gets the indexes of ddl2, so it has none to drop
 	const jsonDropIndexes = indexesByTable.map((it) =>
-		it.deleted.map((index) => prepareStatement('drop_index', { index }))
+		it.deleted.filter((index) => !setOfTablesToRecereate.has(index.table)).map((index) =>
+			prepareStatement('drop_index', { index })
+		)
 	).flat();
 	for (const it of indexesAlters) {
 		if (setOfTablesToRecereate.has(it.table)) continue;

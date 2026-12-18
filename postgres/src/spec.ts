@@ -2,7 +2,7 @@
 // JS-target override, or a Json()/Jsonb() marker) into the driver's column plan (CodegenCol[]). Kept
 // separate from shape.ts so the connection can resolve a `{ shape }` query option WITHOUT pulling in the
 // whole-result-set codegen used by the standalone Shape() helper. No node deps (imports only json/types).
-import { BINARY_FAST, type CodegenCol } from './decode.ts';
+import { ARRAY_OID, BINARY_FAST, type CodegenCol } from './decode.ts';
 import { HALFVEC_DEF, SPARSEVEC_DEF, VECTOR_DEF } from './geo.ts';
 import {
 	type CollectMarker,
@@ -64,35 +64,7 @@ const TYPE_OID = {
 /** A known PG type alias (e.g. 'int4', 'bigint', 'timestamptz'). */
 export type PgType = keyof typeof TYPE_OID;
 
-// scalar OID -> its array-type OID (pg_type.typarray), for `params: ['int8[]']` & bulkInsert casts
-export const ARRAY_OID: Record<number, number> = {
-	16: 1000,
-	21: 1005,
-	23: 1007,
-	26: 1028,
-	20: 1016,
-	700: 1021,
-	701: 1022,
-	1700: 1231,
-	790: 791,
-	25: 1009,
-	1043: 1015,
-	1042: 1014,
-	18: 1002,
-	19: 1003,
-	114: 199,
-	3802: 3807,
-	17: 1001,
-	2950: 2951,
-	1082: 1182,
-	1083: 1183,
-	1114: 1115,
-	1184: 1185,
-	1186: 1187,
-	628: 629,
-	600: 1017,
-	603: 1020,
-};
+export { ARRAY_OID }; // defined with ELEM_OID in decode.ts
 
 /** A declared param type: a PG alias, its array form, or a raw OID. */
 export type ParamType = number | PgType | `${PgType}[]`;

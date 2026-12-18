@@ -58,7 +58,7 @@ export type MySqlDeleteDynamic<T extends AnyMySqlDelete> = MySqlDeleteKind<
 export type AnyMySqlDelete = MySqlDeleteBase<any, any, any, any, any>;
 
 export interface MySqlDeleteHKTBase {
-	/** How the builder's runtime wraps it's results */
+	/** How the builder's runtime wraps its results */
 	runtime: MySqlRuntimeHKT;
 	table: unknown;
 	queryResult: unknown;

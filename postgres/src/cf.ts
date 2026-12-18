@@ -5,6 +5,7 @@
 // compatibility flag (for Buffer, node:crypto, node:stream). TLS uses Postgres' STARTTLS dance:
 // plaintext SSLRequest -> 'S' -> startTls() (Postgres has no implicit TLS; see negotiateSslRequest).
 import { connect as cfConnect } from 'cloudflare:sockets';
+import type { Duplex } from 'node:stream';
 import { registerDefaultTransport } from './connection.ts';
 import { connect as coreConnect, type Connection, createPool as corePool, type Pool } from './core.ts';
 import type { ConnectConfig, PoolConfig, Transport, TransportTarget } from './types.ts';
@@ -15,6 +16,7 @@ export { negotiateSslRequest };
 // A connected socket, plaintext or upgraded to TLS. The query connection and the cancel connection
 // both open one, and both do the SSLRequest exchange first.
 async function openSocket(c: TransportTarget) {
+	refuseTarget(c);
 	const tls = !!c.ssl;
 	const socket = cfConnect({ hostname: c.host, port: c.port }, {
 		secureTransport: tls ? 'starttls' : 'off',
@@ -51,7 +53,8 @@ async function openSocket(c: TransportTarget) {
 
 /** Dials and cancels through cloudflare:sockets. */
 export const cfTransport = {
-	connect: async (c: TransportTarget) => {
+	// annotated: inferred, the declarations name the type by `import("stream")`, not `node:stream`
+	connect: async (c: TransportTarget): Promise<Duplex> => {
 		const socket = await openSocket(c);
 		return duplexFromWeb(socket.readable, socket.writable);
 	},
@@ -69,12 +72,31 @@ registerDefaultTransport(cfTransport.connect, cfTransport.cancel);
 
 const NO_BINDING =
 	'the cloudflare:sockets Socket in workerd exposes no certificate API (only close/closed/opened/readable/startTls/writable)';
-export async function connect(config: string | ConnectConfig = {}): Promise<Connection<{ pooled: false }>> {
-	const c = typeof config === 'string' ? { url: config } : config;
+
+export type CfSsl = Exclude<ConnectConfig['ssl'], object>;
+export type CfConnectConfig = Omit<ConnectConfig, 'path' | 'transport' | 'ssl'> & { ssl?: CfSsl };
+export type CfPoolConfig = Omit<PoolConfig, 'path' | 'transport' | 'ssl'> & { ssl?: CfSsl };
+
+function refuseTarget(c: Pick<ConnectConfig, 'path' | 'ssl'>): void {
+	const reason = c.path
+		? '`path`: cloudflare:sockets has no unix-domain sockets; connect by host and port'
+		: typeof c.ssl === 'object' && c.ssl !== null
+		? "`ssl` options can't apply: cloudflare:sockets takes no TLS options, and verifies the server certificate whenever TLS is on. Pass `ssl: true`."
+		: undefined;
+	if (reason !== undefined) {
+		throw Object.assign(new TypeError(`@drizzle-team/postgres/cf: ${reason}`), { fatal: true });
+	}
+}
+
+/** Open and authenticate a single connection over Cloudflare Workers (cloudflare:sockets). Accepts a config or a `postgres://…` connection
+ *  string. */
+export async function connect(config: string | CfConnectConfig = {}): Promise<Connection<{ pooled: false }>> {
+	const c: ConnectConfig = typeof config === 'string' ? { url: config } : config;
 	return coreConnect({ ...refuseChannelBinding(c, 'cf', NO_BINDING), transport: cfTransport });
 }
-export function createPool(config: string | PoolConfig = {}): Pool {
-	const c = typeof config === 'string' ? { url: config } : config;
+/** Create a lazy connection pool over Cloudflare Workers (cloudflare:sockets). Accepts a config or a `postgres://…` connection string. */
+export function createPool(config: string | CfPoolConfig = {}): Pool {
+	const c: PoolConfig = typeof config === 'string' ? { url: config } : config;
 	return corePool({ ...refuseChannelBinding(c, 'cf', NO_BINDING), transport: cfTransport });
 }
 export * from './api.ts'; // the rest of the public API (everything but connect/createPool)

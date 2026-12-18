@@ -175,6 +175,43 @@ test('alter policy without recreation: changing roles', async ({ db }) => {
 	expect(pst).toStrictEqual(st0);
 });
 
+test('current_role in a policy is the name of a role', async ({ db }) => {
+	const role = cockroachRole('current_role');
+	const schema1 = {
+		role,
+		users: cockroachTable('users', {
+			id: int4('id').primaryKey(),
+		}, () => [cockroachPolicy('test1')]),
+	};
+
+	const schema2 = {
+		role,
+		users: cockroachTable('users', {
+			id: int4('id').primaryKey(),
+		}, () => [cockroachPolicy('test1', { to: 'current_role' }), cockroachPolicy('test2', { to: 'current_role' })]),
+	};
+
+	const { sqlStatements: st } = await diff(schema1, schema2, []);
+
+	await push({ db, to: schema1, entities: { roles: { exclude: systemRoles } } });
+	const { sqlStatements: pst } = await push({
+		db,
+		to: schema2,
+		entities: { roles: { exclude: systemRoles } },
+	});
+
+	const st0 = [
+		'CREATE POLICY "test2" ON "users" AS PERMISSIVE FOR ALL TO "current_role";',
+		'ALTER POLICY "test1" ON "users" TO "current_role";',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+
+	// Cockroach does not accept the keyword `current_role` in a policy.
+	await expect(db.query('CREATE POLICY "test3" ON "users" TO current_role;')).rejects.toThrow('syntax error');
+	await expect(db.query('ALTER POLICY "test1" ON "users" TO current_role;')).rejects.toThrow('syntax error');
+});
+
 test('alter policy without recreation: changing roles #2', async ({ db }) => {
 	const role = cockroachRole('owner');
 	const schema1 = {

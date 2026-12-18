@@ -14,7 +14,7 @@ import { Duplex } from 'node:stream';
 import { NEON_PROXY } from './connection.ts';
 import { connect as coreConnect, Connection, createPool as corePool, defaultDecoders, PgError, Pool } from './core.ts';
 import type { ConnectConfig, PoolConfig } from './types.ts';
-import { relaxChannelBinding, resolveUrl } from './url.ts';
+import { hostPortOf, relaxChannelBinding, resolveUrl } from './url.ts';
 
 // Minimal structural type for a WHATWG WebSocket — the global on Node ≥22, Bun, Deno, Cloudflare Workers
 // and browsers; the `ws` package's WebSocket is compatible. Kept structural so this build needs no DOM lib.
@@ -41,8 +41,19 @@ export interface NeonWsExtra {
 	secure?: boolean;
 }
 
-export type NeonConnectConfig = ConnectConfig & NeonWsExtra;
-export type NeonPoolConfig = PoolConfig & NeonWsExtra;
+type NeonOwned = 'socket' | 'transport' | 'path' | 'ssl';
+export type NeonConnectConfig = Omit<ConnectConfig, NeonOwned> & NeonWsExtra;
+export type NeonPoolConfig = Omit<PoolConfig, NeonOwned> & NeonWsExtra;
+
+/** The config for the core entry: the WebSocket settings go to the socket factory, not to the driver. */
+function toCore<C extends NeonConnectConfig>(c: C) {
+	const { webSocketConstructor: _, wsProxy: __, secure: ___, ...rest } = c;
+	return {
+		...relaxChannelBinding(rest),
+		ssl: false,
+		socket: Object.assign(neonSocket(c), { [NEON_PROXY]: true }),
+	};
+}
 
 // The actionable text a WebSocket error carries. The `ws` package's ErrorEvent puts the real cause on
 // `.error` ("Unexpected server response: 429", "getaddrinfo ENOTFOUND …", TLS failures) with a copy on
@@ -119,8 +130,7 @@ function duplexFromWebSocket(ws: WSLike): Duplex {
 // call (the pool invokes it for every connection). Resolves on 'open'; rejects on a pre-open error.
 function neonSocket(config: NeonConnectConfig): () => Promise<Duplex> {
 	const c = resolveUrl(config); // fold the url in so host/port are resolved even when passed as a string
-	const host = c.host ?? process.env.PGHOST ?? 'localhost';
-	const port = c.port ?? (Number(process.env.PGPORT) || 5432);
+	const { host, port } = hostPortOf(c);
 	const WS = config.webSocketConstructor ?? (globalThis as { WebSocket?: WebSocketCtor }).WebSocket;
 	if (!WS) {
 		throw new Error(
@@ -178,21 +188,13 @@ function neonSocket(config: NeonConnectConfig): () => Promise<Duplex> {
  *  `postgres://…neon.tech/db?sslmode=require` connection string. */
 export function connect(config: string | NeonConnectConfig = {}): Promise<Connection<{ pooled: false }>> {
 	const c: NeonConnectConfig = typeof config === 'string' ? { url: config } : config;
-	return coreConnect({
-		...relaxChannelBinding(c),
-		ssl: false,
-		socket: Object.assign(neonSocket(c), { [NEON_PROXY]: true }),
-	});
+	return coreConnect(toCore(c));
 }
 
 /** Create a lazy connection pool over Neon's WebSocket proxy. Accepts a config or a connection string. */
 export function createPool(config: string | NeonPoolConfig = {}): Pool {
 	const c: NeonPoolConfig = typeof config === 'string' ? { url: config } : config;
-	return corePool({
-		...relaxChannelBinding(c),
-		ssl: false,
-		socket: Object.assign(neonSocket(c), { [NEON_PROXY]: true }),
-	});
+	return corePool(toCore(c));
 }
 
 export { Connection, defaultDecoders, PgError, Pool };

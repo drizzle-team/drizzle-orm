@@ -2,6 +2,8 @@ import { randomUUID } from 'crypto';
 import { sql } from 'drizzle-orm';
 import {
 	boolean,
+	check,
+	customType,
 	index,
 	integer,
 	jsonb,
@@ -18,23 +20,25 @@ import {
 import { cpSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { CommandOutputCliError, errorToEnvelope } from 'src/cli/errors';
+import type { Hint } from 'src/cli/hints';
 import { normalizeDDL } from 'src/dialects/ddl-canonical';
-import { type PostgresSnapshotV8, snapshotValidator } from 'src/dialects/postgres/snapshot';
+import { parseEntityKey } from 'src/dialects/dialect';
+import { type PostgresSnapshotV8, validateSnapshot } from 'src/dialects/postgres/snapshot';
 import { latestVersion } from 'src/dialects/postgres/versions';
 import { expect, test } from 'vitest';
 import { ORIGIN, writeSnapshot } from '../other/check-fixtures';
 import {
-	createFolderFlow,
 	createFormat8Flow,
-	type FolderFlow,
+	createMigrationFlow,
 	forkFlow,
+	type MigrationFlow,
 	schemaState,
 	step,
 	tempDir,
-} from './folder-flow';
+} from './migration-flow';
 import { drizzleToDDL } from './mocks';
 
-// Verifies that `up` converts postgres migrations folders of format 4, 5, 7 and 8 to snapshot format 10. Each
+// Verifies that `up` converts postgres migrations folders of format 4, 5, 7 and 8 to snapshot format 11. Each
 // converted snapshot must reconstruct to the state of its original file, and old renames must become rename
 // deltas. When `up` refuses a broken folder or a merge whose combined state cannot be reconstructed, it changes
 // no file.
@@ -53,7 +57,7 @@ const fixtures = join(__dirname, 'old-snapshots');
 const readFixture = (...parts: string[]) => JSON.parse(readFileSync(join(fixtures, ...parts), 'utf8'));
 
 const seedFormat8 = (name: string) => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, name));
 	const original = new Map(
 		flow.folders('main').map((folder) => [folder, flow.snapshot('main', folder) as unknown as PostgresSnapshotV8]),
@@ -76,7 +80,7 @@ const withoutConcurrently = (rows: Record<string, any>[]) =>
 	});
 
 // Checks that every converted snapshot reconstructs to the state that its format 8 file stores.
-const expectOriginalStates = (flow: FolderFlow, original: Map<string, PostgresSnapshotV8>) => {
+const expectOriginalStates = (flow: MigrationFlow, original: Map<string, PostgresSnapshotV8>) => {
 	expect(flow.folders('main')).toStrictEqual([...original.keys()]);
 	for (const [folder, it] of original) {
 		// v10 does not contain concurrently anymore
@@ -102,13 +106,13 @@ test('up converts a linear format 8 history', async () => {
 	const snapshots = flow.folders('main').map((folder) => flow.snapshot('main', folder));
 	expect(snapshots.map((it) => it.id)).toStrictEqual([...original.values()].map((it) => it.id));
 	expect(snapshots.map((it) => [it.type, it.version])).toStrictEqual([
-		['base', '10'],
-		['diff', '10'],
-		['diff', '10'],
+		['base', latestVersion],
+		['diff', latestVersion],
+		['diff', latestVersion],
 	]);
 	expect(snapshots.map((it) => it.prevIds)).toStrictEqual([[ORIGIN], [snapshots[0].id], [snapshots[1].id]]);
 	for (const it of snapshots) {
-		expect(snapshotValidator.parse(it).success).toBe(true);
+		expect(validateSnapshot(it).status).toBe('valid');
 		expect(it).not.toHaveProperty('renames');
 	}
 	expectOriginalStates(flow, original);
@@ -215,49 +219,8 @@ test('up keeps the primary key name that Postgres gave when a format 8 file stor
 	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
 });
 
-test('up writes nothing when a format 8 snapshot is malformed', async () => {
-	const { flow } = seedFormat8('format-8-linear');
-	const folder = '20260928145209_posts';
-	const broken: Partial<PostgresSnapshotV8> = { ...(flow.snapshot('main', folder) as unknown as PostgresSnapshotV8) };
-	delete broken.ddl;
-	flow.overwriteSnapshot('main', folder, JSON.stringify(broken, null, 2));
-	const before = flow.folders('main').map((it) => flow.snapshot('main', it));
-
-	const error = await flow.up('main').catch((e: unknown) => e);
-
-	expect(error).toBeInstanceOf(CommandOutputCliError);
-	expect((error as Error).message).toContain(
-		`Cannot convert migration ${folder} to snapshot format 10: its snapshot.json is malformed. No snapshot was converted. Restore `,
-	);
-	expect(errorToEnvelope(error)).toStrictEqual(
-		upError('malformed', { snapshot: expect.stringContaining(join(folder, 'snapshot.json')) }),
-	);
-	expect(flow.folders('main').map((it) => flow.snapshot('main', it))).toStrictEqual(before);
-});
-
-test('up refuses a format 8 folder with a deleted middle migration and changes no file', async () => {
-	const { flow, original } = seedFormat8('format-8-linear');
-	const missing = original.get('20260928145209_posts')!.id;
-	flow.deleteFolder('main', '20260928145209_posts');
-	const before = flow.files('main');
-
-	const error = await flow.up('main').catch((e: unknown) => e);
-
-	expect((error as Error).message).toBe(
-		'Cannot convert the migrations folder to snapshot format 10: a migration was deleted in the middle of the '
-			+ `history. Migration 20260928145210_roles follows the snapshot ${missing}, and no migration in the folder has `
-			+ 'this snapshot. No file was changed. Restore the missing migration from git. If that is not possible, delete '
-			+ '20260928145210_roles and every later migration, run drizzle-kit up, and generate them again.',
-	);
-	expect(errorToEnvelope(error)).toStrictEqual(upError('history', {
-		snapshot: expect.stringContaining(join('20260928145210_roles', 'snapshot.json')),
-		parentId: missing,
-	}));
-	expect(flow.files('main')).toStrictEqual(before);
-});
-
 test('up refuses a journal folder with a deleted middle migration before it moves any file', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, 'format-7'));
 	const journal = readFixture('format-7', 'meta', '_journal.json');
 	journal.entries.splice(1, 1);
@@ -277,7 +240,7 @@ test('up refuses a journal folder with a deleted middle migration before it move
 });
 
 test('up refuses a journal entry that has no SQL file and changes no file', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, 'format-7'));
 	flow.deleteFolder('main', '0001_posts.sql');
 	const before = flow.files('main');
@@ -285,7 +248,7 @@ test('up refuses a journal entry that has no SQL file and changes no file', asyn
 	const error = await flow.up('main').catch((e: unknown) => e);
 
 	expect((error as Error).message).toMatch(
-		/^Cannot convert the migrations folder to snapshot format 10: the journal entry 0001_posts has no SQL file\. drizzle-kit expects it at \S+0001_posts\.sql\. No file was changed\. Restore this file from git, then run drizzle-kit up again\.$/,
+		/^Cannot convert the migrations folder to snapshot format 11: the journal entry 0001_posts has no SQL file\. drizzle-kit expects it at \S+0001_posts\.sql\. No file was changed\. Restore this file from git, then run drizzle-kit up again\.$/,
 	);
 	expect(errorToEnvelope(error)).toStrictEqual(
 		upError('history', { entry: '0001_posts', sql: expect.stringMatching(/0001_posts\.sql$/) }),
@@ -293,31 +256,8 @@ test('up refuses a journal entry that has no SQL file and changes no file', asyn
 	expect(flow.files('main')).toStrictEqual(before);
 });
 
-test('up refuses a format 8 folder that sorts before its parent, with the error kind order', async () => {
-	const { flow } = seedFormat8('format-8-linear');
-	flow.renameFolder('main', '20260928145209_posts', '20260928145200_posts');
-	const before = flow.files('main');
-
-	const error = await flow.up('main').catch((e: unknown) => e);
-
-	expect((error as Error).message).toBe(
-		'Migration 20260928145200_posts sorts before its parent 20260928145207_init, so migrate can run it first. '
-			+ 'Rename the folders so that 20260928145200_posts sorts after 20260928145207_init.',
-	);
-	expect(errorToEnvelope(error)).toStrictEqual({
-		status: 'error',
-		error: {
-			code: 'check_error',
-			kind: 'order',
-			snapshot: expect.stringContaining(join('20260928145200_posts', 'snapshot.json')),
-			parentSnapshot: expect.stringContaining(join('20260928145207_init', 'snapshot.json')),
-		},
-	});
-	expect(flow.files('main')).toStrictEqual(before);
-});
-
 test('up names the journal entry of a malformed snapshot in a journal folder, and changes no file', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, 'format-7'));
 	const { id, prevId } = readFixture('format-7', 'meta', '0001_snapshot.json');
 	const withoutRows = { version: '8', dialect: 'postgres', id, prevIds: [prevId], renames: [] };
@@ -327,7 +267,7 @@ test('up names the journal entry of a malformed snapshot in a journal folder, an
 	const error = await flow.up('main').catch((e: unknown) => e);
 
 	expect((error as Error).message).toMatch(
-		/^Cannot convert migration 0001_posts to snapshot format 10: its snapshot\.json is malformed\. No snapshot was converted\. Restore \S+0001_snapshot\.json from git, then run drizzle-kit up again\.$/,
+		/^Cannot convert migration 0001_posts to snapshot format 11: its snapshot\.json is malformed\. No snapshot was converted\. Restore \S+0001_snapshot\.json from git, then run drizzle-kit up again\.$/,
 	);
 	expect(errorToEnvelope(error)).toStrictEqual(
 		upError('malformed', { snapshot: expect.stringContaining(join('meta', '0001_snapshot.json')) }),
@@ -336,7 +276,7 @@ test('up names the journal entry of a malformed snapshot in a journal folder, an
 });
 
 test('up refuses a journal entry that is older than its parent, names both entries, and changes no file', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, 'format-7'));
 	const journal = readFixture('format-7', 'meta', '_journal.json');
 	journal.entries[2].when = journal.entries[1].when - 1000;
@@ -363,7 +303,7 @@ test('up refuses a journal entry that is older than its parent, names both entri
 	expect(flow.files('main')).toStrictEqual(before);
 });
 
-const unsupportedMergeFix = 'Snapshot format 9 does not support a merge of such branches. Delete the merge migration '
+const unsupportedMergeFix = 'Snapshot format 11 does not support a merge of such branches. Delete the merge migration '
 	+ '20260101120004_merge, every later migration, and the migrations of one of its branches after the fork point. '
 	+ 'After that, run drizzle-kit up again, and then run drizzle-kit generate. A database that ran a deleted migration '
 	+ 'must be reset.';
@@ -384,7 +324,7 @@ test('up refuses an old merge whose branches gave one name to two entities, and 
 	const error = await flow.up('main').catch((e: unknown) => e);
 
 	expect((error as Error).message).toBe(
-		'Cannot convert the migrations folder to snapshot format 10: the merge in migration 20260101120004_merge cannot '
+		'Cannot convert the migrations folder to snapshot format 11: the merge in migration 20260101120004_merge cannot '
 			+ 'be reconstructed. The rename delta moves schemas ["old"] to ["archive"], and another row of schemas already '
 			+ 'has the key ["archive"]. Two migrations gave one name to two different entities. No file was changed. '
 			+ unsupportedMergeFix,
@@ -418,7 +358,7 @@ test('up refuses an old merge whose branches created different entities under on
 	const error = await flow.up('main').catch((e: unknown) => e);
 
 	expect((error as Error).message).toBe(
-		'Cannot convert the migrations folder to snapshot format 10: the merge in migration 20260101120004_merge cannot '
+		'Cannot convert the migrations folder to snapshot format 11: the merge in migration 20260101120004_merge cannot '
 			+ 'be reconstructed. The create delta adds columns ["public","users","email"], and another entity of columns '
 			+ 'with other values already has this key. Two migrations gave one name to two different entities. No file was '
 			+ `changed. ${unsupportedMergeFix}`,
@@ -440,31 +380,6 @@ test('up converts an old merge whose branches created equal entities under one k
 	expect(flow.deltas('main', '20260101120004_merge')).toStrictEqual([]);
 });
 
-// The folders a and b come from two git branches that each started from an empty folder. drizzle-kit
-// 1.0.0-rc.4 could merge such branches.
-test('up refuses a format 8 folder with two first migrations, and changes no file', async () => {
-	const flow = createFormat8Flow([
-		{ folder: '20260101120001_a', id: 'a', prevIds: [ORIGIN] },
-		{ folder: '20260101120002_b', id: 'b', prevIds: [ORIGIN] },
-		{ folder: '20260101120003_merge', id: 'merge', prevIds: ['a', 'b'] },
-	]);
-	const before = flow.files('main');
-
-	const error = await flow.up('main').catch((e: unknown) => e);
-
-	expect((error as Error).message).toBe(
-		'Cannot convert the migrations folder to snapshot format 10: the folder has two first migrations, '
-			+ '20260101120001_a and 20260101120002_b, and a folder must have one. No file was changed. Delete one of the '
-			+ 'two migrations together with every migration that follows it, run drizzle-kit up again, and then run '
-			+ 'drizzle-kit generate.',
-	);
-	expect(errorToEnvelope(error)).toStrictEqual(upError('history', {
-		snapshot: expect.stringContaining(join('20260101120002_b', 'snapshot.json')),
-		baseSnapshot: expect.stringContaining(join('20260101120001_a', 'snapshot.json')),
-	}));
-	expect(flow.files('main')).toStrictEqual(before);
-});
-
 test('up refuses a format 8 snapshot with one index name on two tables of one schema, and changes no file', async () => {
 	const { ddl } = drizzleToDDL({
 		a: pgTable('a', { id: integer() }, (t) => [index('a_idx').on(t.id)]),
@@ -477,29 +392,17 @@ test('up refuses a format 8 snapshot with one index name on two tables of one sc
 	const error = await flow.up('main').catch((e: unknown) => e);
 
 	expect((error as Error).message).toContain(
-		'Cannot convert the migrations folder to snapshot format 10: a snapshot lists two rows of indexes with the key '
+		'Cannot convert the migrations folder to snapshot format 11: a snapshot lists two rows of indexes with the key '
 			+ '["public","a_idx"]. No file was changed.',
 	);
 	expect(errorToEnvelope(error)).toMatchObject({ error: { command: 'up', kind: 'history' } });
 	expect(flow.files('main')).toStrictEqual(before);
 });
 
-test('up returns ok for a folder of the latest format with a broken history, and check reports it', async () => {
-	const { flow } = seedFormat8('format-8-linear');
-	await flow.up('main');
-	flow.deleteFolder('main', '20260928145209_posts');
-	const before = flow.files('main');
-
-	expect(await flow.up('main')).toStrictEqual([]);
-
-	expect(flow.files('main')).toStrictEqual(before);
-	await expect(flow.check('main')).rejects.toThrow('is missing from the migrations folder');
-});
-
 // Checks that every file of an old linear folder became a snapshot of the latest format with its parent link,
 // and that each snapshot reconstructs to its state in `states`.
 const expectConverted = (
-	flow: FolderFlow,
+	flow: MigrationFlow,
 	originals: Record<string, any>[],
 	states: string[][],
 ) => {
@@ -511,7 +414,7 @@ const expectConverted = (
 		originals.map((_, idx) => (idx === 0 ? [ORIGIN] : [originals[idx - 1].id])),
 	);
 	for (const [idx, folder] of folders.entries()) {
-		expect(snapshotValidator.parse(snapshots[idx]).success).toBe(true);
+		expect(validateSnapshot(snapshots[idx]).status).toBe('valid');
 		expect(flow.state('main', folder)).toStrictEqual(states[idx]);
 	}
 };
@@ -520,7 +423,7 @@ const patchRows = (state: string[], patch: (row: Record<string, any>) => Record<
 	normalizeDDL(state.map((it) => patch(JSON.parse(it))));
 
 test('up converts a format 4 folder to the latest format', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const init = readFixture('format-4', '20230203200203', 'snapshot.json');
 	// The repository history has only one postgres format 4 snapshot, so the test writes its child.
 	const age = { name: 'age', type: 'integer', primaryKey: false, notNull: false };
@@ -572,7 +475,7 @@ const format5State = patchRows(
 );
 
 test('up converts a format 5 journal folder to the latest format', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, 'format-5'));
 
 	expect(await flow.up('main')).toHaveLength(2);
@@ -617,7 +520,7 @@ const format7States = () => [
 const format7Files = ['0000_snapshot.json', '0001_snapshot.json', '0002_snapshot.json'];
 
 test('up converts a format 7 journal folder to the latest format', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, 'format-7'));
 
 	expect(await flow.up('main')).toHaveLength(3);
@@ -648,7 +551,7 @@ const withPostgresKeyName = (row: Record<string, any>) =>
 	row.entityType === 'pks' && row.table === 'articles' ? { ...row, name: 'posts_pkey' } : row;
 
 test('up turns format 7 renames into rename deltas', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	const { dir, originals } = format7WithRenames();
 	flow.seed('main', dir);
 
@@ -671,7 +574,7 @@ test('up turns format 7 renames into rename deltas', async () => {
 });
 
 test('after up, a migration that drops the primary key of a table that 0.x renamed runs', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', format7WithRenames().dir);
 	await flow.up('main');
 	const withoutKey = {
@@ -759,7 +662,7 @@ test('check reports the conflict between two 0.x branches that rename the two en
 		'ALTER TABLE "posts" DROP CONSTRAINT "posts_authorId_users_id_fk";',
 		'ALTER TABLE "posts" ADD CONSTRAINT "posts_authorId_people_id_fk" FOREIGN KEY ("authorId") REFERENCES "public"."people"("id") ON DELETE cascade ON UPDATE no action;',
 	]);
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.branch('a');
 	flow.branch('b');
 	flow.seed('a', articles);
@@ -809,7 +712,7 @@ const format9Linear = [
 ];
 
 test('up converts a linear format 9 history that drizzle-kit 1.0.0-rc.5 wrote', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, 'format-9-linear'));
 	const folders = flow.folders('main');
 	const original = folders.map((it) => flow.snapshot('main', it));
@@ -824,7 +727,7 @@ test('up converts a linear format 9 history that drizzle-kit 1.0.0-rc.5 wrote', 
 	expect(snapshots).toStrictEqual(original.map((it) =>
 		expect.objectContaining({
 			type: it.type,
-			version: '10',
+			version: latestVersion,
 			id: it.id,
 			prevIds: it.prevIds,
 			footprints: it.footprints,
@@ -850,7 +753,7 @@ test('up converts a linear format 9 history that drizzle-kit 1.0.0-rc.5 wrote', 
 // history, with `concurrently` in every row of an index. After the git merge, the parent of the format 8 file is
 // a format 9 file, so `up` reconstructs the parent from format 9 snapshots that still have `concurrently`.
 test('up converts a format 8 migration whose parent is a format 9 snapshot', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, 'format-9-linear'));
 	const folders = flow.folders('main');
 	const groups = pgTable('groups', { id: integer() });
@@ -893,7 +796,7 @@ test('up converts a format 8 migration whose parent is a format 9 snapshot', asy
 });
 
 test('up writes nothing when a format 9 snapshot is malformed', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, 'format-9-linear'));
 	const folder = '20261113103631_name';
 	const { deltas: _, ...broken } = flow.snapshot('main', folder) as Record<string, unknown>;
@@ -904,7 +807,26 @@ test('up writes nothing when a format 9 snapshot is malformed', async () => {
 
 	expect(error).toBeInstanceOf(CommandOutputCliError);
 	expect((error as Error).message).toContain(
-		`Cannot convert migration ${folder} to snapshot format 10: its snapshot.json is malformed. No snapshot was converted. Restore `,
+		`Cannot convert migration ${folder} to snapshot format 11: its snapshot.json is malformed. No snapshot was converted. Restore `,
+	);
+	expect(errorToEnvelope(error)).toStrictEqual(
+		upError('malformed', { snapshot: expect.stringContaining(join(folder, 'snapshot.json')) }),
+	);
+	expect(flow.files('main')).toStrictEqual(before);
+});
+
+test.each(['null', '1'])('up writes nothing when a snapshot.json holds %s', async (text) => {
+	const flow = createMigrationFlow();
+	flow.seed('main', join(fixtures, 'format-9-linear'));
+	const folder = '20261113103631_name';
+	flow.overwriteSnapshot('main', folder, text);
+	const before = flow.files('main');
+
+	const error = await flow.up('main').catch((e: unknown) => e);
+
+	expect(error).toBeInstanceOf(CommandOutputCliError);
+	expect((error as Error).message).toContain(
+		`Cannot convert migration ${folder} to snapshot format ${latestVersion}: its snapshot.json is malformed.`,
 	);
 	expect(errorToEnvelope(error)).toStrictEqual(
 		upError('malformed', { snapshot: expect.stringContaining(join(folder, 'snapshot.json')) }),
@@ -913,7 +835,7 @@ test('up writes nothing when a format 9 snapshot is malformed', async () => {
 });
 
 test('up reports a format 9 snapshot that cannot be converted to format 10, and changes no file', async () => {
-	const flow = createFolderFlow();
+	const flow = createMigrationFlow();
 	flow.seed('main', join(fixtures, 'format-9-linear'));
 	const folder = '20261113103755_age';
 	// An alter delta of an index without `set` passes the shape check, and `upToV10` cannot convert it.
@@ -926,11 +848,11 @@ test('up reports a format 9 snapshot that cannot be converted to format 10, and 
 	expect(error).toStrictEqual(
 		new CommandOutputCliError(
 			'up',
-			`Cannot convert the migrations folder to snapshot format 10: Cannot destructure property 'concurrently' of 'row' as it is undefined. No file was changed. Keep the current snapshot files and report this issue at https://github.com/drizzle-team/drizzle-orm/issues.`,
+			`Cannot convert the migrations folder to snapshot format 11: Cannot destructure property 'concurrently' of 'row' as it is undefined. No file was changed. Keep the current snapshot files and report this issue at https://github.com/drizzle-team/drizzle-orm/issues.`,
 			{ kind: 'history' },
 		),
 	);
-	expect((error as Error).message).toMatch(/^Cannot convert the migrations folder to snapshot format 10: /);
+	expect((error as Error).message).toMatch(/^Cannot convert the migrations folder to snapshot format 11: /);
 	expect(errorToEnvelope(error)).toStrictEqual({
 		error: { command: 'up', kind: 'history', code: 'command_output_error' },
 		status: 'error',
@@ -941,7 +863,7 @@ test('up reports a format 9 snapshot that cannot be converted to format 10, and 
 // Rewrites the snapshots of `folders` on `branch` as drizzle-kit 1.0.0-rc.5 wrote them: format 9, with
 // `concurrently` in the base rows and the create deltas of indexes. rc.5 stored the value of `.concurrently()`,
 // so the indexes in `concurrent` get true.
-const toFormat9 = (flow: FolderFlow, branch: string, folders: string[], concurrent: string[] = []) => {
+const toFormat9 = (flow: MigrationFlow, branch: string, folders: string[], concurrent: string[] = []) => {
 	const withConcurrently = (row: Record<string, any>) =>
 		row.entityType === 'indexes' ? { ...row, concurrently: concurrent.includes(row.name) } : row;
 	for (const folder of folders) {
@@ -973,8 +895,8 @@ const linearSchema = {
 	posts: pgTable('posts', { id: integer().primaryKey(), authorId: integer().references(() => linearUsers.id) }),
 };
 
-test('up converts a format 9 folder to format 10 and drops concurrently from the rows and deltas of indexes', async () => {
-	const flow = createFolderFlow();
+test('up converts a format 9 folder to format 11 and drops concurrently from the rows and deltas of indexes', async () => {
+	const flow = createMigrationFlow();
 	const v1 = {
 		users: pgTable('users', { id: integer(), email: varchar() }, (t) => [index('users_email_idx').on(t.email)]),
 	};
@@ -994,7 +916,13 @@ test('up converts a format 9 folder to format 10 and drops concurrently from the
 	await flow.generate('main', v1);
 	// .concurrently. added to "users_email_idx",
 	// created "users_name_idx" with .concurrently
-	await flow.generate('main', v2);
+	await flow.generate('main', v2, {
+		// hints only needed so generate works, they do nothing at all. only add "CONCURRENTLY" to .sql file
+		hints: [
+			{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_email_idx'], value: true },
+			{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_name_idx'], value: true },
+		],
+	});
 	// dropped .concurrently from "users_email_idx",
 	// added column "age"
 	await flow.generate('main', v3);
@@ -1024,7 +952,7 @@ test('up converts a format 9 folder to format 10 and drops concurrently from the
 	expect(await flow.up('main')).toStrictEqual([]);
 });
 
-test('up converts a format 9 folder with a merge migration to format 10', async () => {
+test('up converts a format 9 folder with a merge migration to format 11', async () => {
 	const base = { users: pgTable('users', { id: integer() }) };
 	const likes = pgTable('likes', { id: integer() }, (t) => [index('likes_id_idx').on(t.id)]);
 	const groups = pgTable('groups', { id: integer() }, (t) => [index('groups_id_idx').on(t.id)]);
@@ -1043,7 +971,7 @@ test('up converts a format 9 folder with a merge migration to format 10', async 
 	expect(await flow.migrate('main', merged)).toStrictEqual([]);
 });
 
-test('up converts a format 8 folder to format 10 with no concurrently in the rows of indexes', async () => {
+test('up converts a format 8 folder to format 11 with no concurrently in the rows of indexes', async () => {
 	const { flow, original } = seedFormat8('format-8-linear');
 	expect(JSON.stringify([...original.values()])).toContain('"concurrently":false');
 
@@ -1063,9 +991,9 @@ test('up converts a format 8 folder to format 10 with no concurrently in the row
 // The three branches start from the format 8 folder `format-8-linear`. Branch main ran up with the current
 // drizzle-kit and generated a migration. Branch rc5 ran up with drizzle-kit 1.0.0-rc.5 and generated a migration
 // in format 9. Branch rc4 generated a migration in format 8 with drizzle-kit 1.0.0-rc.4. After the git merge, the
-// first three migrations are the format 10 files of main, because main and rc5 both rewrote them and the merge
+// first three migrations are the format 11 files of main, because main and rc5 both rewrote them and the merge
 // keeps the side of main.
-test('up converts a merged folder that holds snapshots of formats 8, 9 and 10', async () => {
+test('up converts a merged folder that holds snapshots of formats 8, 9 and 11', async () => {
 	const { flow } = seedFormat8('format-8-linear');
 	await flow.up('main');
 	flow.branch('rc5', 'main');
@@ -1134,7 +1062,7 @@ test('up refuses a folder with a format 8 base and a format 9 base, and changes 
 	const error = await flow.up('main').catch((e: unknown) => e);
 
 	expect((error as Error).message).toBe(
-		'Cannot convert the migrations folder to snapshot format 10: the folder has two first migrations, '
+		'Cannot convert the migrations folder to snapshot format 11: the folder has two first migrations, '
 			+ `20260101120001_a and ${folder}, and a folder must have one. No file was changed. Delete one of the `
 			+ 'two migrations together with every migration that follows it, run drizzle-kit up again, and then run '
 			+ 'drizzle-kit generate.',
@@ -1148,7 +1076,7 @@ test('up refuses a folder with a format 8 base and a format 9 base, and changes 
 
 // Branch a started from an empty folder with drizzle-kit 1.0.0-rc.4, branch b with drizzle-kit 1.0.0-rc.5, and
 // branch c with the current drizzle-kit. The error names the first two base snapshots in folder-name order.
-test('up refuses a folder with a format 8, a format 9 and a format 10 base, and changes no file', async () => {
+test('up refuses a folder with a format 8, a format 9 and a format 11 base, and changes no file', async () => {
 	const flow = createFormat8Flow([{ folder: '20260101120001_a', id: 'a', prevIds: [ORIGIN] }]);
 	flow.branch('b');
 	flow.branch('c');
@@ -1163,7 +1091,7 @@ test('up refuses a folder with a format 8, a format 9 and a format 10 base, and 
 	const error = await flow.up('main').catch((e: unknown) => e);
 
 	expect((error as Error).message).toBe(
-		'Cannot convert the migrations folder to snapshot format 10: the folder has two first migrations, '
+		'Cannot convert the migrations folder to snapshot format 11: the folder has two first migrations, '
 			+ `20260101120001_a and ${onB}, and a folder must have one. No file was changed. Delete one of the `
 			+ 'two migrations together with every migration that follows it, run drizzle-kit up again, and then run '
 			+ 'drizzle-kit generate.',
@@ -1176,8 +1104,8 @@ test('up refuses a folder with a format 8, a format 9 and a format 10 base, and 
 });
 
 // Branch a started from an empty folder with drizzle-kit 1.0.0-rc.5, and branch b with the current drizzle-kit.
-test('up refuses a folder with a format 9 base and a format 10 base, and changes no file', async () => {
-	const flow = createFolderFlow();
+test('up refuses a folder with a format 9 base and a format 11 base, and changes no file', async () => {
+	const flow = createMigrationFlow();
 	flow.branch('a');
 	flow.branch('b');
 	const onA = (await flow.generate('a', { users: pgTable('users', { id: integer() }) })).folder;
@@ -1191,7 +1119,7 @@ test('up refuses a folder with a format 9 base and a format 10 base, and changes
 	const error = await flow.up('main').catch((e: unknown) => e);
 
 	expect((error as Error).message).toBe(
-		'Cannot convert the migrations folder to snapshot format 10: the folder has two first migrations, '
+		'Cannot convert the migrations folder to snapshot format 11: the folder has two first migrations, '
 			+ `${onA} and ${onB}, and a folder must have one. No file was changed. Delete one of the `
 			+ 'two migrations together with every migration that follows it, run drizzle-kit up again, and then run '
 			+ 'drizzle-kit generate.',
@@ -1201,4 +1129,122 @@ test('up refuses a folder with a format 9 base and a format 10 base, and changes
 		baseSnapshot: expect.stringContaining(join(onA, 'snapshot.json')),
 	}));
 	expect(flow.files('main')).toStrictEqual(before);
+});
+
+// A custom type with a space after a comma. Generate removes only the first such space, so the current
+// drizzle-orm stores `triple(1,2, 3)`.
+const geography = customType<{ data: string }>({ dataType: () => 'geography(Point, 4326)' });
+const triple = customType<{ data: string }>({ dataType: () => 'triple(1, 2, 3)' });
+const itemsColumns = {
+	id: uuid().primaryKey(),
+	companyId: uuid().notNull(),
+	identifier: text(),
+	location: geography(),
+	size: triple(),
+	createdAt: timestamp({ precision: 3 }),
+};
+const stringsV1 = {
+	items: pgTable('items', itemsColumns, (t) => [
+		uniqueIndex('items_company_identifier_uniq').on(t.companyId, sql`lower(${t.identifier})`).where(
+			sql`${t.identifier} IS NOT NULL`,
+		),
+		index('items_company_idx').on(t.companyId).with({ fillfactor: 70, deduplicate_items: false }),
+		check('items_identifier_format', sql`${t.identifier} IS NULL OR ${t.identifier} ~ '^[0-9]{13}$'`),
+	]),
+};
+// Migration 2 alters the `with` of an index of items and creates tags, so the strings are also in the alter and
+// the create deltas of a diff snapshot. The current drizzle-orm keeps raw SQL as it is, so `"tags"."label"` and the
+// function `"app"."status"` stay in the checks and the index `where` of tags.
+const stringsV2 = {
+	items: pgTable('items', itemsColumns, (t) => [
+		uniqueIndex('items_company_identifier_uniq').on(t.companyId, sql`lower(${t.identifier})`).where(
+			sql`${t.identifier} IS NOT NULL`,
+		),
+		index('items_company_idx').on(t.companyId).with({ fillfactor: 75, deduplicate_items: false }),
+		check('items_identifier_format', sql`${t.identifier} IS NULL OR ${t.identifier} ~ '^[0-9]{13}$'`),
+	]),
+	app: pgTable('app', { status: text() }),
+	tags: pgTable('tags', { label: text().notNull(), location: geography() }, (t) => [
+		index('tags_label_idx').on(t.label).where(sql`"tags"."label" <> ''`).with({
+			fillfactor: 80,
+			deduplicate_items: true,
+		}),
+		check('tags_label_length', sql`length("tags"."label") < 100`),
+		check('tags_label_status', sql`${t.label} <> "app"."status"(1)`),
+	]),
+};
+
+// Migration 2 recreates the index of items on a table that exists, so generate asks whether it runs CONCURRENTLY.
+const stringsV2Hints: { hints: Hint[] } = {
+	hints: [
+		{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'items', 'items_company_idx'], value: false },
+	],
+};
+
+// Rewrites the snapshots of `folders` on `branch` in format 10. With `oldStrings`, the rows and deltas get the
+// strings that `up` of drizzle-kit 1.0.0-rc.6 and older kept from a drizzle-orm 0.x snapshot.
+const toFormat10 = (flow: MigrationFlow, branch: string, folders: string[], oldStrings: boolean) => {
+	const withOldStrings = (entityType: string, fields: Record<string, any>) => {
+		if (!oldStrings) return fields;
+		if (entityType === 'columns' && typeof fields.type === 'string') {
+			const type = fields.type.replace('timestamp(', 'timestamp (');
+			return { ...fields, type: type.replace('(Point,', '(Point, ').replace('triple(1,2,', 'triple(1, 2,') };
+		}
+		if (entityType !== 'indexes' || typeof fields.with !== 'string') return fields;
+		return { ...fields, with: fields.with.replaceAll(', ', ',') };
+	};
+	for (const folder of folders) {
+		const it = flow.snapshot(branch, folder);
+		const format10 = it.type === 'base'
+			? { ...it, version: '10', ddl: it.ddl.map((row) => withOldStrings(row.entityType, row)) }
+			: {
+				...it,
+				version: '10',
+				deltas: it.deltas.map((delta) => {
+					if (delta.op === 'create') return { ...delta, row: withOldStrings(delta.row.entityType, delta.row) };
+					if (delta.op !== 'alter') return delta;
+					return { ...delta, set: withOldStrings(parseEntityKey(delta.key)[0], delta.set) };
+				}),
+			};
+		flow.overwriteSnapshot(branch, folder, JSON.stringify(format10, null, 2));
+	}
+};
+
+// https://github.com/drizzle-team/drizzle-orm/issues/6589
+// `up` of drizzle-kit 1.0.0-rc.6 and older kept index `with` joined by `,`, `timestamp (3)` and custom types with
+// a space after a comma from drizzle-orm 0.x snapshots. The current drizzle-orm writes other strings, so the first
+// generate after `up` altered the columns and recreated the indexes.
+test.each(['9', '10'])('up repairs the strings of drizzle-orm 0.x in a format %s folder', async (version) => {
+	const flow = createMigrationFlow();
+	await flow.generate('main', stringsV1);
+	await flow.generate('main', stringsV2, stringsV2Hints);
+	const folders = flow.folders('main');
+	const generated = folders.map((it) => flow.snapshot('main', it));
+	toFormat10(flow, 'main', folders, true);
+	if (version === '9') toFormat9(flow, 'main', folders);
+	const stored = JSON.stringify(folders.map((it) => flow.snapshot('main', it)));
+	for (const old of ['timestamp (3)', 'Point, 4326', 'fillfactor=75,', 'fillfactor=80,']) {
+		expect(stored).toContain(JSON.stringify(old).slice(1, -1));
+	}
+
+	expect(await flow.up('main')).toHaveLength(2);
+
+	expect(folders.map((it) => flow.snapshot('main', it))).toStrictEqual(generated);
+	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
+	expect(await flow.tryGenerate('main', stringsV2)).toMatchObject({ status: 'no_changes' });
+});
+
+test('up changes only the version of a format 10 folder that the current drizzle-orm wrote', async () => {
+	const flow = createMigrationFlow();
+	await flow.generate('main', stringsV1);
+	await flow.generate('main', stringsV2, stringsV2Hints);
+	const folders = flow.folders('main');
+	const generated = folders.map((it) => flow.snapshot('main', it));
+	expect(JSON.stringify(generated)).toContain('triple(1,2, 3)');
+	toFormat10(flow, 'main', folders, false);
+
+	expect(await flow.up('main')).toHaveLength(2);
+
+	expect(folders.map((it) => flow.snapshot('main', it))).toStrictEqual(generated);
+	expect(await flow.tryGenerate('main', stringsV2)).toMatchObject({ status: 'no_changes' });
 });

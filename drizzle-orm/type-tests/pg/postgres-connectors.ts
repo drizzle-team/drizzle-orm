@@ -115,7 +115,7 @@ asyncConnector;
 declare const pg: PGliteLike;
 
 {
-	// on an instance of it's own (in memory, a data directory, PGlite's options) or the caller's: a pool on it
+	// on an instance of its own (in memory, a data directory, PGlite's options) or the caller's: a pool on it
 	const inMemory = drizzlePostgresPglite();
 	Expect<Equal<typeof inMemory.$client, Pool>>;
 	drizzlePostgresPglite('memory://');
@@ -169,7 +169,7 @@ declare const edb: EffectPostgresDatabase;
 	const off = edb.batch([edb.select().from(items)], { metrics: false });
 	Expect<Equal<typeof off, Effect.Effect<[Item[]], EffectDrizzleQueryError | SqlError, never>>>;
 
-	// pipeline: one connection, no transaction; each query settles on it's own
+	// pipeline: one connection, no transaction; each query settles on its own
 	const piped = edb.pipeline([edb.select().from(items), edb.delete(items).returning({ id: items.id })]);
 	Expect<
 		Equal<
@@ -182,7 +182,7 @@ declare const edb: EffectPostgresDatabase;
 		>
 	>;
 
-	// parallel: fanned out across pooled connections; each query settles on it's own, and nothing fails the whole
+	// parallel: fanned out across pooled connections; each query settles on its own, and nothing fails the whole
 	const fanned = edb.parallel([edb.select().from(items), edb.delete(items).returning({ id: items.id })]);
 	Expect<
 		Equal<
@@ -278,7 +278,7 @@ declare const adb: PostgresAuroraDrizzle.EffectPostgresAuroraDatabase;
 	Expect<Equal<Effect.Success<typeof selected>, Item[]>>;
 	Expect<Equal<Effect.Error<typeof selected>, EffectDrizzleQueryError>>;
 
-	// the Data API runs no batch of statements of it's own
+	// the Data API runs no batch of statements of its own
 	// @ts-expect-error - no batch
 	adb.batch;
 	// @ts-expect-error - no bulk writes
@@ -325,7 +325,7 @@ declare const hdb: PostgresHttpDrizzle.EffectPostgresHttpDatabase;
 		>
 	>;
 
-	// pipeline: each query settles on it's own
+	// pipeline: each query settles on its own
 	const piped = hdb.pipeline([hdb.select().from(items), hdb.delete(items).returning({ id: items.id })]);
 	Expect<
 		Equal<
@@ -338,7 +338,7 @@ declare const hdb: PostgresHttpDrizzle.EffectPostgresHttpDatabase;
 		>
 	>;
 
-	// parallel: each query is it's own request, and never fails the whole
+	// parallel: each query is its own request, and never fails the whole
 	const fanned = hdb.parallel([hdb.select().from(items), hdb.delete(items).returning({ id: items.id })]);
 	Expect<
 		Equal<

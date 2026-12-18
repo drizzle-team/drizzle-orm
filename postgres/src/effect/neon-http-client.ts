@@ -13,9 +13,11 @@ export * from './DrizzlePostgresHttpClient.ts';
 /** The Neon HTTP client's settings, with the connection string, password and auth token as Redacted, plus span
  *  attributes. */
 export interface NeonHttpClientConfig
-	extends Omit<NeonHttpConfig, 'url' | 'password' | 'authToken'>, Shared.FromClientOptions
+	extends Omit<NeonHttpConfig, 'url' | 'connectionString' | 'password' | 'authToken'>, Shared.FromClientOptions
 {
 	readonly url?: Redacted.Redacted | undefined;
+	/** Alias for `url`. Setting both throws. */
+	readonly connectionString?: Redacted.Redacted | undefined;
 	readonly password?: Redacted.Redacted | undefined;
 	/** A bearer token (or a getter) for Neon Authorize / RLS. */
 	readonly authToken?: Redacted.Redacted | (() => string | Promise<string>) | undefined;
@@ -24,7 +26,8 @@ export interface NeonHttpClientConfig
 const hostOf = (config: NeonHttpClientConfig) => {
 	if (config.host) return config.host;
 	try {
-		return config.url ? new URL(Redacted.value(config.url)).hostname : undefined;
+		const url = config.url ?? config.connectionString;
+		return url ? new URL(Redacted.value(url)).hostname : undefined;
 	} catch {
 		return undefined;
 	}
@@ -38,10 +41,11 @@ export const fromClient = (client: NeonHttpClient, options?: Shared.FromClientOp
 export const make = (config: NeonHttpClientConfig) =>
 	Effect.try({
 		try: () => {
-			const { url, password, authToken, spanAttributes, ...rest } = config;
+			const { url, connectionString, password, authToken, spanAttributes, ...rest } = config;
 			const client = new NeonHttpClient({
 				...rest,
 				url: url && Redacted.value(url),
+				connectionString: connectionString && Redacted.value(connectionString),
 				password: password && Redacted.value(password),
 				authToken: Redacted.isRedacted(authToken) ? Redacted.value(authToken) : authToken,
 			});

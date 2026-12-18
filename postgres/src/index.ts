@@ -1,6 +1,6 @@
 // Drizzle Postgres — a small, pure-TypeScript PostgreSQL driver: plain SQL strings + params,
-// named prepared statements, pluggable result modes, single connection or pool.
-// No template tags, no LISTEN/NOTIFY, no COPY.
+// named prepared statements, pluggable result modes, single connection or pool, COPY, cursors, logical
+// replication. No template tags, no LISTEN/NOTIFY.
 //
 // This is the Node/Bun entry: it registers the node:net/tls transport as the default (so
 // connect({ host, port }) works with no socket), then re-exports the runtime-agnostic core. The cf and

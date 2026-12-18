@@ -33,7 +33,7 @@ export {
 const noTransactions =
 	'No interactive transactions support in postgres HTTP drivers. Use `db.batch(...)` for an atomic set of statements, or a wire-protocol driver (`drizzle-orm/postgres/effect` over `DrizzlePostgresClient`) for interactive transactions';
 
-/** The index of the statement a failed `batch` request names in it's error, when the backend reports one */
+/** The index of the statement a failed `batch` request names in its error, when the backend reports one */
 const failedQueryIndex = (error: unknown): number | undefined => {
 	const seen = new Set<unknown>();
 	let e: any = error;
@@ -51,10 +51,12 @@ export class EffectPostgresNeonHttpSession<
 	static override readonly [entityKind]: string = 'EffectPostgresNeonHttpSession';
 
 	constructor(
-		private client: Client.DrizzlePostgresHttpClient,
+		/** @internal */
+		readonly client: Client.DrizzlePostgresHttpClient,
 		dialect: PgDialect,
 		protected relations: TRelations,
-		private options: EffectPostgresHttpSessionOptions,
+		/** @internal */
+		readonly options: EffectPostgresHttpSessionOptions,
 	) {
 		super(dialect);
 	}
@@ -62,15 +64,15 @@ export class EffectPostgresNeonHttpSession<
 	override prepareQuery<T extends PreparedQueryConfig = PreparedQueryConfig>(
 		query: Query,
 		mode: 'arrays' | 'objects' | 'raw' | 'call',
-		// HTTP holds no session to keep a prepared statement in: every statement is a request of it's own
+		// HTTP holds no session to keep a prepared statement in: every statement is a request of its own
 		_name: string | boolean,
 		mapper?: (rows: any[]) => any,
 		shape?: ShapeSpec,
 	) {
 		const executor = (params?: unknown[]) => {
 			const result: Effect.Effect<QueryResult<unknown>, SqlError> = mode === 'arrays'
-				? this.client.query(query.sql, params ?? [], { mode: 'array', shape })
-				: this.client.query(query.sql, params ?? [], { mode: 'object', shape });
+				? this.client.query(query.sql, params ?? [], { mode: 'array', shape, authToken: this.options.authToken })
+				: this.client.query(query.sql, params ?? [], { mode: 'object', shape, authToken: this.options.authToken });
 
 			if (mode === 'raw') return result;
 			return Effect.map(result, (r) => r.rows);
@@ -95,12 +97,17 @@ export class EffectPostgresNeonHttpSession<
 		return Effect.suspend(() => this.runBatch(queries, options));
 	}
 
+	/** `options` with this session's auth token, when `$withAuth` set one */
+	private withAuth<O extends object>(options: O | undefined): O | undefined {
+		return this.options.authToken === undefined ? options : { ...options, authToken: this.options.authToken } as O;
+	}
+
 	private runBatch(
 		queries: readonly (BatchItem<'pg'> | EffectPostgresHttpPreparedQuery<any>)[],
 		options?: EffectPostgresHttpBatchOptions,
 	): Effect.Effect<unknown[], EffectDrizzleQueryError | SqlError> {
 		const { prepared, built } = buildHttpMulti<EffectPostgresHttpPreparedQuery<any>>(queries);
-		return this.client.batch(built, options).pipe(
+		return this.client.batch(built, this.withAuth(options)).pipe(
 			Effect.catch((e) => {
 				const index = failedQueryIndex(e);
 				const query = index === undefined ? undefined : prepared[index];
@@ -113,9 +120,9 @@ export class EffectPostgresNeonHttpSession<
 	// No `pipeline`: Neon's multi-statement endpoint always wraps the set in a transaction (that is `batch`)
 
 	/**
-	 * Non-atomic: sends every query as it's own concurrent request, each in it's own autocommit
+	 * Non-atomic: sends every query as its own concurrent request, each in its own autocommit
 	 *
-	 * A failing query does not fail the others: each gives it's own `Result`, in input order
+	 * A failing query does not fail the others: each gives its own `Result`, in input order
 	 */
 	parallel(queries: readonly BatchItem<'pg'>[]): Effect.Effect<Result.Result<unknown, EffectDrizzleQueryError>[]> {
 		return Effect.suspend(() =>
@@ -127,13 +134,13 @@ export class EffectPostgresNeonHttpSession<
 		);
 	}
 
-	/** Runs one statement of `parallel` as a request of it's own */
+	/** Runs one statement of `parallel` as a request of its own */
 	private runStatement(prepared: EffectPostgresHttpPreparedQuery<any>) {
 		const { sql, params } = prepared.getQuery();
 		const { shape } = prepared;
 		const result: Effect.Effect<QueryResult<unknown>, SqlError> = prepared.mode === 'arrays'
-			? this.client.query(sql, params, { mode: 'array', shape })
-			: this.client.query(sql, params, { mode: 'object', shape });
+			? this.client.query(sql, params, { mode: 'array', shape, authToken: this.options.authToken })
+			: this.client.query(sql, params, { mode: 'object', shape, authToken: this.options.authToken });
 
 		return result.pipe(
 			Effect.mapError((e) => this.queryError(prepared, e)),

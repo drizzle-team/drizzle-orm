@@ -104,7 +104,6 @@ test('view dependencies: existing parent view', () => {
 	expect(dependenciesOf(target)).toBeUndefined();
 });
 
-// unlike other dialects, sqlite keeps the joined view object in the sql tree
 test('view dependencies: joined view', () => {
 	const target = sqliteView(viewName).as((qb) =>
 		qb.select({ id: table.id }).from(table).leftJoin(view1, eq(view1.id, table.id))
@@ -119,13 +118,23 @@ test('view dependencies: cross joined view', () => {
 	expect(dependenciesOf(target)).toStrictEqual([entityKey(null, getViewConfig(view1).name)]);
 });
 
-// TODO all below are enhancement
-// aliased views in from are written as plain identifiers by sqlite dialect
-test.skipIf(postponed)('view dependencies: aliased view is not detected', () => {
+// aliased views are kept in the sql tree, rendered as their alias
+test('view dependencies: aliased view', () => {
 	const target = sqliteView(viewName).as((qb) => qb.select().from(alias(view1, 'x')));
 
 	expect(dependenciesOf(target)).toStrictEqual([entityKey(null, getViewConfig(view1).name)]);
 });
+
+test('view dependencies: aliased joined view', () => {
+	const aliased = alias(view1, 'x');
+	const target = sqliteView(viewName).as((qb) =>
+		qb.select({ id: table.id }).from(table).leftJoin(aliased, eq(aliased.id, table.id))
+	);
+
+	expect(dependenciesOf(target)).toStrictEqual([entityKey(null, getViewConfig(view1).name)]);
+});
+
+// TODO all below are enhancement
 test.skipIf(postponed)(
 	'view dependencies: plain text name in raw sql is not detected',
 	() => {

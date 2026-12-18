@@ -30,6 +30,8 @@ export default defineConfig({
 					'tests/pg/postgres-neon-http.test.ts',
 					'tests/pg/postgres-neon-http-batch.test.ts',
 					'tests/pg/effect-drizzle-postgres-neon-http.test.ts',
+					// RDS Data API on a hosted Aurora cluster, `test:aurora`
+					'tests/pg/aurora/**',
 					'tests/dsql/node-postgres.test.ts',
 					'tests/dsql/postgres-js.test.ts',
 					'tests/dsql/pg.test.ts',
@@ -49,8 +51,8 @@ export default defineConfig({
 				: []),
 			'tests/pg/awsdatapi.test.ts',
 			'tests/awsdatapi.alltypes.test.ts',
-			// Have a strange "invalid SQL: ERROR: must be owner of schema public" error. Will need to check with xata team
-			'tests/pg/xata-http.test.ts',
+			// Vitest under the Bun runtime: `test:bun-vitest`, with vitest-bun.config.ts
+			'tests/bun-vitest/**',
 			// todo: remove
 			'js-tests/driver-init/module/vercel.test.mjs',
 			'js-tests/driver-init/commonjs/vercel.test.cjs',

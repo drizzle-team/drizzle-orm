@@ -16,15 +16,16 @@ import { QueryPromise } from '~/query-promise.ts';
 import type { Placeholder, Query, SQLWrapper } from '~/sql/sql.ts';
 import { SQL } from '~/sql/sql.ts';
 import { type InferInsertModel, type InferSelectModel, Table } from '~/table.ts';
-import { type DrizzleTypeError, orderSelectedFields } from '~/utils.ts';
-import type { AnyMsSqlColumn, MsSqlColumn } from '../columns/common.ts';
+import type { DrizzleTypeError } from '~/utils.ts';
+import type { AnyMsSqlColumn } from '../columns/common.ts';
+import { orderOutputFields } from '../utils.ts';
 import { QueryBuilder } from './query-builder.ts';
-import type { SelectedFieldsFlat, SelectedFieldsOrdered } from './select.types.ts';
+import type { SelectedFieldsOrderedOutput, SelectedFieldsOutput } from './select.types.ts';
 
 export interface MsSqlInsertConfig<TTable extends MsSqlTable = MsSqlTable> {
 	table: TTable;
 	values: Record<string, unknown>[] | TypedQueryBuilder<MsSqlInsertSelection<TTable>> | SQL;
-	output?: SelectedFieldsOrdered;
+	output?: SelectedFieldsOrderedOutput;
 	select?: boolean;
 	columnList?: string[];
 }
@@ -97,7 +98,7 @@ export class MsSqlInsertBuilder<
 	}
 
 	private config: {
-		output?: SelectedFieldsOrdered;
+		output?: SelectedFieldsOrderedOutput;
 		table: TTable;
 		columnList?: string[];
 	};
@@ -110,7 +111,7 @@ export class MsSqlInsertBuilder<
 		table: TTable,
 		session: MsSqlSession,
 		dialect: MsSqlDialect,
-		output?: SelectedFieldsOrdered,
+		output?: SelectedFieldsOrderedOutput,
 		columnList?: string[],
 	) {
 		this.table = table;
@@ -209,13 +210,13 @@ export class MsSqlInsertBuilder<
 	 * ```
 	 */
 	output(): Omit<MsSqlInsertBuilder<TTable, TQueryResult, TPreparedQueryHKT, InferSelectModel<TTable>>, 'output'>;
-	output<SelectedFields extends SelectedFieldsFlat>(
+	output<SelectedFields extends SelectedFieldsOutput>(
 		fields: SelectedFields,
 	): Omit<MsSqlInsertBuilder<TTable, TQueryResult, TPreparedQueryHKT, SelectResultFields<SelectedFields>>, 'output'>;
 	output(
-		fields: SelectedFieldsFlat = this.table[Table.Symbol.Columns],
+		fields: SelectedFieldsOutput = this.table[Table.Symbol.Columns],
 	) {
-		this.config.output = orderSelectedFields<MsSqlColumn>(fields, undefined, this.dialect.codecs);
+		this.config.output = orderOutputFields(fields, undefined, this.dialect.codecs);
 		return this as any;
 	}
 }
@@ -301,7 +302,7 @@ export class MsSqlInsertBase<
 		values: MsSqlInsertConfig['values'],
 		private session: MsSqlSession,
 		private dialect: MsSqlDialect,
-		output?: SelectedFieldsOrdered,
+		output?: SelectedFieldsOrderedOutput,
 		columnList?: string[],
 		select?: boolean,
 	) {

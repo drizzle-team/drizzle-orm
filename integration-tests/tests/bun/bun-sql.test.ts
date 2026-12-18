@@ -76,6 +76,7 @@ import {
 	PgPolicy,
 	pgPolicy,
 	pgSchema,
+	type PgTable,
 	pgTable,
 	pgTableCreator,
 	pgView,
@@ -257,12 +258,15 @@ const { allTypesTable } = makeAllTypes('all_types', 'en');
 
 let db: BunSQLDatabase<typeof relations> & { $client: BunSQL };
 
+const defaultDb = () => db;
+let client: BunSQL;
+
 beforeAll(async () => {
 	const connectionString = requireEnv('PG_CONNECTION_STRING', composeHint('postgres'));
-	const connClient = new BunSQL(connectionString, { max: 1 });
-	await connClient.unsafe(`select 1`);
+	client = new BunSQL(connectionString, { max: 1 });
+	await client.unsafe(`select 1`);
 
-	db = drizzle({ client: connClient, logger: false, relations });
+	db = drizzle({ client, logger: false, relations });
 });
 
 beforeEach(async () => {
@@ -1604,7 +1608,7 @@ test('left join (grouped fields)', async () => {
 			city: {
 				id: citiesTable.id,
 				name: citiesTable.name,
-				nameUpper: sql<string>`upper(${citiesTable.name})`,
+				nameUpper: sql<string | null>`upper(${citiesTable.name})`,
 			},
 		})
 		.from(users2Table)
@@ -2357,7 +2361,10 @@ test('join on aliased sql from with clause', async () => {
 
 	// oxlint-disable-next-line no-unused-expressions
 	Expect<
-		Equal<{ userId: number; name: string; userCity: string; cityId: number; cityName: string }[], typeof result>
+		Equal<
+			{ userId: number; name: string; userCity: string; cityId: number | null; cityName: string | null }[],
+			typeof result
+		>
 	>;
 
 	expect(result).toEqual([
@@ -7499,908 +7506,6 @@ test('Query error params - transaction', async () => {
 	}
 });
 
-// https://github.com/drizzle-team/drizzle-orm/issues/5724
-test('Column as decoder applies codecs', async () => {
-	let customCast = false;
-	let customMap = false;
-
-	const codecBypass = customType<{
-		data: Date;
-		driverData: string;
-		jsonData: string;
-	}>({
-		codec: 'timestamptz',
-		dataType: () => 'timestamptz(3)',
-		forJsonSelect: (identifier, sql, arrayDimensions) => {
-			customCast = true;
-			return sql`${identifier}::text${arrayDimensions ? sql.raw('[]'.repeat(arrayDimensions)) : undefined}`;
-		},
-		fromJson: (v) => {
-			customMap = true;
-			return new Date(v);
-		},
-		toDriver: (v) => v.toISOString(),
-	});
-
-	const users = pgTable('users_823', (t) => ({
-		id: t.integer().primaryKey(),
-		name: t.text().notNull(),
-		createdAt: t.timestamp('created_at').notNull(),
-		createdAtStr: t.timestamp('created_at_str', { mode: 'string' }).notNull(),
-		arrCreatedAt: t.timestamp('arr_created_at').notNull().array(),
-		arrCreatedAtStr: t.timestamp('arr_created_at_str', { mode: 'string' }).notNull().array(),
-		cus: codecBypass('custom').notNull(),
-		arrCus: codecBypass('arr_custom').notNull().array(),
-	}));
-
-	const usersView = pgView('users_823_v').as((qb) =>
-		qb.select({
-			...getColumns(users),
-			max: max(users.createdAt).as('max'),
-			maxStr: max(users.createdAtStr).as('max_str'),
-			arrMax: max(users.arrCreatedAt).as('arr_max'),
-			arrMaxStr: max(users.arrCreatedAtStr).as('arr_max_str'),
-			sq: qb.select({ createdAt: users.createdAt }).from(users).as('sq'),
-			sqAliased: qb.select({ createdAt: users.createdAt }).from(users).as('sq_aliased'),
-			sqTag: qb.select({ tag: sql`${users.id}`.mapWith((v): string => `tag-${v}`).as('tag') }).from(users)
-				.as('sq_tag'),
-		}).from(users).groupBy(users.id)
-	);
-
-	const db = drizzle({
-		connection: process.env['PG_CONNECTION_STRING']!,
-		relations: defineRelations({ users, usersView }, (r) => ({
-			users: {
-				self: r.one.users({
-					from: r.users.id,
-					to: r.users.id,
-				}),
-			},
-			usersView: {
-				self: r.one.usersView({
-					from: r.usersView.id,
-					to: r.usersView.id,
-				}),
-			},
-		})),
-	});
-
-	await db.execute(sql`CREATE TABLE ${users} (
-		id INTEGER PRIMARY KEY,
-		name TEXT NOT NULL,
-		created_at TIMESTAMP NOT NULL,
-		created_at_str TIMESTAMP NOT NULL,
-		arr_created_at TIMESTAMP[] NOT NULL,
-		arr_created_at_str TIMESTAMP[] NOT NULL,
-		custom TIMESTAMPTZ NOT NULL,
-		arr_custom TIMESTAMPTZ[] NOT NULL
-	)`);
-
-	await db.execute(
-		sql`CREATE VIEW ${usersView} AS SELECT *, max(${users.createdAt}) as max, max(${users.createdAtStr}) as max_str, max(${users.arrCreatedAt}) as arr_max, max(${users.arrCreatedAtStr}) as arr_max_str, (select ${users.createdAt} from ${users}) as sq, (select ${users.createdAt} from ${users}) as sq_aliased, (select ${users.id} from ${users}) as sq_tag FROM ${users} GROUP BY ${users.id}`,
-	);
-
-	const exDateStr = '1970-01-16 16:45:46.351';
-	const exDate = new Date(exDateStr);
-
-	await db.insert(users).values({
-		id: 1,
-		name: 'First',
-		createdAt: exDate,
-		createdAtStr: exDateStr,
-		arrCreatedAt: [exDate],
-		arrCreatedAtStr: [exDateStr],
-		cus: exDate,
-		arrCus: [exDate],
-	});
-
-	const res = await db.select({
-		...getColumns(users),
-		max: max(users.createdAt).as('max'),
-		maxStr: max(users.createdAtStr).as('max_str'),
-		arrMax: max(users.arrCreatedAt).as('arr_max'),
-		arrMaxStr: max(users.arrCreatedAtStr).as('arr_max_str'),
-		sq: db.select({ createdAt: users.createdAt }).from(users).as('sq'),
-		sqAliased: db.select({ createdAt: users.createdAt }).from(users).as('sq_aliased'),
-		sqTag: db.select({ tag: sql`${users.id}`.mapWith((v): string => `tag-${v}`).as('tag') }).from(users)
-			.as('sq_tag'),
-	}).from(users).groupBy(users.id);
-
-	const viewRes = await db.select().from(usersView);
-
-	const nested = await db.query.users.findFirst({
-		with: {
-			self: {
-				extras: {
-					max: () => sql`select max(${users.createdAt}) from ${users}`.mapWith(users.createdAt),
-					maxStr: () => sql`select max(${users.createdAtStr}) from ${users}`.mapWith(users.createdAtStr),
-					arrMax: () => sql`select max(${users.arrCreatedAt}) from ${users}`.mapWith(users.arrCreatedAt),
-					arrMaxStr: () => sql`select max(${users.arrCreatedAtStr}) from ${users}`.mapWith(users.arrCreatedAtStr),
-				},
-			},
-		},
-		extras: {
-			max: () => sql`select max(${users.createdAt}) from ${users}`.mapWith(users.createdAt),
-			maxStr: () => sql`select max(${users.createdAtStr}) from ${users}`.mapWith(users.createdAtStr),
-			arrMax: () => sql`select max(${users.arrCreatedAt}) from ${users}`.mapWith(users.arrCreatedAt),
-			arrMaxStr: () => sql`select max(${users.arrCreatedAtStr}) from ${users}`.mapWith(users.arrCreatedAtStr),
-		},
-	});
-
-	const viewNested = await db.query.usersView.findFirst({
-		with: {
-			self: true,
-		},
-	});
-
-	expect(res).toStrictEqual([
-		{
-			id: 1,
-			name: 'First',
-			createdAt: exDate,
-			createdAtStr: exDateStr,
-			arrCreatedAt: [exDate],
-			arrCreatedAtStr: [exDateStr],
-			max: exDate,
-			maxStr: exDateStr,
-			arrMax: [exDate],
-			arrMaxStr: [exDateStr],
-			sq: exDate,
-			sqAliased: exDate,
-			sqTag: 'tag-1',
-			cus: exDate,
-			arrCus: [exDate],
-		},
-	]);
-	expect(viewRes).toStrictEqual([
-		{
-			id: 1,
-			name: 'First',
-			createdAt: exDate,
-			createdAtStr: exDateStr,
-			arrCreatedAt: [exDate],
-			arrCreatedAtStr: [exDateStr],
-			max: exDate,
-			maxStr: exDateStr,
-			arrMax: [exDate],
-			arrMaxStr: [exDateStr],
-			sq: exDate,
-			sqAliased: exDate,
-			sqTag: 'tag-1',
-			cus: exDate,
-			arrCus: [exDate],
-		},
-	]);
-
-	expect(customCast).toBeTruthy();
-	expect(customMap).toBeTruthy();
-
-	expect(nested).toStrictEqual(
-		{
-			id: 1,
-			name: 'First',
-			createdAt: exDate,
-			createdAtStr: exDateStr,
-			arrCreatedAt: [exDate],
-			arrCreatedAtStr: [exDateStr],
-			max: exDate,
-			maxStr: exDateStr,
-			arrMax: [exDate],
-			arrMaxStr: [exDateStr],
-			cus: exDate,
-			arrCus: [exDate],
-			self: {
-				id: 1,
-				name: 'First',
-				createdAt: exDate,
-				createdAtStr: exDateStr,
-				arrCreatedAt: [exDate],
-				arrCreatedAtStr: [exDateStr],
-				max: exDate,
-				maxStr: exDateStr,
-				arrMax: [exDate],
-				arrMaxStr: [exDateStr],
-				cus: exDate,
-				arrCus: [exDate],
-			},
-		},
-	);
-
-	type ViewRow = typeof usersView.$inferSelect;
-	type ViewNestedRow = {
-		[K in keyof (ViewRow & { self: ViewRow | null })]: (ViewRow & { self: ViewRow | null })[K];
-	};
-
-	expectTypeOf(viewNested).toEqualTypeOf<ViewNestedRow | undefined>();
-
-	expect(viewNested).toStrictEqual(
-		{
-			id: 1,
-			name: 'First',
-			createdAt: exDate,
-			createdAtStr: exDateStr,
-			arrCreatedAt: [exDate],
-			arrCreatedAtStr: [exDateStr],
-			max: exDate,
-			maxStr: exDateStr,
-			arrMax: [exDate],
-			arrMaxStr: [exDateStr],
-			cus: exDate,
-			sq: exDate,
-			sqAliased: exDate,
-			sqTag: 'tag-1',
-			arrCus: [exDate],
-			self: {
-				id: 1,
-				name: 'First',
-				createdAt: exDate,
-				createdAtStr: exDateStr,
-				arrCreatedAt: [exDate],
-				arrCreatedAtStr: [exDateStr],
-				max: exDate,
-				maxStr: exDateStr,
-				arrMax: [exDate],
-				arrMaxStr: [exDateStr],
-				cus: exDate,
-				sq: exDate,
-				sqAliased: exDate,
-				sqTag: 'tag-1',
-				arrCus: [exDate],
-			},
-		},
-	);
-
-	await db.$client.close();
-});
-
-// https://github.com/drizzle-team/drizzle-orm/issues/5724
-test('Column as decoder applies codecs - Jit mappers', async () => {
-	let customCast = false;
-	let customMap = false;
-
-	const codecBypass = customType<{
-		data: Date;
-		driverData: string;
-		jsonData: string;
-	}>({
-		codec: 'timestamptz',
-		dataType: () => 'timestamptz(3)',
-		forJsonSelect: (identifier, sql, arrayDimensions) => {
-			customCast = true;
-			return sql`${identifier}::text${arrayDimensions ? sql.raw('[]'.repeat(arrayDimensions)) : undefined}`;
-		},
-		fromJson: (v) => {
-			customMap = true;
-			return new Date(v);
-		},
-		toDriver: (v) => v.toISOString(),
-	});
-
-	const users = pgTable('users_823', (t) => ({
-		id: t.integer().primaryKey(),
-		name: t.text().notNull(),
-		createdAt: t.timestamp('created_at').notNull(),
-		createdAtStr: t.timestamp('created_at_str', { mode: 'string' }).notNull(),
-		arrCreatedAt: t.timestamp('arr_created_at').notNull().array(),
-		arrCreatedAtStr: t.timestamp('arr_created_at_str', { mode: 'string' }).notNull().array(),
-		cus: codecBypass('custom').notNull(),
-		arrCus: codecBypass('arr_custom').notNull().array(),
-	}));
-
-	const usersView = pgView('users_823_v').as((qb) =>
-		qb.select({
-			...getColumns(users),
-			max: max(users.createdAt).as('max'),
-			maxStr: max(users.createdAtStr).as('max_str'),
-			arrMax: max(users.arrCreatedAt).as('arr_max'),
-			arrMaxStr: max(users.arrCreatedAtStr).as('arr_max_str'),
-			sq: qb.select({ createdAt: users.createdAt }).from(users).as('sq'),
-			sqAliased: qb.select({ createdAt: users.createdAt }).from(users).as('sq_aliased'),
-			sqTag: qb.select({ tag: sql`${users.id}`.mapWith((v): string => `tag-${v}`).as('tag') }).from(users)
-				.as('sq_tag'),
-		}).from(users).groupBy(users.id)
-	);
-
-	const db = drizzle({
-		connection: process.env['PG_CONNECTION_STRING']!,
-		relations: defineRelations({ users, usersView }, (r) => ({
-			users: {
-				self: r.one.users({
-					from: r.users.id,
-					to: r.users.id,
-				}),
-			},
-			usersView: {
-				self: r.one.usersView({
-					from: r.usersView.id,
-					to: r.usersView.id,
-				}),
-			},
-		})),
-		jit: true,
-	});
-
-	await db.execute(sql`CREATE TABLE ${users} (
-		id INTEGER PRIMARY KEY,
-		name TEXT NOT NULL,
-		created_at TIMESTAMP NOT NULL,
-		created_at_str TIMESTAMP NOT NULL,
-		arr_created_at TIMESTAMP[] NOT NULL,
-		arr_created_at_str TIMESTAMP[] NOT NULL,
-		custom TIMESTAMPTZ NOT NULL,
-		arr_custom TIMESTAMPTZ[] NOT NULL
-	)`);
-
-	await db.execute(
-		sql`CREATE VIEW ${usersView} AS SELECT *, max(${users.createdAt}) as max, max(${users.createdAtStr}) as max_str, max(${users.arrCreatedAt}) as arr_max, max(${users.arrCreatedAtStr}) as arr_max_str, (select ${users.createdAt} from ${users}) as sq, (select ${users.createdAt} from ${users}) as sq_aliased, (select ${users.id} from ${users}) as sq_tag FROM ${users} GROUP BY ${users.id}`,
-	);
-
-	const exDateStr = '1970-01-16 16:45:46.351';
-	const exDate = new Date(exDateStr);
-
-	await db.insert(users).values({
-		id: 1,
-		name: 'First',
-		createdAt: exDate,
-		createdAtStr: exDateStr,
-		arrCreatedAt: [exDate],
-		arrCreatedAtStr: [exDateStr],
-		cus: exDate,
-		arrCus: [exDate],
-	});
-
-	const res = await db.select({
-		...getColumns(users),
-		max: max(users.createdAt).as('max'),
-		maxStr: max(users.createdAtStr).as('max_str'),
-		arrMax: max(users.arrCreatedAt).as('arr_max'),
-		arrMaxStr: max(users.arrCreatedAtStr).as('arr_max_str'),
-		sq: db.select({ createdAt: users.createdAt }).from(users).as('sq'),
-		sqAliased: db.select({ createdAt: users.createdAt }).from(users).as('sq_aliased'),
-		sqTag: db.select({ tag: sql`${users.id}`.mapWith((v): string => `tag-${v}`).as('tag') }).from(users)
-			.as('sq_tag'),
-	}).from(users).groupBy(users.id);
-
-	const viewRes = await db.select().from(usersView);
-
-	const nested = await db.query.users.findFirst({
-		with: {
-			self: {
-				extras: {
-					max: () => sql`select max(${users.createdAt}) from ${users}`.mapWith(users.createdAt),
-					maxStr: () => sql`select max(${users.createdAtStr}) from ${users}`.mapWith(users.createdAtStr),
-					arrMax: () => sql`select max(${users.arrCreatedAt}) from ${users}`.mapWith(users.arrCreatedAt),
-					arrMaxStr: () => sql`select max(${users.arrCreatedAtStr}) from ${users}`.mapWith(users.arrCreatedAtStr),
-				},
-			},
-		},
-		extras: {
-			max: () => sql`select max(${users.createdAt}) from ${users}`.mapWith(users.createdAt),
-			maxStr: () => sql`select max(${users.createdAtStr}) from ${users}`.mapWith(users.createdAtStr),
-			arrMax: () => sql`select max(${users.arrCreatedAt}) from ${users}`.mapWith(users.arrCreatedAt),
-			arrMaxStr: () => sql`select max(${users.arrCreatedAtStr}) from ${users}`.mapWith(users.arrCreatedAtStr),
-		},
-	});
-
-	const viewNested = await db.query.usersView.findFirst({
-		with: {
-			self: true,
-		},
-	});
-
-	expect(res).toStrictEqual([
-		{
-			id: 1,
-			name: 'First',
-			createdAt: exDate,
-			createdAtStr: exDateStr,
-			arrCreatedAt: [exDate],
-			arrCreatedAtStr: [exDateStr],
-			max: exDate,
-			maxStr: exDateStr,
-			arrMax: [exDate],
-			arrMaxStr: [exDateStr],
-			sq: exDate,
-			sqAliased: exDate,
-			sqTag: 'tag-1',
-			cus: exDate,
-			arrCus: [exDate],
-		},
-	]);
-	expect(viewRes).toStrictEqual([
-		{
-			id: 1,
-			name: 'First',
-			createdAt: exDate,
-			createdAtStr: exDateStr,
-			arrCreatedAt: [exDate],
-			arrCreatedAtStr: [exDateStr],
-			max: exDate,
-			maxStr: exDateStr,
-			arrMax: [exDate],
-			arrMaxStr: [exDateStr],
-			sq: exDate,
-			sqAliased: exDate,
-			sqTag: 'tag-1',
-			cus: exDate,
-			arrCus: [exDate],
-		},
-	]);
-
-	expect(customCast).toBeTruthy();
-	expect(customMap).toBeTruthy();
-
-	expect(nested).toStrictEqual(
-		{
-			id: 1,
-			name: 'First',
-			createdAt: exDate,
-			createdAtStr: exDateStr,
-			arrCreatedAt: [exDate],
-			arrCreatedAtStr: [exDateStr],
-			max: exDate,
-			maxStr: exDateStr,
-			arrMax: [exDate],
-			arrMaxStr: [exDateStr],
-			cus: exDate,
-			arrCus: [exDate],
-			self: {
-				id: 1,
-				name: 'First',
-				createdAt: exDate,
-				createdAtStr: exDateStr,
-				arrCreatedAt: [exDate],
-				arrCreatedAtStr: [exDateStr],
-				max: exDate,
-				maxStr: exDateStr,
-				arrMax: [exDate],
-				arrMaxStr: [exDateStr],
-				cus: exDate,
-				arrCus: [exDate],
-			},
-		},
-	);
-
-	type ViewRow = typeof usersView.$inferSelect;
-	type ViewNestedRow = {
-		[K in keyof (ViewRow & { self: ViewRow | null })]: (ViewRow & { self: ViewRow | null })[K];
-	};
-
-	expectTypeOf(viewNested).toEqualTypeOf<ViewNestedRow | undefined>();
-
-	expect(viewNested).toStrictEqual(
-		{
-			id: 1,
-			name: 'First',
-			createdAt: exDate,
-			createdAtStr: exDateStr,
-			arrCreatedAt: [exDate],
-			arrCreatedAtStr: [exDateStr],
-			max: exDate,
-			maxStr: exDateStr,
-			arrMax: [exDate],
-			arrMaxStr: [exDateStr],
-			cus: exDate,
-			sq: exDate,
-			sqAliased: exDate,
-			sqTag: 'tag-1',
-			arrCus: [exDate],
-			self: {
-				id: 1,
-				name: 'First',
-				createdAt: exDate,
-				createdAtStr: exDateStr,
-				arrCreatedAt: [exDate],
-				arrCreatedAtStr: [exDateStr],
-				max: exDate,
-				maxStr: exDateStr,
-				arrMax: [exDate],
-				arrMaxStr: [exDateStr],
-				cus: exDate,
-				sq: exDate,
-				sqAliased: exDate,
-				sqTag: 'tag-1',
-				arrCus: [exDate],
-			},
-		},
-	);
-
-	await db.$client.close();
-});
-
-test("No nullification on non-joined table's all-null object", async () => {
-	const users = pgTable('nullify1_users', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		bio: t.text('bio'),
-		city: t.text('city'),
-	}));
-
-	await db.execute(sql`DROP TABLE IF EXISTS nullify1_users`);
-	await db.execute(sql`CREATE TABLE nullify1_users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, bio TEXT, city TEXT)`);
-
-	await db.insert(users).values({ name: 'John' });
-
-	const res = await db.select({ id: users.id, meta: { bio: users.bio, city: users.city } }).from(users);
-
-	expect(res).toEqual([{ id: 1, meta: { bio: null, city: null } }]);
-
-	await db.execute(sql`DROP TABLE nullify1_users`);
-});
-
-test('Cross-table group never nullified', async () => {
-	const cities = pgTable('nullify2_cities', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-	}));
-	const users = pgTable('nullify2_users', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		bio: t.text('bio'),
-		cityId: t.integer('city_id'),
-	}));
-
-	await db.execute(sql`DROP TABLE IF EXISTS nullify2_users`);
-	await db.execute(sql`DROP TABLE IF EXISTS nullify2_cities`);
-	await db.execute(sql`CREATE TABLE nullify2_cities (id SERIAL PRIMARY KEY, name TEXT NOT NULL)`);
-	await db.execute(
-		sql`CREATE TABLE nullify2_users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, bio TEXT, city_id INTEGER)`,
-	);
-
-	await db.insert(cities).values([{ name: 'Paris' }]);
-	await db.insert(users).values([{ name: 'John', cityId: 1 }, { name: 'Jane' }]);
-
-	const res = await db
-		.select({ id: users.id, g: { user: users.name, cityId: cities.id, cityName: cities.name } })
-		.from(users)
-		.leftJoin(cities, eq(users.cityId, cities.id))
-		.orderBy(users.id);
-
-	expect(res).toEqual([
-		{ id: 1, g: { user: 'John', cityId: 1, cityName: 'Paris' } },
-		{ id: 2, g: { user: 'Jane', cityId: null, cityName: null } },
-	]);
-
-	const onlyJoinedSideNotNull = await db
-		.select({ id: users.id, g: { bio: users.bio, cityId: cities.id } })
-		.from(users)
-		.leftJoin(cities, eq(users.cityId, cities.id))
-		.orderBy(users.id);
-
-	expect(onlyJoinedSideNotNull).toEqual([
-		{ id: 1, g: { bio: null, cityId: 1 } },
-		{ id: 2, g: { bio: null, cityId: null } },
-	]);
-
-	await db.execute(sql`DROP TABLE nullify2_users`);
-	await db.execute(sql`DROP TABLE nullify2_cities`);
-});
-
-test('SQL field groups are never nullified', async () => {
-	const cities = pgTable('nullify3_cities', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-	}));
-	const users = pgTable('nullify3_users', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		cityId: t.integer('city_id'),
-	}));
-
-	await db.execute(sql`DROP TABLE IF EXISTS nullify3_users`);
-	await db.execute(sql`DROP TABLE IF EXISTS nullify3_cities`);
-	await db.execute(sql`CREATE TABLE nullify3_cities (id SERIAL PRIMARY KEY, name TEXT NOT NULL)`);
-	await db.execute(sql`CREATE TABLE nullify3_users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, city_id INTEGER)`);
-
-	await db.insert(cities).values([{ name: 'Paris' }]);
-	await db.insert(users).values([{ name: 'John', cityId: 1 }, { name: 'Jane' }]);
-
-	const res = await db
-		.select({
-			id: users.id,
-			calc: { user: sql<string>`upper(${users.name})`, city: sql<string | null>`upper(${cities.name})` },
-		})
-		.from(users)
-		.leftJoin(cities, eq(users.cityId, cities.id))
-		.orderBy(users.id);
-
-	expect(res).toEqual([
-		{ id: 1, calc: { user: 'JOHN', city: 'PARIS' } },
-		{ id: 2, calc: { user: 'JANE', city: null } },
-	]);
-
-	await db.execute(sql`DROP TABLE nullify3_users`);
-	await db.execute(sql`DROP TABLE nullify3_cities`);
-});
-
-test('Nullify all-null group from from nullable join', async () => {
-	const cities = pgTable('nullify4_cities', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		state: t.text('state'),
-		zip: t.text('zip'),
-	}));
-	const users = pgTable('nullify4_users', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		cityId: t.integer('city_id'),
-	}));
-
-	await db.execute(sql`DROP TABLE IF EXISTS nullify4_users`);
-	await db.execute(sql`DROP TABLE IF EXISTS nullify4_cities`);
-	await db.execute(
-		sql`CREATE TABLE nullify4_cities (id SERIAL PRIMARY KEY, name TEXT NOT NULL, state TEXT, zip TEXT)`,
-	);
-	await db.execute(sql`CREATE TABLE nullify4_users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, city_id INTEGER)`);
-
-	await db.insert(cities).values([
-		{ name: 'Paris', state: 'IDF', zip: '75' },
-		{ name: 'London' },
-	]);
-	await db.insert(users).values([
-		{ name: 'John', cityId: 1 },
-		{ name: 'Jane', cityId: 2 },
-		{ name: 'Jack' },
-	]);
-
-	const res = await db
-		.select({ name: users.name, c: { state: cities.state, zip: cities.zip } })
-		.from(users)
-		.leftJoin(cities, eq(users.cityId, cities.id))
-		.orderBy(users.id);
-
-	expect(res).toEqual([
-		{ name: 'John', c: { state: 'IDF', zip: '75' } },
-		{ name: 'Jane', c: null },
-		{ name: 'Jack', c: null },
-	]);
-
-	await db.execute(sql`DROP TABLE nullify4_users`);
-	await db.execute(sql`DROP TABLE nullify4_cities`);
-});
-
-test("Don't disregard added SQL field during join nullification", async () => {
-	const cities = pgTable('nullify5_cities', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		state: t.text('state'),
-	}));
-	const users = pgTable('nullify5_users', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		cityId: t.integer('city_id'),
-	}));
-
-	await db.execute(sql`DROP TABLE IF EXISTS nullify5_users`);
-	await db.execute(sql`DROP TABLE IF EXISTS nullify5_cities`);
-	await db.execute(sql`CREATE TABLE nullify5_cities (id SERIAL PRIMARY KEY, name TEXT NOT NULL, state TEXT)`);
-	await db.execute(sql`CREATE TABLE nullify5_users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, city_id INTEGER)`);
-
-	await db.insert(cities).values([{ name: 'Paris', state: 'IDF' }, { name: 'London' }]);
-	await db.insert(users).values([{ name: 'John', cityId: 1 }, { name: 'Jane', cityId: 2 }]);
-
-	const res = await db
-		.select({ name: users.name, c: { state: cities.state, cityUpper: sql<string>`upper(${cities.name})` } })
-		.from(users)
-		.leftJoin(cities, eq(users.cityId, cities.id))
-		.orderBy(users.id);
-
-	expect(res).toEqual([
-		{ name: 'John', c: { state: 'IDF', cityUpper: 'PARIS' } },
-		{ name: 'Jane', c: { state: null, cityUpper: 'LONDON' } },
-	]);
-
-	await db.execute(sql`DROP TABLE nullify5_users`);
-	await db.execute(sql`DROP TABLE nullify5_cities`);
-});
-test("No nullification on non-joined table's all-null object - jit", async () => {
-	const users = pgTable('nullify1_users_jit', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		bio: t.text('bio'),
-		city: t.text('city'),
-	}));
-
-	const db = drizzle(process.env['PG_CONNECTION_STRING']!, { jit: true });
-
-	await db.execute(sql`DROP TABLE IF EXISTS nullify1_users_jit`);
-	await db.execute(
-		sql`CREATE TABLE nullify1_users_jit (id SERIAL PRIMARY KEY, name TEXT NOT NULL, bio TEXT, city TEXT)`,
-	);
-
-	await db.insert(users).values({ name: 'John' });
-
-	const res = await db.select({ id: users.id, meta: { bio: users.bio, city: users.city } }).from(users);
-
-	expect(res).toEqual([{ id: 1, meta: { bio: null, city: null } }]);
-
-	await db.execute(sql`DROP TABLE nullify1_users_jit`);
-
-	await db.$client.close();
-});
-
-test('Cross-table group never nullified - jit', async () => {
-	const cities = pgTable('nullify2_cities_jit', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-	}));
-	const users = pgTable('nullify2_users_jit', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		bio: t.text('bio'),
-		cityId: t.integer('city_id'),
-	}));
-
-	const db = drizzle(process.env['PG_CONNECTION_STRING']!, { jit: true });
-
-	await db.execute(sql`DROP TABLE IF EXISTS nullify2_users_jit`);
-	await db.execute(sql`DROP TABLE IF EXISTS nullify2_cities_jit`);
-	await db.execute(sql`CREATE TABLE nullify2_cities_jit (id SERIAL PRIMARY KEY, name TEXT NOT NULL)`);
-	await db.execute(
-		sql`CREATE TABLE nullify2_users_jit (id SERIAL PRIMARY KEY, name TEXT NOT NULL, bio TEXT, city_id INTEGER)`,
-	);
-
-	await db.insert(cities).values([{ name: 'Paris' }]);
-	await db.insert(users).values([{ name: 'John', cityId: 1 }, { name: 'Jane' }]);
-
-	const res = await db
-		.select({ id: users.id, g: { user: users.name, cityId: cities.id, cityName: cities.name } })
-		.from(users)
-		.leftJoin(cities, eq(users.cityId, cities.id))
-		.orderBy(users.id);
-
-	expect(res).toEqual([
-		{ id: 1, g: { user: 'John', cityId: 1, cityName: 'Paris' } },
-		{ id: 2, g: { user: 'Jane', cityId: null, cityName: null } },
-	]);
-
-	const onlyJoinedSideNotNull = await db
-		.select({ id: users.id, g: { bio: users.bio, cityId: cities.id } })
-		.from(users)
-		.leftJoin(cities, eq(users.cityId, cities.id))
-		.orderBy(users.id);
-
-	expect(onlyJoinedSideNotNull).toEqual([
-		{ id: 1, g: { bio: null, cityId: 1 } },
-		{ id: 2, g: { bio: null, cityId: null } },
-	]);
-
-	await db.execute(sql`DROP TABLE nullify2_users_jit`);
-	await db.execute(sql`DROP TABLE nullify2_cities_jit`);
-
-	await db.$client.close();
-});
-
-test('SQL field groups are never nullified - jit', async () => {
-	const cities = pgTable('nullify3_cities_jit', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-	}));
-	const users = pgTable('nullify3_users_jit', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		cityId: t.integer('city_id'),
-	}));
-
-	const db = drizzle(process.env['PG_CONNECTION_STRING']!, { jit: true });
-
-	await db.execute(sql`DROP TABLE IF EXISTS nullify3_users_jit`);
-	await db.execute(sql`DROP TABLE IF EXISTS nullify3_cities_jit`);
-	await db.execute(sql`CREATE TABLE nullify3_cities_jit (id SERIAL PRIMARY KEY, name TEXT NOT NULL)`);
-	await db.execute(sql`CREATE TABLE nullify3_users_jit (id SERIAL PRIMARY KEY, name TEXT NOT NULL, city_id INTEGER)`);
-
-	await db.insert(cities).values([{ name: 'Paris' }]);
-	await db.insert(users).values([{ name: 'John', cityId: 1 }, { name: 'Jane' }]);
-
-	const res = await db
-		.select({
-			id: users.id,
-			calc: { user: sql<string>`upper(${users.name})`, city: sql<string | null>`upper(${cities.name})` },
-		})
-		.from(users)
-		.leftJoin(cities, eq(users.cityId, cities.id))
-		.orderBy(users.id);
-
-	expect(res).toEqual([
-		{ id: 1, calc: { user: 'JOHN', city: 'PARIS' } },
-		{ id: 2, calc: { user: 'JANE', city: null } },
-	]);
-
-	await db.execute(sql`DROP TABLE nullify3_users_jit`);
-	await db.execute(sql`DROP TABLE nullify3_cities_jit`);
-
-	await db.$client.close();
-});
-
-test('Nullify all-null group from from nullable join - jit', async () => {
-	const cities = pgTable('nullify4_cities_jit', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		state: t.text('state'),
-		zip: t.text('zip'),
-	}));
-	const users = pgTable('nullify4_users_jit', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		cityId: t.integer('city_id'),
-	}));
-
-	const db = drizzle(process.env['PG_CONNECTION_STRING']!, { jit: true });
-
-	await db.execute(sql`DROP TABLE IF EXISTS nullify4_users_jit`);
-	await db.execute(sql`DROP TABLE IF EXISTS nullify4_cities_jit`);
-	await db.execute(
-		sql`CREATE TABLE nullify4_cities_jit (id SERIAL PRIMARY KEY, name TEXT NOT NULL, state TEXT, zip TEXT)`,
-	);
-	await db.execute(sql`CREATE TABLE nullify4_users_jit (id SERIAL PRIMARY KEY, name TEXT NOT NULL, city_id INTEGER)`);
-
-	await db.insert(cities).values([
-		{ name: 'Paris', state: 'IDF', zip: '75' },
-		{ name: 'London' },
-	]);
-	await db.insert(users).values([
-		{ name: 'John', cityId: 1 },
-		{ name: 'Jane', cityId: 2 },
-		{ name: 'Jack' },
-	]);
-
-	const res = await db
-		.select({ name: users.name, c: { state: cities.state, zip: cities.zip } })
-		.from(users)
-		.leftJoin(cities, eq(users.cityId, cities.id))
-		.orderBy(users.id);
-
-	expect(res).toEqual([
-		{ name: 'John', c: { state: 'IDF', zip: '75' } },
-		{ name: 'Jane', c: null },
-		{ name: 'Jack', c: null },
-	]);
-
-	await db.execute(sql`DROP TABLE nullify4_users_jit`);
-	await db.execute(sql`DROP TABLE nullify4_cities_jit`);
-
-	await db.$client.close();
-});
-
-test("Don't disregard added SQL field during join nullification - jit", async () => {
-	const cities = pgTable('nullify5_cities_jit', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		state: t.text('state'),
-	}));
-	const users = pgTable('nullify5_users_jit', (t) => ({
-		id: t.serial('id').primaryKey(),
-		name: t.text('name').notNull(),
-		cityId: t.integer('city_id'),
-	}));
-
-	const db = drizzle(process.env['PG_CONNECTION_STRING']!, { jit: true });
-
-	await db.execute(sql`DROP TABLE IF EXISTS nullify5_users_jit`);
-	await db.execute(sql`DROP TABLE IF EXISTS nullify5_cities_jit`);
-	await db.execute(sql`CREATE TABLE nullify5_cities_jit (id SERIAL PRIMARY KEY, name TEXT NOT NULL, state TEXT)`);
-	await db.execute(sql`CREATE TABLE nullify5_users_jit (id SERIAL PRIMARY KEY, name TEXT NOT NULL, city_id INTEGER)`);
-
-	await db.insert(cities).values([{ name: 'Paris', state: 'IDF' }, { name: 'London' }]);
-	await db.insert(users).values([{ name: 'John', cityId: 1 }, { name: 'Jane', cityId: 2 }]);
-
-	const res = await db
-		.select({ name: users.name, c: { state: cities.state, cityUpper: sql<string>`upper(${cities.name})` } })
-		.from(users)
-		.leftJoin(cities, eq(users.cityId, cities.id))
-		.orderBy(users.id);
-
-	expect(res).toEqual([
-		{ name: 'John', c: { state: 'IDF', cityUpper: 'PARIS' } },
-		{ name: 'Jane', c: { state: null, cityUpper: 'LONDON' } },
-	]);
-
-	await db.execute(sql`DROP TABLE nullify5_users_jit`);
-	await db.execute(sql`DROP TABLE nullify5_cities_jit`);
-
-	await db.$client.close();
-});
-
 const dnStaff = pgTable('dn_staff', (t) => ({ userId: t.integer('user_id').primaryKey() }));
 const dnPeople = pgTable('dn_people', (t) => ({
 	id: t.integer('id').primaryKey(),
@@ -8432,6 +7537,38 @@ const dnStaffView = pgView('dn_staff_view').as((qb) =>
 		.from(dnVStaff)
 		.leftJoin(dnDept, eq(dnVStaff.deptId, dnDept.id))
 );
+
+const mappersDate = new Date('2026-04-02T00:00:00.000Z');
+
+/** Tables of the `JsonObject` cases, recreated by each test from their definitions */
+async function createJsonObjectTables(db: PgAsyncDatabase<any, any>, users: PgTable, posts: PgTable) {
+	await db.execute(sql`drop table if exists ${posts}`);
+	await db.execute(sql`drop table if exists ${users}`);
+	await db.execute(
+		sql`create table ${users} (id integer primary key, name text not null, bio text, created_at timestamptz not null, meta jsonb)`,
+	);
+	await db.execute(sql`create table ${posts} (id integer primary key, author_id integer, title text not null)`);
+}
+
+const jsonObjectUsers = [{
+	id: 1,
+	name: 'First',
+	bio: null,
+	createdAt: mappersDate,
+	meta: { tags: ['a', 'b'] },
+}, {
+	id: 2,
+	name: 'Second',
+	bio: 'About',
+	createdAt: mappersDate,
+	meta: null,
+}];
+
+const jsonObjectPosts = [
+	{ id: 1, authorId: 1, title: 'P1' },
+	{ id: 2, authorId: 1, title: 'P2' },
+	{ id: 3, authorId: null, title: 'Orphan' },
+];
 
 async function setupDeepTables(db: PgAsyncDatabase<any, any>) {
 	await db.execute(sql`DROP VIEW IF EXISTS ${dnStaffView}`);
@@ -8501,16 +7638,1987 @@ async function runDeepNullification(db: PgAsyncDatabase<any, any>) {
 	]);
 }
 
-test('Mappers: deep nullification', async () => {
-	await setupDeepTables(db);
-	await runDeepNullification(db);
-});
+for (const jit of [false, true]) {
+	// https://github.com/drizzle-team/drizzle-orm/issues/5724
+	test(`Column as decoder applies codecs${jit ? ' - Jit mappers' : ''}`, async () => {
+		let customCast = false;
+		let customMap = false;
 
-test('Mappers: deep nullification - jit', async () => {
-	const jitDb = drizzle(process.env['PG_CONNECTION_STRING']!, { jit: true });
-	await setupDeepTables(jitDb);
-	await runDeepNullification(jitDb);
-});
+		const codecBypass = customType<{
+			data: Date;
+			driverData: string;
+			jsonData: string;
+		}>({
+			codec: 'timestamptz',
+			dataType: () => 'timestamptz(3)',
+			forJsonSelect: (identifier, sql, arrayDimensions) => {
+				customCast = true;
+				return sql`${identifier}::text${arrayDimensions ? sql.raw('[]'.repeat(arrayDimensions)) : undefined}`;
+			},
+			fromJson: (v) => {
+				customMap = true;
+				return new Date(v);
+			},
+			toDriver: (v) => v.toISOString(),
+		});
+
+		const users = pgTable('users_823', (t) => ({
+			id: t.integer().primaryKey(),
+			name: t.text().notNull(),
+			createdAt: t.timestamp('created_at').notNull(),
+			createdAtStr: t.timestamp('created_at_str', { mode: 'string' }).notNull(),
+			arrCreatedAt: t.timestamp('arr_created_at').notNull().array(),
+			arrCreatedAtStr: t.timestamp('arr_created_at_str', { mode: 'string' }).notNull().array(),
+			cus: codecBypass('custom').notNull(),
+			arrCus: codecBypass('arr_custom').notNull().array(),
+		}));
+
+		const usersView = pgView('users_823_v').as((qb) =>
+			qb.select({
+				...getColumns(users),
+				max: max(users.createdAt).as('max'),
+				maxStr: max(users.createdAtStr).as('max_str'),
+				arrMax: max(users.arrCreatedAt).as('arr_max'),
+				arrMaxStr: max(users.arrCreatedAtStr).as('arr_max_str'),
+				sq: qb.select({ createdAt: users.createdAt }).from(users).as('sq'),
+				sqAliased: qb.select({ createdAt: users.createdAt }).from(users).as('sq_aliased'),
+				sqTag: qb.select({ tag: sql`${users.id}`.mapWith((v): string => `tag-${v}`).as('tag') }).from(users)
+					.as('sq_tag'),
+			}).from(users).groupBy(users.id)
+		);
+
+		const db = drizzle({
+			client,
+			relations: defineRelations({ users, usersView }, (r) => ({
+				users: {
+					self: r.one.users({
+						from: r.users.id,
+						to: r.users.id,
+					}),
+				},
+				usersView: {
+					self: r.one.usersView({
+						from: r.usersView.id,
+						to: r.usersView.id,
+					}),
+				},
+			})),
+			jit,
+		});
+
+		await db.execute(sql`CREATE TABLE ${users} (
+			id INTEGER PRIMARY KEY,
+			name TEXT NOT NULL,
+			created_at TIMESTAMP NOT NULL,
+			created_at_str TIMESTAMP NOT NULL,
+			arr_created_at TIMESTAMP[] NOT NULL,
+			arr_created_at_str TIMESTAMP[] NOT NULL,
+			custom TIMESTAMPTZ NOT NULL,
+			arr_custom TIMESTAMPTZ[] NOT NULL
+		)`);
+
+		await db.execute(
+			sql`CREATE VIEW ${usersView} AS SELECT *, max(${users.createdAt}) as max, max(${users.createdAtStr}) as max_str, max(${users.arrCreatedAt}) as arr_max, max(${users.arrCreatedAtStr}) as arr_max_str, (select ${users.createdAt} from ${users}) as sq, (select ${users.createdAt} from ${users}) as sq_aliased, (select ${users.id} from ${users}) as sq_tag FROM ${users} GROUP BY ${users.id}`,
+		);
+
+		const exDateStr = '1970-01-16 16:45:46.351';
+		const exDate = new Date(exDateStr);
+
+		await db.insert(users).values({
+			id: 1,
+			name: 'First',
+			createdAt: exDate,
+			createdAtStr: exDateStr,
+			arrCreatedAt: [exDate],
+			arrCreatedAtStr: [exDateStr],
+			cus: exDate,
+			arrCus: [exDate],
+		});
+
+		const res = await db.select({
+			...getColumns(users),
+			max: max(users.createdAt).as('max'),
+			maxStr: max(users.createdAtStr).as('max_str'),
+			arrMax: max(users.arrCreatedAt).as('arr_max'),
+			arrMaxStr: max(users.arrCreatedAtStr).as('arr_max_str'),
+			sq: db.select({ createdAt: users.createdAt }).from(users).as('sq'),
+			sqAliased: db.select({ createdAt: users.createdAt }).from(users).as('sq_aliased'),
+			sqTag: db.select({ tag: sql`${users.id}`.mapWith((v): string => `tag-${v}`).as('tag') }).from(users)
+				.as('sq_tag'),
+		}).from(users).groupBy(users.id);
+
+		const viewRes = await db.select().from(usersView);
+
+		const nested = await db.query.users.findFirst({
+			with: {
+				self: {
+					extras: {
+						max: () => sql`select max(${users.createdAt}) from ${users}`.mapWith(users.createdAt),
+						maxStr: () => sql`select max(${users.createdAtStr}) from ${users}`.mapWith(users.createdAtStr),
+						arrMax: () => sql`select max(${users.arrCreatedAt}) from ${users}`.mapWith(users.arrCreatedAt),
+						arrMaxStr: () => sql`select max(${users.arrCreatedAtStr}) from ${users}`.mapWith(users.arrCreatedAtStr),
+					},
+				},
+			},
+			extras: {
+				max: () => sql`select max(${users.createdAt}) from ${users}`.mapWith(users.createdAt),
+				maxStr: () => sql`select max(${users.createdAtStr}) from ${users}`.mapWith(users.createdAtStr),
+				arrMax: () => sql`select max(${users.arrCreatedAt}) from ${users}`.mapWith(users.arrCreatedAt),
+				arrMaxStr: () => sql`select max(${users.arrCreatedAtStr}) from ${users}`.mapWith(users.arrCreatedAtStr),
+			},
+		});
+
+		const viewNested = await db.query.usersView.findFirst({
+			with: {
+				self: true,
+			},
+		});
+
+		expect(res).toStrictEqual([
+			{
+				id: 1,
+				name: 'First',
+				createdAt: exDate,
+				createdAtStr: exDateStr,
+				arrCreatedAt: [exDate],
+				arrCreatedAtStr: [exDateStr],
+				max: exDate,
+				maxStr: exDateStr,
+				arrMax: [exDate],
+				arrMaxStr: [exDateStr],
+				sq: exDate,
+				sqAliased: exDate,
+				sqTag: 'tag-1',
+				cus: exDate,
+				arrCus: [exDate],
+			},
+		]);
+		expect(viewRes).toStrictEqual([
+			{
+				id: 1,
+				name: 'First',
+				createdAt: exDate,
+				createdAtStr: exDateStr,
+				arrCreatedAt: [exDate],
+				arrCreatedAtStr: [exDateStr],
+				max: exDate,
+				maxStr: exDateStr,
+				arrMax: [exDate],
+				arrMaxStr: [exDateStr],
+				sq: exDate,
+				sqAliased: exDate,
+				sqTag: 'tag-1',
+				cus: exDate,
+				arrCus: [exDate],
+			},
+		]);
+
+		expect(customCast).toBeTruthy();
+		expect(customMap).toBeTruthy();
+
+		expect(nested).toStrictEqual(
+			{
+				id: 1,
+				name: 'First',
+				createdAt: exDate,
+				createdAtStr: exDateStr,
+				arrCreatedAt: [exDate],
+				arrCreatedAtStr: [exDateStr],
+				max: exDate,
+				maxStr: exDateStr,
+				arrMax: [exDate],
+				arrMaxStr: [exDateStr],
+				cus: exDate,
+				arrCus: [exDate],
+				self: {
+					id: 1,
+					name: 'First',
+					createdAt: exDate,
+					createdAtStr: exDateStr,
+					arrCreatedAt: [exDate],
+					arrCreatedAtStr: [exDateStr],
+					max: exDate,
+					maxStr: exDateStr,
+					arrMax: [exDate],
+					arrMaxStr: [exDateStr],
+					cus: exDate,
+					arrCus: [exDate],
+				},
+			},
+		);
+
+		type ViewRow = typeof usersView.$inferSelect;
+		type ViewNestedRow = {
+			[K in keyof (ViewRow & { self: ViewRow | null })]: (ViewRow & { self: ViewRow | null })[K];
+		};
+
+		expectTypeOf(viewNested).toEqualTypeOf<ViewNestedRow | undefined>();
+
+		expect(viewNested).toStrictEqual(
+			{
+				id: 1,
+				name: 'First',
+				createdAt: exDate,
+				createdAtStr: exDateStr,
+				arrCreatedAt: [exDate],
+				arrCreatedAtStr: [exDateStr],
+				max: exDate,
+				maxStr: exDateStr,
+				arrMax: [exDate],
+				arrMaxStr: [exDateStr],
+				cus: exDate,
+				sq: exDate,
+				sqAliased: exDate,
+				sqTag: 'tag-1',
+				arrCus: [exDate],
+				self: {
+					id: 1,
+					name: 'First',
+					createdAt: exDate,
+					createdAtStr: exDateStr,
+					arrCreatedAt: [exDate],
+					arrCreatedAtStr: [exDateStr],
+					max: exDate,
+					maxStr: exDateStr,
+					arrMax: [exDate],
+					arrMaxStr: [exDateStr],
+					cus: exDate,
+					sq: exDate,
+					sqAliased: exDate,
+					sqTag: 'tag-1',
+					arrCus: [exDate],
+				},
+			},
+		);
+	});
+
+	test(`No nullification on non-joined table's all-null object${jit ? ' - Jit mappers' : ''}`, async () => {
+		const users = pgTable('nullify1_users', (t) => ({
+			id: t.serial('id').primaryKey(),
+			name: t.text('name').notNull(),
+			bio: t.text('bio'),
+			city: t.text('city'),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+
+		await db.execute(sql`DROP TABLE IF EXISTS nullify1_users`);
+		await db.execute(sql`CREATE TABLE nullify1_users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, bio TEXT, city TEXT)`);
+
+		await db.insert(users).values({ name: 'John' });
+
+		const res = await db.select({ id: users.id, meta: { bio: users.bio, city: users.city } }).from(users);
+
+		expect(res).toEqual([{ id: 1, meta: { bio: null, city: null } }]);
+
+		await db.execute(sql`DROP TABLE nullify1_users`);
+	});
+
+	test(`Cross-table group never nullified${jit ? ' - Jit mappers' : ''}`, async () => {
+		const cities = pgTable('nullify2_cities', (t) => ({
+			id: t.serial('id').primaryKey(),
+			name: t.text('name').notNull(),
+		}));
+		const users = pgTable('nullify2_users', (t) => ({
+			id: t.serial('id').primaryKey(),
+			name: t.text('name').notNull(),
+			bio: t.text('bio'),
+			cityId: t.integer('city_id'),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+
+		await db.execute(sql`DROP TABLE IF EXISTS nullify2_users`);
+		await db.execute(sql`DROP TABLE IF EXISTS nullify2_cities`);
+		await db.execute(sql`CREATE TABLE nullify2_cities (id SERIAL PRIMARY KEY, name TEXT NOT NULL)`);
+		await db.execute(
+			sql`CREATE TABLE nullify2_users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, bio TEXT, city_id INTEGER)`,
+		);
+
+		await db.insert(cities).values([{ name: 'Paris' }]);
+		await db.insert(users).values([{ name: 'John', cityId: 1 }, { name: 'Jane' }]);
+
+		const res = await db
+			.select({ id: users.id, g: { user: users.name, cityId: cities.id, cityName: cities.name } })
+			.from(users)
+			.leftJoin(cities, eq(users.cityId, cities.id))
+			.orderBy(users.id);
+
+		expect(res).toEqual([
+			{ id: 1, g: { user: 'John', cityId: 1, cityName: 'Paris' } },
+			{ id: 2, g: { user: 'Jane', cityId: null, cityName: null } },
+		]);
+
+		const onlyJoinedSideNotNull = await db
+			.select({ id: users.id, g: { bio: users.bio, cityId: cities.id } })
+			.from(users)
+			.leftJoin(cities, eq(users.cityId, cities.id))
+			.orderBy(users.id);
+
+		expect(onlyJoinedSideNotNull).toEqual([
+			{ id: 1, g: { bio: null, cityId: 1 } },
+			{ id: 2, g: { bio: null, cityId: null } },
+		]);
+
+		await db.execute(sql`DROP TABLE nullify2_users`);
+		await db.execute(sql`DROP TABLE nullify2_cities`);
+	});
+
+	test(`SQL field groups are never nullified${jit ? ' - Jit mappers' : ''}`, async () => {
+		const cities = pgTable('nullify3_cities', (t) => ({
+			id: t.serial('id').primaryKey(),
+			name: t.text('name').notNull(),
+		}));
+		const users = pgTable('nullify3_users', (t) => ({
+			id: t.serial('id').primaryKey(),
+			name: t.text('name').notNull(),
+			cityId: t.integer('city_id'),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+
+		await db.execute(sql`DROP TABLE IF EXISTS nullify3_users`);
+		await db.execute(sql`DROP TABLE IF EXISTS nullify3_cities`);
+		await db.execute(sql`CREATE TABLE nullify3_cities (id SERIAL PRIMARY KEY, name TEXT NOT NULL)`);
+		await db.execute(sql`CREATE TABLE nullify3_users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, city_id INTEGER)`);
+
+		await db.insert(cities).values([{ name: 'Paris' }]);
+		await db.insert(users).values([{ name: 'John', cityId: 1 }, { name: 'Jane' }]);
+
+		const res = await db
+			.select({
+				id: users.id,
+				calc: { user: sql<string>`upper(${users.name})`, city: sql<string | null>`upper(${cities.name})` },
+			})
+			.from(users)
+			.leftJoin(cities, eq(users.cityId, cities.id))
+			.orderBy(users.id);
+
+		expect(res).toEqual([
+			{ id: 1, calc: { user: 'JOHN', city: 'PARIS' } },
+			{ id: 2, calc: { user: 'JANE', city: null } },
+		]);
+
+		await db.execute(sql`DROP TABLE nullify3_users`);
+		await db.execute(sql`DROP TABLE nullify3_cities`);
+	});
+
+	test(`Nullify all-null group from from nullable join${jit ? ' - Jit mappers' : ''}`, async () => {
+		const cities = pgTable('nullify4_cities', (t) => ({
+			id: t.serial('id').primaryKey(),
+			name: t.text('name').notNull(),
+			state: t.text('state'),
+			zip: t.text('zip'),
+		}));
+		const users = pgTable('nullify4_users', (t) => ({
+			id: t.serial('id').primaryKey(),
+			name: t.text('name').notNull(),
+			cityId: t.integer('city_id'),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+
+		await db.execute(sql`DROP TABLE IF EXISTS nullify4_users`);
+		await db.execute(sql`DROP TABLE IF EXISTS nullify4_cities`);
+		await db.execute(
+			sql`CREATE TABLE nullify4_cities (id SERIAL PRIMARY KEY, name TEXT NOT NULL, state TEXT, zip TEXT)`,
+		);
+		await db.execute(sql`CREATE TABLE nullify4_users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, city_id INTEGER)`);
+
+		await db.insert(cities).values([
+			{ name: 'Paris', state: 'IDF', zip: '75' },
+			{ name: 'London' },
+		]);
+		await db.insert(users).values([
+			{ name: 'John', cityId: 1 },
+			{ name: 'Jane', cityId: 2 },
+			{ name: 'Jack' },
+		]);
+
+		const res = await db
+			.select({ name: users.name, c: { state: cities.state, zip: cities.zip } })
+			.from(users)
+			.leftJoin(cities, eq(users.cityId, cities.id))
+			.orderBy(users.id);
+
+		expect(res).toEqual([
+			{ name: 'John', c: { state: 'IDF', zip: '75' } },
+			{ name: 'Jane', c: null },
+			{ name: 'Jack', c: null },
+		]);
+
+		await db.execute(sql`DROP TABLE nullify4_users`);
+		await db.execute(sql`DROP TABLE nullify4_cities`);
+	});
+
+	test(`Don't disregard added SQL field during join nullification${jit ? ' - Jit mappers' : ''}`, async () => {
+		const cities = pgTable('nullify5_cities', (t) => ({
+			id: t.serial('id').primaryKey(),
+			name: t.text('name').notNull(),
+			state: t.text('state'),
+		}));
+		const users = pgTable('nullify5_users', (t) => ({
+			id: t.serial('id').primaryKey(),
+			name: t.text('name').notNull(),
+			cityId: t.integer('city_id'),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+
+		await db.execute(sql`DROP TABLE IF EXISTS nullify5_users`);
+		await db.execute(sql`DROP TABLE IF EXISTS nullify5_cities`);
+		await db.execute(sql`CREATE TABLE nullify5_cities (id SERIAL PRIMARY KEY, name TEXT NOT NULL, state TEXT)`);
+		await db.execute(sql`CREATE TABLE nullify5_users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, city_id INTEGER)`);
+
+		await db.insert(cities).values([{ name: 'Paris', state: 'IDF' }, { name: 'London' }]);
+		await db.insert(users).values([{ name: 'John', cityId: 1 }, { name: 'Jane', cityId: 2 }]);
+
+		const res = await db
+			.select({ name: users.name, c: { state: cities.state, cityUpper: sql<string | null>`upper(${cities.name})` } })
+			.from(users)
+			.leftJoin(cities, eq(users.cityId, cities.id))
+			.orderBy(users.id);
+
+		expect(res).toEqual([
+			{ name: 'John', c: { state: 'IDF', cityUpper: 'PARIS' } },
+			{ name: 'Jane', c: { state: null, cityUpper: 'LONDON' } },
+		]);
+
+		await db.execute(sql`DROP TABLE nullify5_users`);
+		await db.execute(sql`DROP TABLE nullify5_cities`);
+	});
+
+	test(`Mappers - JsonObject: field kinds${jit ? ' - Jit mappers' : ''}`, async () => {
+		const users = pgTable('jo_kinds_users', (t) => ({
+			id: t.integer('id').primaryKey(),
+			name: t.text('name').notNull(),
+			bio: t.text('bio'),
+			createdAt: t.timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+			meta: t.jsonb('meta').$type<{ tags: string[] }>(),
+		}));
+		const posts = pgTable('jo_kinds_posts', (t) => ({
+			id: t.integer('id').primaryKey(),
+			authorId: t.integer('author_id'),
+			title: t.text('title').notNull(),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+		await createJsonObjectTables(db, users, posts);
+		await db.insert(users).values(jsonObjectUsers);
+		await db.insert(posts).values(jsonObjectPosts);
+
+		const res = await db.select({
+			id: users.id,
+			object: sql.jsonObject({
+				id: users.id,
+				name: users.name,
+				bio: users.bio,
+				createdAt: users.createdAt,
+				meta: users.meta,
+				upperName: sql<string>`upper(${users.name})`.as('upper_name'),
+				doubleId: sql`${users.id} * 2`.mapWith(Number),
+				mappedCreatedAt: sql`${users.createdAt}`.mapWith(users.createdAt),
+				postCount: db.select({ count: count().as('count') }).from(posts).where(eq(posts.authorId, users.id)).as(
+					'post_count',
+				),
+				nested: sql.jsonObject({
+					createdAt: users.createdAt,
+					deeper: sql.jsonObject({ name: users.name, meta: users.meta }),
+				}),
+			}),
+			aliased: sql.jsonObject({ name: users.name, createdAt: users.createdAt }).as('aliased'),
+			table: sql.jsonObject(users),
+		}).from(users).orderBy(users.id);
+
+		expectTypeOf(res).toEqualTypeOf<{
+			id: number;
+			object: {
+				id: number;
+				name: string;
+				bio: string | null;
+				createdAt: Date;
+				meta: { tags: string[] } | null;
+				upperName: string;
+				doubleId: number;
+				mappedCreatedAt: Date;
+				postCount: number | null;
+				nested: {
+					createdAt: Date;
+					deeper: { name: string; meta: { tags: string[] } | null };
+				};
+			};
+			aliased: { name: string; createdAt: Date };
+			table: {
+				id: number;
+				name: string;
+				bio: string | null;
+				createdAt: Date;
+				meta: { tags: string[] } | null;
+			};
+		}[]>();
+
+		expect(res).toStrictEqual([{
+			id: 1,
+			object: {
+				id: 1,
+				name: 'First',
+				bio: null,
+				createdAt: mappersDate,
+				meta: { tags: ['a', 'b'] },
+				upperName: 'FIRST',
+				doubleId: 2,
+				mappedCreatedAt: mappersDate,
+				postCount: 2,
+				nested: {
+					createdAt: mappersDate,
+					deeper: { name: 'First', meta: { tags: ['a', 'b'] } },
+				},
+			},
+			aliased: { name: 'First', createdAt: mappersDate },
+			table: jsonObjectUsers[0]!,
+		}, {
+			id: 2,
+			object: {
+				id: 2,
+				name: 'Second',
+				bio: 'About',
+				createdAt: mappersDate,
+				meta: null,
+				upperName: 'SECOND',
+				doubleId: 4,
+				mappedCreatedAt: mappersDate,
+				postCount: 0,
+				nested: {
+					createdAt: mappersDate,
+					deeper: { name: 'Second', meta: null },
+				},
+			},
+			aliased: { name: 'Second', createdAt: mappersDate },
+			table: jsonObjectUsers[1]!,
+		}]);
+
+		const empty = await db.select({
+			empty: sql.jsonObject({}),
+			nested: sql.jsonObject({ empty: sql.jsonObject({}) }),
+			inArray: sql.jsonArray(sql.jsonObject({})),
+		}).from(users).where(eq(users.id, 1));
+
+		expectTypeOf(empty).toEqualTypeOf<{ empty: {}; nested: { empty: {} }; inArray: {}[] }[]>();
+		expect(empty).toStrictEqual([{ empty: {}, nested: { empty: {} }, inArray: [{}] }]);
+
+		// Aggregates in objects are computed over the query's groups
+		const aggregated = await db.select({
+			id: users.id,
+			stats: sql.jsonObject({ count: count(posts.id), titles: sql.jsonArray(posts.title) }),
+		}).from(users).leftJoin(posts, eq(posts.authorId, users.id)).groupBy(users.id).orderBy(users.id);
+
+		expectTypeOf(aggregated).toEqualTypeOf<{ id: number; stats: { count: number; titles: (string | null)[] } }[]>();
+		// Order of aggregated elements is up to the database
+		expect(aggregated.map((row) => ({ ...row, stats: { ...row.stats, titles: [...row.stats.titles].sort() } })))
+			.toStrictEqual([
+				{ id: 1, stats: { count: 2, titles: ['P1', 'P2'] } },
+				{ id: 2, stats: { count: 0, titles: [null] } },
+			]);
+
+		// Legacy custom column JSON api, used both directly and as a decoder of an expression
+		const customText = customType<{ data: string; driverData: string; jsonData: string }>({
+			dataType: () => 'text',
+			forJsonSelect: (identifier, sql) => sql`upper(${identifier})`,
+			fromJson: (value) => `json:${value}`,
+		});
+		const customs = pgTable('jo_kinds_custom', { value: customText('value').notNull() });
+
+		await db.execute(sql`drop table if exists ${customs}`);
+		await db.execute(sql`create table ${customs} (value text not null)`);
+		await db.insert(customs).values({ value: 'nick' });
+
+		const customRes = await db.select({
+			plain: customs.value,
+			object: sql.jsonObject({
+				direct: customs.value,
+				mapped: sql`${customs.value}`.mapWith(customs.value),
+			}),
+		}).from(customs);
+
+		expectTypeOf(customRes).toEqualTypeOf<{ plain: string; object: { direct: string; mapped: string } }[]>();
+		expect(customRes).toStrictEqual([{ plain: 'nick', object: { direct: 'json:NICK', mapped: 'json:NICK' } }]);
+	});
+
+	test(`Mappers - JsonObject: join nullability${jit ? ' - Jit mappers' : ''}`, async () => {
+		const users = pgTable('jo_joins_users', (t) => ({
+			id: t.integer('id').primaryKey(),
+			name: t.text('name').notNull(),
+			bio: t.text('bio'),
+			createdAt: t.timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+			meta: t.jsonb('meta').$type<{ tags: string[] }>(),
+		}));
+		const posts = pgTable('jo_joins_posts', (t) => ({
+			id: t.integer('id').primaryKey(),
+			authorId: t.integer('author_id'),
+			title: t.text('title').notNull(),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+		await createJsonObjectTables(db, users, posts);
+		await db.insert(users).values(jsonObjectUsers);
+		await db.insert(posts).values(jsonObjectPosts);
+
+		const left = await db.select({
+			post: sql.jsonObject({ id: posts.id, title: posts.title }),
+			author: sql.jsonObject({ id: users.id, name: users.name, bio: users.bio }),
+			aliased: sql.jsonObject({ name: users.name, createdAt: users.createdAt }).as('aliased'),
+		}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).orderBy(posts.id);
+
+		expectTypeOf(left).toEqualTypeOf<{
+			post: { id: number; title: string };
+			author: { id: number | null; name: string | null; bio: string | null };
+			aliased: { name: string | null; createdAt: Date | null };
+		}[]>();
+
+		expect(left).toStrictEqual([{
+			post: { id: 1, title: 'P1' },
+			author: { id: 1, name: 'First', bio: null },
+			aliased: { name: 'First', createdAt: mappersDate },
+		}, {
+			post: { id: 2, title: 'P2' },
+			author: { id: 1, name: 'First', bio: null },
+			aliased: { name: 'First', createdAt: mappersDate },
+		}, {
+			post: { id: 3, title: 'Orphan' },
+			author: { id: null, name: null, bio: null },
+			aliased: { name: null, createdAt: null },
+		}]);
+
+		const right = await db.select({
+			post: sql.jsonObject({ id: posts.id, title: posts.title }),
+			author: sql.jsonObject({ id: users.id, name: users.name }),
+		}).from(posts).rightJoin(users, eq(users.id, posts.authorId)).orderBy(users.id, posts.id);
+
+		expectTypeOf(right).toEqualTypeOf<{
+			post: { id: number | null; title: string | null };
+			author: { id: number; name: string };
+		}[]>();
+
+		expect(right).toStrictEqual([{
+			post: { id: 1, title: 'P1' },
+			author: { id: 1, name: 'First' },
+		}, {
+			post: { id: 2, title: 'P2' },
+			author: { id: 1, name: 'First' },
+		}, {
+			post: { id: null, title: null },
+			author: { id: 2, name: 'Second' },
+		}]);
+
+		const inner = await db.select({
+			post: sql.jsonObject({ title: posts.title }),
+			author: sql.jsonObject({ name: users.name }),
+		}).from(posts).innerJoin(users, eq(users.id, posts.authorId)).orderBy(posts.id);
+
+		expectTypeOf(inner).toEqualTypeOf<{
+			post: { title: string };
+			author: { name: string };
+		}[]>();
+
+		expect(inner).toStrictEqual([
+			{ post: { title: 'P1' }, author: { name: 'First' } },
+			{ post: { title: 'P2' }, author: { name: 'First' } },
+		]);
+
+		const full = await db.select({
+			post: sql.jsonObject({ title: posts.title }),
+			author: sql.jsonObject({ name: users.name }),
+		}).from(posts).fullJoin(users, eq(users.id, posts.authorId)).orderBy(posts.id, users.id);
+
+		expectTypeOf(full).toEqualTypeOf<{
+			post: { title: string | null };
+			author: { name: string | null };
+		}[]>();
+
+		expect(full).toStrictEqual([
+			{ post: { title: 'P1' }, author: { name: 'First' } },
+			{ post: { title: 'P2' }, author: { name: 'First' } },
+			{ post: { title: 'Orphan' }, author: { name: null } },
+			{ post: { title: null }, author: { name: 'Second' } },
+		]);
+	});
+
+	test(`Mappers - JsonObject: automatic selection${jit ? ' - Jit mappers' : ''}`, async () => {
+		const users = pgTable('jo_auto_users', (t) => ({
+			id: t.integer('id').primaryKey(),
+			name: t.text('name').notNull(),
+			bio: t.text('bio'),
+			createdAt: t.timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+			meta: t.jsonb('meta').$type<{ tags: string[] }>(),
+		}));
+		const posts = pgTable('jo_auto_posts', (t) => ({
+			id: t.integer('id').primaryKey(),
+			authorId: t.integer('author_id'),
+			title: t.text('title').notNull(),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+		await createJsonObjectTables(db, users, posts);
+		await db.insert(users).values(jsonObjectUsers);
+		await db.insert(posts).values(jsonObjectPosts);
+
+		const sq = db.select({
+			id: users.id,
+			profile: sql.jsonObject({ name: users.name, createdAt: users.createdAt, meta: users.meta }).as('profile'),
+		}).from(users).as('sq');
+
+		const fromSubquery = await db.select().from(sq).orderBy(sq.id);
+
+		expectTypeOf(fromSubquery).toEqualTypeOf<{
+			id: number;
+			profile: { name: string; createdAt: Date; meta: { tags: string[] } | null };
+		}[]>();
+
+		expect(fromSubquery).toStrictEqual([
+			{ id: 1, profile: { name: 'First', createdAt: mappersDate, meta: { tags: ['a', 'b'] } } },
+			{ id: 2, profile: { name: 'Second', createdAt: mappersDate, meta: null } },
+		]);
+
+		const joined = await db.select().from(posts).leftJoin(sq, eq(sq.id, posts.authorId)).orderBy(posts.id);
+
+		expectTypeOf(joined).toEqualTypeOf<{
+			jo_auto_posts: { id: number; authorId: number | null; title: string };
+			sq: {
+				id: number;
+				profile: { name: string; createdAt: Date; meta: { tags: string[] } | null };
+			} | null;
+		}[]>();
+
+		expect(joined).toStrictEqual([{
+			jo_auto_posts: jsonObjectPosts[0]!,
+			sq: { id: 1, profile: { name: 'First', createdAt: mappersDate, meta: { tags: ['a', 'b'] } } },
+		}, {
+			jo_auto_posts: jsonObjectPosts[1]!,
+			sq: { id: 1, profile: { name: 'First', createdAt: mappersDate, meta: { tags: ['a', 'b'] } } },
+		}, {
+			jo_auto_posts: jsonObjectPosts[2]!,
+			sq: null,
+		}]);
+	});
+
+	// https://github.com/drizzle-team/drizzle-orm/issues/1421
+	test(`Mappers: SQL fields of joined subquery are nullable with it${jit ? ' - Jit mappers' : ''}`, async () => {
+		const users = pgTable('sql_null_users', (t) => ({
+			id: t.integer('id').primaryKey(),
+			name: t.text('name').notNull(),
+			bio: t.text('bio'),
+			createdAt: t.timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+			meta: t.jsonb('meta').$type<{ tags: string[] }>(),
+		}));
+		const posts = pgTable('sql_null_posts', (t) => ({
+			id: t.integer('id').primaryKey(),
+			authorId: t.integer('author_id'),
+			title: t.text('title').notNull(),
+		}));
+		const view = pgView('sql_null_view').as((qb) =>
+			qb.select({
+				id: users.id,
+				upper: sql<string>`upper(${users.name})`.as('upper'),
+				group: { upper: sql<string>`upper(${users.name})`.as('group_upper') },
+				object: sql.jsonObject({ upper: sql<string>`upper(${users.name})`.as('upper') }).as('object'),
+			}).from(users)
+		);
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+		await db.execute(sql`drop view if exists ${view}`);
+		await createJsonObjectTables(db, users, posts);
+		await db.execute(sql`create view ${view} as ${getViewConfig(view).query}`);
+		await db.insert(users).values(jsonObjectUsers);
+		await db.insert(posts).values(jsonObjectPosts);
+
+		const sq = db.select({
+			id: users.id,
+			upper: sql<string>`upper(${users.name})`.as('upper'),
+			mapped: sql`${users.id}`.mapWith(Number).as('mapped'),
+			group: { upper: sql<string>`upper(${users.name})`.as('group_upper') },
+		}).from(users).as('sq');
+
+		const left = await db.select({
+			title: posts.title,
+			upper: sq.upper,
+			mapped: sq.mapped,
+			group: sq.group,
+			object: sql.jsonObject({ upper: sq.upper }),
+		}).from(posts).leftJoin(sq, eq(sq.id, posts.authorId)).orderBy(posts.id);
+
+		expectTypeOf(left).toEqualTypeOf<{
+			title: string;
+			upper: string | null;
+			mapped: number | null;
+			group: { upper: string } | null;
+			object: { upper: string | null };
+		}[]>();
+
+		const first = { upper: 'FIRST', mapped: 1, group: { upper: 'FIRST' }, object: { upper: 'FIRST' } };
+		expect(left).toStrictEqual([
+			{ title: 'P1', ...first },
+			{ title: 'P2', ...first },
+			{ title: 'Orphan', upper: null, mapped: null, group: null, object: { upper: null } },
+		]);
+
+		// Fields reselected by another subquery keep their nullability
+		const reselected = db.select({ id: posts.id, upper: sq.upper, group: sq.group }).from(posts).leftJoin(
+			sq,
+			eq(sq.id, posts.authorId),
+		).as('reselected');
+
+		const fromReselected = await db.select().from(reselected).orderBy(reselected.id);
+
+		expectTypeOf(fromReselected).toEqualTypeOf<
+			{ id: number; upper: string | null; group: { upper: string | null } }[]
+		>();
+		expect(fromReselected).toStrictEqual([
+			{ id: 1, upper: 'FIRST', group: { upper: 'FIRST' } },
+			{ id: 2, upper: 'FIRST', group: { upper: 'FIRST' } },
+			{ id: 3, upper: null, group: { upper: null } },
+		]);
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/6703
+		// Fields of aliased views are referenced through the alias
+		const aliasedView = alias(view, 'aliased_view');
+		const fromAliasedView = await db.select({
+			title: posts.title,
+			upper: aliasedView.upper,
+			group: aliasedView.group,
+			object: aliasedView.object,
+		}).from(posts).leftJoin(aliasedView, eq(aliasedView.id, posts.authorId)).orderBy(posts.id);
+
+		expectTypeOf(fromAliasedView).toEqualTypeOf<{
+			title: string;
+			upper: string | null;
+			group: { upper: string } | null;
+			object: { upper: string } | null;
+		}[]>();
+		const viewFirst = { upper: 'FIRST', group: { upper: 'FIRST' }, object: { upper: 'FIRST' } };
+		expect(fromAliasedView).toStrictEqual([
+			{ title: 'P1', ...viewFirst },
+			{ title: 'P2', ...viewFirst },
+			{ title: 'Orphan', upper: null, group: null, object: null },
+		]);
+	});
+
+	test(`Mappers: nullability of nested selections${jit ? ' - Jit mappers' : ''}`, async () => {
+		const users = pgTable('nest_users', (t) => ({
+			id: t.integer('id').primaryKey(),
+			name: t.text('name').notNull(),
+			bio: t.text('bio'),
+			createdAt: t.timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+			meta: t.jsonb('meta').$type<{ tags: string[] }>(),
+		}));
+		const posts = pgTable('nest_posts', (t) => ({
+			id: t.integer('id').primaryKey(),
+			authorId: t.integer('author_id'),
+			title: t.text('title').notNull(),
+		}));
+		const view = pgView('nest_view').as((qb) =>
+			qb.select({
+				id: posts.id,
+				post: { title: posts.title },
+				author: { name: users.name, bio: users.bio },
+				computed: { upper: sql<string>`upper(${posts.title})`.as('ns_upper') },
+			}).from(posts).leftJoin(users, eq(users.id, posts.authorId))
+		);
+		const jsonView = pgView('nest_json_view').as((qb) =>
+			qb.select({
+				id: posts.id,
+				post: { title: posts.title, meta: sql.jsonObject({ id: posts.id, title: posts.title }).as('ns_meta') },
+				author: { name: users.name, profile: sql.jsonObject({ name: users.name, bio: users.bio }).as('ns_profile') },
+			}).from(posts).leftJoin(users, eq(users.id, posts.authorId))
+		);
+		const deepView = pgView('nest_deep_view').as((qb) => {
+			const base = qb.select({ baseId: sql<number>`${posts.id}`.mapWith(Number).as('base_id') }).from(posts).as('base');
+			const sq = qb.select({
+				id: posts.id,
+				post: { title: posts.title },
+				author: { name: users.name, bio: users.bio },
+				computed: { upper: sql<string>`upper(${posts.title})`.as('ns_upper') },
+			}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).as('sq');
+
+			return qb.select().from(base).leftJoin(sq, eq(sq.id, sql`${base.baseId} + 1`));
+		});
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+		await db.execute(sql`drop view if exists ${view}`);
+		await db.execute(sql`drop view if exists ${jsonView}`);
+		await db.execute(sql`drop view if exists ${deepView}`);
+		await createJsonObjectTables(db, users, posts);
+		await db.execute(sql`create view ${view} as ${getViewConfig(view).query}`);
+		await db.execute(sql`create view ${jsonView} as ${getViewConfig(jsonView).query}`);
+		await db.execute(sql`create view ${deepView} as ${getViewConfig(deepView).query}`);
+		await db.insert(users).values(jsonObjectUsers);
+		await db.insert(posts).values(jsonObjectPosts);
+
+		// Groups of plain selects are nullable as a whole when their source-bound fields come from one outer-joined table
+		const plain = await db.select({
+			post: { id: posts.id, title: posts.title },
+			author: { name: users.name, bio: users.bio },
+			mixed: { title: posts.title, name: users.name },
+			computed: { upper: sql<string>`upper(${posts.title})` },
+			aliased: { upper: sql<string>`upper(${posts.title})`.as('ns_upper') },
+			// in-place `sql` is assumed to belong to group's source - with data on a join miss it's a mistake in the query,
+			// such row is passed through as is
+			authorComputed: { name: users.name, upper: sql<string>`upper(${posts.title})` },
+			// in-place `sql` that is `null` together with joined columns nullifies the group
+			authorNullable: { name: users.name, upper: sql<string | null>`upper(${users.name})` },
+		}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).orderBy(posts.id);
+
+		expectTypeOf(plain).toEqualTypeOf<{
+			post: { id: number; title: string };
+			author: { name: string; bio: string | null } | null;
+			mixed: { title: string; name: string | null };
+			computed: { upper: string };
+			aliased: { upper: string };
+			authorComputed: { name: string; upper: string } | null;
+			authorNullable: { name: string; upper: string | null } | null;
+		}[]>();
+		// rows passed through as is contradict the result type
+		expect<unknown>(plain).toStrictEqual([{
+			post: { id: 1, title: 'P1' },
+			author: { name: 'First', bio: null },
+			mixed: { title: 'P1', name: 'First' },
+			computed: { upper: 'P1' },
+			aliased: { upper: 'P1' },
+			authorComputed: { name: 'First', upper: 'P1' },
+			authorNullable: { name: 'First', upper: 'FIRST' },
+		}, {
+			post: { id: 2, title: 'P2' },
+			author: { name: 'First', bio: null },
+			mixed: { title: 'P2', name: 'First' },
+			computed: { upper: 'P2' },
+			aliased: { upper: 'P2' },
+			authorComputed: { name: 'First', upper: 'P2' },
+			authorNullable: { name: 'First', upper: 'FIRST' },
+		}, {
+			post: { id: 3, title: 'Orphan' },
+			author: null,
+			mixed: { title: 'Orphan', name: null },
+			computed: { upper: 'ORPHAN' },
+			aliased: { upper: 'ORPHAN' },
+			authorComputed: { name: null, upper: 'ORPHAN' },
+			authorNullable: null,
+		}]);
+
+		const inner = await db.select({ post: { title: posts.title }, author: { name: users.name } }).from(posts).innerJoin(
+			users,
+			eq(users.id, posts.authorId),
+		).orderBy(posts.id);
+
+		expectTypeOf(inner).toEqualTypeOf<{ post: { title: string }; author: { name: string } }[]>();
+		expect(inner).toStrictEqual([
+			{ post: { title: 'P1' }, author: { name: 'First' } },
+			{ post: { title: 'P2' }, author: { name: 'First' } },
+		]);
+
+		const right = await db.select({ post: { title: posts.title }, author: { name: users.name } }).from(posts).rightJoin(
+			users,
+			eq(users.id, posts.authorId),
+		).orderBy(users.id, posts.id);
+
+		expectTypeOf(right).toEqualTypeOf<{ post: { title: string } | null; author: { name: string } }[]>();
+		expect(right).toStrictEqual([
+			{ post: { title: 'P1' }, author: { name: 'First' } },
+			{ post: { title: 'P2' }, author: { name: 'First' } },
+			{ post: null, author: { name: 'Second' } },
+		]);
+
+		type NestedRow = {
+			id: number;
+			post: { title: string };
+			author: { name: string | null; bio: string | null };
+			computed: { upper: string };
+		};
+		const first: NestedRow = {
+			id: 1,
+			post: { title: 'P1' },
+			author: { name: 'First', bio: null },
+			computed: { upper: 'P1' },
+		};
+		const second: NestedRow = {
+			id: 2,
+			post: { title: 'P2' },
+			author: { name: 'First', bio: null },
+			computed: { upper: 'P2' },
+		};
+		const orphan: NestedRow = {
+			id: 3,
+			post: { title: 'Orphan' },
+			author: { name: null, bio: null },
+			computed: { upper: 'ORPHAN' },
+		};
+		const rows = [first, second, orphan];
+		// Groups projected from a source outer-joined to `posts` by `id + 1`: matched with inner match, matched with inner miss, missed
+		const matched = { author: { name: 'First', bio: null }, computed: { upper: 'P2' } };
+		const innerMiss = { author: null, computed: { upper: 'ORPHAN' } };
+		const missed = { author: null, computed: null };
+		const projected = [matched, innerMiss, missed];
+		const base = db.select({ id: posts.id }).from(posts).as('base');
+
+		// Groups nested inside a subquery aren't nullable as a whole when it's selected
+		const sq = db.select({
+			id: posts.id,
+			post: { title: posts.title },
+			author: { name: users.name, bio: users.bio },
+			computed: { upper: sql<string>`upper(${posts.title})`.as('ns_upper') },
+		}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).as('sq');
+
+		const fromSq = await db.select().from(sq).orderBy(sq.id);
+
+		expectTypeOf(fromSq).toEqualTypeOf<NestedRow[]>();
+		expect(fromSq).toStrictEqual(rows);
+
+		const joinedSq = await db.select().from(base).leftJoin(sq, eq(sq.id, sql`${base.id} + 1`)).orderBy(base.id);
+
+		expectTypeOf(joinedSq).toEqualTypeOf<{ base: { id: number }; sq: NestedRow | null }[]>();
+		expect(joinedSq).toStrictEqual([
+			{ base: { id: 1 }, sq: second },
+			{ base: { id: 2 }, sq: orphan },
+			{ base: { id: 3 }, sq: null },
+		]);
+
+		// Groups projected from an outer-joined subquery are nullable with it - in-place `sql` with data on a miss is passed through as is
+		const sqGroups = await db.select({
+			post: sq.post,
+			author: sq.author,
+			computed: sq.computed,
+			mixed: { title: posts.title, name: sq.author.name },
+			withSql: { title: sq.post.title, label: sql<string>`'label'` },
+		}).from(posts).leftJoin(sq, eq(sq.id, sql`${posts.id} + 1`)).orderBy(posts.id);
+
+		expectTypeOf(sqGroups).toEqualTypeOf<{
+			post: { title: string } | null;
+			author: { name: string | null; bio: string | null } | null;
+			computed: { upper: string } | null;
+			mixed: { title: string; name: string | null };
+			withSql: { title: string; label: string } | null;
+		}[]>();
+		// rows passed through as is contradict the result type
+		expect<unknown>(sqGroups).toStrictEqual([
+			{
+				post: { title: 'P2' },
+				...matched,
+				mixed: { title: 'P1', name: 'First' },
+				withSql: { title: 'P2', label: 'label' },
+			},
+			{
+				post: { title: 'Orphan' },
+				...innerMiss,
+				mixed: { title: 'P2', name: null },
+				withSql: { title: 'Orphan', label: 'label' },
+			},
+			{ post: null, ...missed, mixed: { title: 'Orphan', name: null }, withSql: { title: null, label: 'label' } },
+		]);
+
+		const innerSqGroups = await db.select({ author: sq.author, computed: sq.computed }).from(posts).innerJoin(
+			sq,
+			eq(sq.id, sql`${posts.id} + 1`),
+		).orderBy(posts.id);
+
+		expectTypeOf(innerSqGroups).toEqualTypeOf<
+			{ author: { name: string | null; bio: string | null }; computed: { upper: string } }[]
+		>();
+		expect(innerSqGroups).toStrictEqual([
+			{ author: { name: 'First', bio: null }, computed: { upper: 'P2' } },
+			{ author: { name: null, bio: null }, computed: { upper: 'ORPHAN' } },
+		]);
+
+		// Groups reselected by another subquery keep nullability per field
+		const reselected = db.select({ id: posts.id, author: sq.author, computed: sq.computed }).from(posts).leftJoin(
+			sq,
+			eq(sq.id, sql`${posts.id} + 1`),
+		).as('reselected');
+
+		const fromReselected = await db.select().from(reselected).orderBy(reselected.id);
+
+		expectTypeOf(fromReselected).toEqualTypeOf<
+			{ id: number; author: { name: string | null; bio: string | null }; computed: { upper: string | null } }[]
+		>();
+		expect(fromReselected).toStrictEqual([
+			{ id: 1, author: { name: 'First', bio: null }, computed: { upper: 'P2' } },
+			{ id: 2, author: { name: null, bio: null }, computed: { upper: 'ORPHAN' } },
+			{ id: 3, author: { name: null, bio: null }, computed: { upper: null } },
+		]);
+
+		// CTEs
+		const cte = db.$with('cte').as(
+			db.select({
+				id: posts.id,
+				post: { title: posts.title },
+				author: { name: users.name, bio: users.bio },
+				computed: { upper: sql<string>`upper(${posts.title})`.as('ns_upper') },
+			}).from(posts).leftJoin(users, eq(users.id, posts.authorId)),
+		);
+
+		const fromCte = await db.with(cte).select().from(cte).orderBy(cte.id);
+
+		expectTypeOf(fromCte).toEqualTypeOf<NestedRow[]>();
+		expect(fromCte).toStrictEqual(rows);
+
+		const cteGroups = await db.with(cte).select({ author: cte.author, computed: cte.computed }).from(posts).leftJoin(
+			cte,
+			eq(cte.id, sql`${posts.id} + 1`),
+		).orderBy(posts.id);
+
+		expectTypeOf(cteGroups).toEqualTypeOf<
+			{ author: { name: string | null; bio: string | null } | null; computed: { upper: string } | null }[]
+		>();
+		expect(cteGroups).toStrictEqual(projected);
+
+		// Views
+		const fromView = await db.select().from(view).orderBy(view.id);
+
+		expectTypeOf(fromView).toEqualTypeOf<NestedRow[]>();
+		expect(fromView).toStrictEqual(rows);
+
+		const aliasedView = alias(view, 'nested_view');
+		const joinedView = await db.select().from(base).leftJoin(aliasedView, eq(aliasedView.id, sql`${base.id} + 1`))
+			.orderBy(
+				base.id,
+			);
+
+		expectTypeOf(joinedView).toEqualTypeOf<{ base: { id: number }; nested_view: NestedRow | null }[]>();
+		expect(joinedView).toStrictEqual([
+			{ base: { id: 1 }, nested_view: second },
+			{ base: { id: 2 }, nested_view: orphan },
+			{ base: { id: 3 }, nested_view: null },
+		]);
+
+		const viewGroups = await db.select({ author: view.author, computed: view.computed }).from(posts).leftJoin(
+			view,
+			eq(view.id, sql`${posts.id} + 1`),
+		).orderBy(posts.id);
+		const aliasedViewGroups = await db.select({ author: aliasedView.author, computed: aliasedView.computed }).from(
+			posts,
+		)
+			.leftJoin(aliasedView, eq(aliasedView.id, sql`${posts.id} + 1`)).orderBy(posts.id);
+
+		expectTypeOf(viewGroups).toEqualTypeOf<
+			{ author: { name: string | null; bio: string | null } | null; computed: { upper: string } | null }[]
+		>();
+		expectTypeOf(aliasedViewGroups).toEqualTypeOf<typeof viewGroups>();
+		expect(viewGroups).toStrictEqual(projected);
+		expect(aliasedViewGroups).toStrictEqual(projected);
+
+		// JSON fields in groups - in-place ones return objects of `null`s on a miss, so their groups are never `null` as a whole,
+		// fields are nullable with their sources; ones from an outer-joined source are nullable with it
+		const plainJson = await db.select({
+			author: { name: users.name, profile: sql.jsonObject({ name: users.name, bio: users.bio }) },
+		}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).orderBy(posts.id);
+
+		expectTypeOf(plainJson).toEqualTypeOf<
+			{ author: { name: string | null; profile: { name: string | null; bio: string | null } } }[]
+		>();
+		expect(plainJson).toStrictEqual([
+			{ author: { name: 'First', profile: { name: 'First', bio: null } } },
+			{ author: { name: 'First', profile: { name: 'First', bio: null } } },
+			{ author: { name: null, profile: { name: null, bio: null } } },
+		]);
+
+		type JsonGroups = {
+			post: { title: string; meta: { id: number; title: string } } | null;
+			author: { name: string | null; profile: { name: string | null; bio: string | null } } | null;
+			profile: { name: string | null; bio: string | null } | null;
+			withJson: { title: string | null; extra: { id: number } };
+		};
+		// Same order as `projected`: matched with inner match, matched with inner miss, missed - `withJson` with in-place `extra` is never `null`
+		const jsonProjected = [{
+			post: { title: 'P2', meta: { id: 2, title: 'P2' } },
+			author: { name: 'First', profile: { name: 'First', bio: null } },
+			profile: { name: 'First', bio: null },
+			withJson: { title: 'P2', extra: { id: 1 } },
+		}, {
+			post: { title: 'Orphan', meta: { id: 3, title: 'Orphan' } },
+			author: { name: null, profile: { name: null, bio: null } },
+			profile: { name: null, bio: null },
+			withJson: { title: 'Orphan', extra: { id: 2 } },
+		}, {
+			post: null,
+			author: null,
+			profile: null,
+			withJson: { title: null, extra: { id: 3 } },
+		}];
+
+		const jsonSq = db.select({
+			id: posts.id,
+			post: { title: posts.title, meta: sql.jsonObject({ id: posts.id, title: posts.title }).as('ns_meta') },
+			author: { name: users.name, profile: sql.jsonObject({ name: users.name, bio: users.bio }).as('ns_profile') },
+		}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).as('json_sq');
+		const sqJsonGroups = await db.select({
+			post: jsonSq.post,
+			author: jsonSq.author,
+			profile: jsonSq.author.profile,
+			withJson: { title: jsonSq.post.title, extra: sql.jsonObject({ id: posts.id }) },
+		}).from(posts).leftJoin(jsonSq, eq(jsonSq.id, sql`${posts.id} + 1`)).orderBy(posts.id);
+
+		expectTypeOf(sqJsonGroups).toEqualTypeOf<JsonGroups[]>();
+		expect(sqJsonGroups).toStrictEqual(jsonProjected);
+
+		const viewJsonGroups = await db.select({
+			post: jsonView.post,
+			author: jsonView.author,
+			profile: jsonView.author.profile,
+			withJson: { title: jsonView.post.title, extra: sql.jsonObject({ id: posts.id }) },
+		}).from(posts).leftJoin(jsonView, eq(jsonView.id, sql`${posts.id} + 1`)).orderBy(posts.id);
+		const aliasedJsonView = alias(jsonView, 'nested_json_view');
+		const aliasedViewJsonGroups = await db.select({
+			post: aliasedJsonView.post,
+			author: aliasedJsonView.author,
+			profile: aliasedJsonView.author.profile,
+			withJson: { title: aliasedJsonView.post.title, extra: sql.jsonObject({ id: posts.id }) },
+		}).from(posts).leftJoin(aliasedJsonView, eq(aliasedJsonView.id, sql`${posts.id} + 1`)).orderBy(posts.id);
+
+		expectTypeOf(viewJsonGroups).toEqualTypeOf<JsonGroups[]>();
+		expectTypeOf(aliasedViewJsonGroups).toEqualTypeOf<JsonGroups[]>();
+		expect(viewJsonGroups).toStrictEqual(jsonProjected);
+		expect(aliasedViewJsonGroups).toStrictEqual(jsonProjected);
+
+		// Deeply nested selections - selecting a joined subquery as a whole nests its groups in a group keyed by its alias,
+		// inference and mapping support any depth, explicit selections are one level deep
+		type DeepRow = {
+			id: number | null;
+			post: { title: string | null };
+			author: { name: string | null; bio: string | null };
+			computed: { upper: string | null };
+		};
+		type DeepOuterRow = { base: { baseId: number }; sq: DeepRow };
+		type DeepGroups = {
+			post: { title: string | null } | null;
+			author: { name: string | null; bio: string | null } | null;
+			title: string | null;
+			mixed: { title: string; sqTitle: string | null };
+		};
+		const deepMissed: DeepRow = {
+			id: null,
+			post: { title: null },
+			author: { name: null, bio: null },
+			computed: { upper: null },
+		};
+		const deepRows: DeepOuterRow[] = [
+			{ base: { baseId: 1 }, sq: second },
+			{ base: { baseId: 2 }, sq: orphan },
+			{ base: { baseId: 3 }, sq: deepMissed },
+		];
+		// Same order as `projected`: matched with inner match, matched with inner miss, missed
+		const deepProjected: DeepGroups[] = [
+			{ post: { title: 'Orphan' }, author: null, title: 'Orphan', mixed: { title: 'P1', sqTitle: 'Orphan' } },
+			{ post: null, author: null, title: null, mixed: { title: 'P2', sqTitle: null } },
+			{ post: null, author: null, title: null, mixed: { title: 'Orphan', sqTitle: null } },
+		];
+		const outerPosts = alias(posts, 'outer_posts');
+		const deepBase = db.select({ baseId: sql<number>`${posts.id}`.mapWith(Number).as('base_id') }).from(posts).as(
+			'base',
+		);
+
+		const outer = db.select().from(deepBase).leftJoin(sq, eq(sq.id, sql`${deepBase.baseId} + 1`)).as('outer');
+		const fromOuter = await db.select().from(outer).orderBy(outer.base.baseId);
+
+		expectTypeOf(fromOuter).toEqualTypeOf<DeepOuterRow[]>();
+		expect(fromOuter).toStrictEqual(deepRows);
+
+		const joinedOuter = await db.select().from(outerPosts).leftJoin(
+			outer,
+			eq(outer.base.baseId, sql`${outerPosts.id} + 1`),
+		)
+			.orderBy(outerPosts.id);
+
+		expectTypeOf(joinedOuter).toEqualTypeOf<{ outer_posts: typeof posts.$inferSelect; outer: DeepOuterRow | null }[]>();
+		expect(joinedOuter).toStrictEqual([
+			{ outer_posts: { id: 1, authorId: 1, title: 'P1' }, outer: { base: { baseId: 2 }, sq: orphan } },
+			{ outer_posts: { id: 2, authorId: 1, title: 'P2' }, outer: { base: { baseId: 3 }, sq: deepMissed } },
+			{ outer_posts: { id: 3, authorId: null, title: 'Orphan' }, outer: null },
+		]);
+
+		const outerGroups = await db.select({
+			post: outer.sq.post,
+			author: outer.sq.author,
+			title: outer.sq.post.title,
+			mixed: { title: outerPosts.title, sqTitle: outer.sq.post.title },
+		}).from(outerPosts).leftJoin(outer, eq(outer.base.baseId, sql`${outerPosts.id} + 1`)).orderBy(outerPosts.id);
+
+		expectTypeOf(outerGroups).toEqualTypeOf<DeepGroups[]>();
+		expect(outerGroups).toStrictEqual(deepProjected);
+
+		// One more level
+		const top = db.select({ topId: sql<number>`${posts.id}`.mapWith(Number).as('top_id') }).from(posts).as('top');
+		const outer2 = db.select().from(top).leftJoin(outer, eq(outer.base.baseId, sql`${top.topId} + 1`)).as('outer2');
+		const fromOuter2 = await db.select().from(outer2).orderBy(outer2.top.topId);
+
+		expectTypeOf(fromOuter2).toEqualTypeOf<
+			{ top: { topId: number }; outer: { base: { baseId: number | null }; sq: DeepRow } }[]
+		>();
+		expect(fromOuter2).toStrictEqual([
+			{ top: { topId: 1 }, outer: { base: { baseId: 2 }, sq: orphan } },
+			{ top: { topId: 2 }, outer: { base: { baseId: 3 }, sq: deepMissed } },
+			{ top: { topId: 3 }, outer: { base: { baseId: null }, sq: deepMissed } },
+		]);
+
+		const outer2Groups = await db.select({
+			post: outer2.outer.sq.post,
+			author: outer2.outer.sq.author,
+			title: outer2.outer.sq.post.title,
+			mixed: { title: outerPosts.title, sqTitle: outer2.outer.sq.post.title },
+		}).from(outerPosts).leftJoin(outer2, eq(outer2.top.topId, outerPosts.id)).orderBy(outerPosts.id);
+
+		expectTypeOf(outer2Groups).toEqualTypeOf<DeepGroups[]>();
+		expect(outer2Groups).toStrictEqual(deepProjected);
+
+		const deepCte = db.$with('deep_cte').as(
+			db.select().from(deepBase).leftJoin(sq, eq(sq.id, sql`${deepBase.baseId} + 1`)),
+		);
+		const fromDeepCte = await db.with(deepCte).select().from(deepCte).orderBy(deepCte.base.baseId);
+
+		expectTypeOf(fromDeepCte).toEqualTypeOf<DeepOuterRow[]>();
+		expect(fromDeepCte).toStrictEqual(deepRows);
+
+		const cteDeepGroups = await db.with(deepCte).select({
+			post: deepCte.sq.post,
+			author: deepCte.sq.author,
+			title: deepCte.sq.post.title,
+			mixed: { title: outerPosts.title, sqTitle: deepCte.sq.post.title },
+		}).from(outerPosts).leftJoin(deepCte, eq(deepCte.base.baseId, sql`${outerPosts.id} + 1`)).orderBy(outerPosts.id);
+
+		expectTypeOf(cteDeepGroups).toEqualTypeOf<DeepGroups[]>();
+		expect(cteDeepGroups).toStrictEqual(deepProjected);
+
+		// JSON objects of deeply nested sources keep their nesting at any depth
+		const outerJson = await db.select({ object: sql.jsonObject(outer) }).from(outer).orderBy(outer.base.baseId);
+
+		expectTypeOf(outerJson).toEqualTypeOf<{ object: DeepOuterRow }[]>();
+		expect(outerJson).toStrictEqual(deepRows.map((object) => ({ object })));
+
+		const outer2Json = await db.select({ object: sql.jsonObject(outer2) }).from(outerPosts).leftJoin(
+			outer2,
+			eq(outer2.top.topId, sql`${outerPosts.id} + 2`),
+		).orderBy(outerPosts.id);
+
+		expectTypeOf(outer2Json).toEqualTypeOf<
+			{ object: { top: { topId: number | null }; outer: { base: { baseId: number | null }; sq: DeepRow } } }[]
+		>();
+		expect(outer2Json).toStrictEqual([
+			{ object: { top: { topId: 3 }, outer: { base: { baseId: null }, sq: deepMissed } } },
+			{ object: { top: { topId: null }, outer: { base: { baseId: null }, sq: deepMissed } } },
+			{ object: { top: { topId: null }, outer: { base: { baseId: null }, sq: deepMissed } } },
+		]);
+
+		const fromDeepView = await db.select().from(deepView).orderBy(deepView.base.baseId);
+
+		expectTypeOf(fromDeepView).toEqualTypeOf<DeepOuterRow[]>();
+		expect(fromDeepView).toStrictEqual(deepRows);
+
+		const aliasedDeepView = alias(deepView, 'nested_deep_view');
+		const joinedDeepView = await db.select().from(outerPosts).leftJoin(
+			aliasedDeepView,
+			eq(aliasedDeepView.base.baseId, sql`${outerPosts.id} + 1`),
+		).orderBy(outerPosts.id);
+
+		expectTypeOf(joinedDeepView).toEqualTypeOf<
+			{ outer_posts: typeof posts.$inferSelect; nested_deep_view: DeepOuterRow | null }[]
+		>();
+		expect(joinedDeepView).toStrictEqual([
+			{ outer_posts: { id: 1, authorId: 1, title: 'P1' }, nested_deep_view: { base: { baseId: 2 }, sq: orphan } },
+			{ outer_posts: { id: 2, authorId: 1, title: 'P2' }, nested_deep_view: { base: { baseId: 3 }, sq: deepMissed } },
+			{ outer_posts: { id: 3, authorId: null, title: 'Orphan' }, nested_deep_view: null },
+		]);
+
+		const deepViewGroups = await db.select({
+			post: deepView.sq.post,
+			author: deepView.sq.author,
+			title: deepView.sq.post.title,
+			mixed: { title: outerPosts.title, sqTitle: deepView.sq.post.title },
+		}).from(outerPosts).leftJoin(deepView, eq(deepView.base.baseId, sql`${outerPosts.id} + 1`)).orderBy(outerPosts.id);
+		const aliasedDeepViewGroups = await db.select({
+			post: aliasedDeepView.sq.post,
+			author: aliasedDeepView.sq.author,
+			title: aliasedDeepView.sq.post.title,
+			mixed: { title: outerPosts.title, sqTitle: aliasedDeepView.sq.post.title },
+		}).from(outerPosts).leftJoin(aliasedDeepView, eq(aliasedDeepView.base.baseId, sql`${outerPosts.id} + 1`)).orderBy(
+			outerPosts.id,
+		);
+
+		expectTypeOf(deepViewGroups).toEqualTypeOf<DeepGroups[]>();
+		expectTypeOf(aliasedDeepViewGroups).toEqualTypeOf<DeepGroups[]>();
+		expect(deepViewGroups).toStrictEqual(deepProjected);
+		expect(aliasedDeepViewGroups).toStrictEqual(deepProjected);
+
+		const viewJson = await db.select({ object: sql.jsonObject(aliasedDeepView) }).from(aliasedDeepView).orderBy(
+			aliasedDeepView.base.baseId,
+		);
+
+		expectTypeOf(viewJson).toEqualTypeOf<{ object: DeepOuterRow }[]>();
+		expect(viewJson).toStrictEqual(deepRows.map((object) => ({ object })));
+	});
+
+	test(`Mappers - JsonObject: selection from subquery${jit ? ' - Jit mappers' : ''}`, async () => {
+		const users = pgTable('jo_sq_users', (t) => ({
+			id: t.integer('id').primaryKey(),
+			name: t.text('name').notNull(),
+			bio: t.text('bio'),
+			createdAt: t.timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+			meta: t.jsonb('meta').$type<{ tags: string[] }>(),
+		}));
+		const posts = pgTable('jo_sq_posts', (t) => ({
+			id: t.integer('id').primaryKey(),
+			authorId: t.integer('author_id'),
+			title: t.text('title').notNull(),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+		await createJsonObjectTables(db, users, posts);
+		await db.insert(users).values(jsonObjectUsers);
+		await db.insert(posts).values(jsonObjectPosts);
+
+		const sq = db.select({
+			id: posts.id,
+			title: posts.title,
+			author: sql.jsonObject({ id: users.id, name: users.name, createdAt: users.createdAt }).as('author'),
+		}).from(posts).leftJoin(users, eq(users.id, posts.authorId)).as('sq');
+
+		const res = await db.select({
+			title: sq.title,
+			author: sq.author,
+			wrapped: sql.jsonObject({ title: sq.title, author: sq.author }),
+		}).from(sq).orderBy(sq.id);
+
+		expectTypeOf(res).toEqualTypeOf<{
+			title: string;
+			author: { id: number | null; name: string | null; createdAt: Date | null };
+			wrapped: {
+				title: string;
+				author: { id: number | null; name: string | null; createdAt: Date | null };
+			};
+		}[]>();
+
+		const first = { id: 1, name: 'First', createdAt: mappersDate };
+		const none = { id: null, name: null, createdAt: null };
+		expect(res).toStrictEqual([
+			{ title: 'P1', author: first, wrapped: { title: 'P1', author: first } },
+			{ title: 'P2', author: first, wrapped: { title: 'P2', author: first } },
+			{ title: 'Orphan', author: none, wrapped: { title: 'Orphan', author: none } },
+		]);
+
+		// Nested selections of subqueries become nested objects
+		const nestedSq = db.select({
+			id: users.id,
+			profile: { name: users.name, createdAt: users.createdAt, meta: users.meta },
+		}).from(users).as('nested_sq');
+
+		const nested = await db.select({
+			title: posts.title,
+			author: sql.jsonObject(nestedSq),
+			wrapped: sql.jsonObject({ author: sql.jsonObject(nestedSq) }),
+		}).from(posts).leftJoin(nestedSq, eq(nestedSq.id, posts.authorId)).orderBy(posts.id);
+
+		type NestedAuthor = {
+			id: number | null;
+			profile: { name: string | null; createdAt: Date | null; meta: { tags: string[] } | null };
+		};
+		expectTypeOf(nested).toEqualTypeOf<{ title: string; author: NestedAuthor; wrapped: { author: NestedAuthor } }[]>();
+
+		const nestedFirst = { id: 1, profile: { name: 'First', createdAt: mappersDate, meta: { tags: ['a', 'b'] } } };
+		const nestedNone = { id: null, profile: { name: null, createdAt: null, meta: null } };
+		expect(nested).toStrictEqual([
+			{ title: 'P1', author: nestedFirst, wrapped: { author: nestedFirst } },
+			{ title: 'P2', author: nestedFirst, wrapped: { author: nestedFirst } },
+			{ title: 'Orphan', author: nestedNone, wrapped: { author: nestedNone } },
+		]);
+
+		const unaliased = db.select({ object: sql.jsonObject({ id: users.id }) }).from(users).as('unaliased');
+		expect(() => unaliased.object).toThrowError(
+			'You tried to reference "object" field from a subquery, which is an un-aliased JSON object field. Please add an alias to the field using ".as(\'alias\')" method.',
+		);
+	});
+
+	test(`Mappers - JsonObject: selection from $with subquery${jit ? ' - Jit mappers' : ''}`, async () => {
+		const users = pgTable('jo_with_users', (t) => ({
+			id: t.integer('id').primaryKey(),
+			name: t.text('name').notNull(),
+			bio: t.text('bio'),
+			createdAt: t.timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+			meta: t.jsonb('meta').$type<{ tags: string[] }>(),
+		}));
+		const posts = pgTable('jo_with_posts', (t) => ({
+			id: t.integer('id').primaryKey(),
+			authorId: t.integer('author_id'),
+			title: t.text('title').notNull(),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+		await createJsonObjectTables(db, users, posts);
+		await db.insert(users).values(jsonObjectUsers);
+		await db.insert(posts).values(jsonObjectPosts);
+
+		const w = db.$with('w').as(
+			db.select({
+				id: users.id,
+				profile: sql.jsonObject({ name: users.name, meta: users.meta }).as('profile'),
+			}).from(users),
+		);
+
+		const all = await db.with(w).select().from(w).orderBy(w.id);
+
+		expectTypeOf(all).toEqualTypeOf<{
+			id: number;
+			profile: { name: string; meta: { tags: string[] } | null };
+		}[]>();
+
+		expect(all).toStrictEqual([
+			{ id: 1, profile: { name: 'First', meta: { tags: ['a', 'b'] } } },
+			{ id: 2, profile: { name: 'Second', meta: null } },
+		]);
+
+		const joined = await db.with(w).select({
+			title: posts.title,
+			profile: w.profile,
+			wrapped: sql.jsonObject({ title: posts.title, profile: w.profile }),
+		}).from(posts).leftJoin(w, eq(w.id, posts.authorId)).orderBy(posts.id);
+
+		expectTypeOf(joined).toEqualTypeOf<{
+			title: string;
+			profile: { name: string; meta: { tags: string[] } | null } | null;
+			wrapped: {
+				title: string;
+				profile: { name: string; meta: { tags: string[] } | null } | null;
+			};
+		}[]>();
+
+		const first = { name: 'First', meta: { tags: ['a', 'b'] } };
+		expect(joined).toStrictEqual([
+			{ title: 'P1', profile: first, wrapped: { title: 'P1', profile: first } },
+			{ title: 'P2', profile: first, wrapped: { title: 'P2', profile: first } },
+			{ title: 'Orphan', profile: null, wrapped: { title: 'Orphan', profile: null } },
+		]);
+	});
+
+	test(`Mappers - JsonObject: joined subquery${jit ? ' - Jit mappers' : ''}`, async () => {
+		const users = pgTable('jo_joined_sq_users', (t) => ({
+			id: t.integer('id').primaryKey(),
+			name: t.text('name').notNull(),
+			bio: t.text('bio'),
+			createdAt: t.timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+			meta: t.jsonb('meta').$type<{ tags: string[] }>(),
+		}));
+		const posts = pgTable('jo_joined_sq_posts', (t) => ({
+			id: t.integer('id').primaryKey(),
+			authorId: t.integer('author_id'),
+			title: t.text('title').notNull(),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+		await createJsonObjectTables(db, users, posts);
+		await db.insert(users).values(jsonObjectUsers);
+		await db.insert(posts).values(jsonObjectPosts);
+
+		const first = { id: 1, name: 'First', createdAt: mappersDate };
+
+		const sq = db.select({
+			id: users.id,
+			author: sql.jsonObject({ id: users.id, name: users.name, createdAt: users.createdAt }).as('author'),
+		}).from(users).as('sq');
+
+		const left = await db.select({
+			title: posts.title,
+			author: sq.author,
+			wrapped: sql.jsonObject({ title: posts.title, author: sq.author }),
+		}).from(posts).leftJoin(sq, eq(sq.id, posts.authorId)).orderBy(posts.id);
+
+		expectTypeOf(left).toEqualTypeOf<{
+			title: string;
+			author: { id: number; name: string; createdAt: Date } | null;
+			wrapped: { title: string; author: { id: number; name: string; createdAt: Date } | null };
+		}[]>();
+
+		expect(left).toStrictEqual([
+			{ title: 'P1', author: first, wrapped: { title: 'P1', author: first } },
+			{ title: 'P2', author: first, wrapped: { title: 'P2', author: first } },
+			{ title: 'Orphan', author: null, wrapped: { title: 'Orphan', author: null } },
+		]);
+
+		const inner = await db.select({
+			title: posts.title,
+			author: sq.author,
+		}).from(posts).innerJoin(sq, eq(sq.id, posts.authorId)).orderBy(posts.id);
+
+		expectTypeOf(inner).toEqualTypeOf<{
+			title: string;
+			author: { id: number; name: string; createdAt: Date };
+		}[]>();
+
+		expect(inner).toStrictEqual([
+			{ title: 'P1', author: first },
+			{ title: 'P2', author: first },
+		]);
+
+		const lateralSq = db.select({
+			author: sql.jsonObject({ id: users.id, name: users.name, createdAt: users.createdAt }).as('author'),
+		}).from(users).where(eq(users.id, posts.authorId)).as('lateral_sq');
+
+		const lateral = await db.select().from(posts).leftJoinLateral(lateralSq, sql`true`).orderBy(posts.id);
+
+		expectTypeOf(lateral).toEqualTypeOf<{
+			jo_joined_sq_posts: { id: number; authorId: number | null; title: string };
+			lateral_sq: { author: { id: number; name: string; createdAt: Date } } | null;
+		}[]>();
+
+		expect(lateral).toStrictEqual([
+			{ jo_joined_sq_posts: jsonObjectPosts[0]!, lateral_sq: { author: first } },
+			{ jo_joined_sq_posts: jsonObjectPosts[1]!, lateral_sq: { author: first } },
+			{ jo_joined_sq_posts: jsonObjectPosts[2]!, lateral_sq: null },
+		]);
+
+		const authorOf = db.select({
+			author: sql.jsonObject({ id: users.id, name: users.name, createdAt: users.createdAt }).as('author'),
+		}).from(users).where(eq(users.id, posts.authorId)).as('author');
+
+		const scalar = await db.select({
+			title: posts.title,
+			author: authorOf,
+			// JSON of correlated subquery embedded into JSON
+			wrapped: sql.jsonObject({ author: authorOf }),
+		}).from(posts).orderBy(posts.id);
+
+		expectTypeOf(scalar).toEqualTypeOf<{
+			title: string;
+			author: { id: number; name: string; createdAt: Date } | null;
+			wrapped: { author: { id: number; name: string; createdAt: Date } | null };
+		}[]>();
+
+		expect(scalar).toStrictEqual([
+			{ title: 'P1', author: first, wrapped: { author: first } },
+			{ title: 'P2', author: first, wrapped: { author: first } },
+			{ title: 'Orphan', author: null, wrapped: { author: null } },
+		]);
+
+		// Objects of joined subqueries are `null` as a whole when the join has no match
+		const nestedSq = db.select({
+			id: posts.id,
+			object: sql.jsonObject({ title: posts.title, author: sq.author }).as('object'),
+		}).from(posts).leftJoin(sq, eq(sq.id, posts.authorId)).as('nested_sq');
+
+		const nested = await db.select({ post: nestedSq.object }).from(nestedSq).orderBy(nestedSq.id);
+
+		expectTypeOf(nested).toEqualTypeOf<{
+			post: { title: string; author: { id: number; name: string; createdAt: Date } | null };
+		}[]>();
+
+		expect(nested).toStrictEqual([
+			{ post: { title: 'P1', author: first } },
+			{ post: { title: 'P2', author: first } },
+			{ post: { title: 'Orphan', author: null } },
+		]);
+
+		const reselectedSq = db.select({
+			id: posts.id,
+			author: sq.author,
+		}).from(posts).leftJoin(sq, eq(sq.id, posts.authorId)).as('reselected_sq');
+
+		const reselected = await db.select().from(reselectedSq).orderBy(reselectedSq.id);
+
+		expectTypeOf(reselected).toEqualTypeOf<{
+			id: number;
+			author: { id: number; name: string; createdAt: Date } | null;
+		}[]>();
+
+		expect(reselected).toStrictEqual([
+			{ id: 1, author: first },
+			{ id: 2, author: first },
+			{ id: 3, author: null },
+		]);
+
+		const stats = await db.select({
+			id: users.id,
+			wrapped: sql.jsonObject({
+				stats: db.select({ stats: sql.jsonObject({ count: count() }).as('stats') }).from(posts).where(
+					eq(posts.authorId, users.id),
+				).as('stats'),
+			}),
+		}).from(users).orderBy(users.id);
+
+		expectTypeOf(stats).toEqualTypeOf<{ id: number; wrapped: { stats: { count: number } | null } }[]>();
+
+		expect(stats).toStrictEqual([
+			{ id: 1, wrapped: { stats: { count: 2 } } },
+			{ id: 2, wrapped: { stats: { count: 0 } } },
+		]);
+
+		// Arrays in objects: aggregated by correlated subqueries, selected from subqueries and from joined subqueries
+		const correlatedArrays = await db.select({
+			id: users.id,
+			object: sql.jsonObject({
+				titles: db.select({ titles: sql.jsonArray(posts.title).as('titles') }).from(posts).where(
+					eq(posts.authorId, users.id),
+				).as('titles'),
+			}),
+		}).from(users).orderBy(users.id);
+
+		expectTypeOf(correlatedArrays).toEqualTypeOf<{ id: number; object: { titles: string[] | null } }[]>();
+		// Order of aggregated elements is up to the database
+		expect(
+			correlatedArrays.map((row) => ({
+				id: row.id,
+				object: { titles: row.object.titles && [...row.object.titles].sort() },
+			})),
+		)
+			.toStrictEqual([
+				{ id: 1, object: { titles: ['P1', 'P2'] } },
+				{ id: 2, object: { titles: [] } },
+			]);
+
+		const titlesSq = db.select({
+			id: users.id,
+			titles: sql.jsonArray(posts.title).as('titles'),
+		}).from(users).leftJoin(posts, eq(posts.authorId, users.id)).groupBy(users.id).as('titles_sq');
+
+		const storedArrays = await db.select({
+			id: titlesSq.id,
+			object: sql.jsonObject({ titles: titlesSq.titles }),
+		}).from(titlesSq).orderBy(titlesSq.id);
+
+		expectTypeOf(storedArrays).toEqualTypeOf<{ id: number; object: { titles: (string | null)[] } }[]>();
+		// Order of aggregated elements is up to the database
+		expect(storedArrays.map((row) => ({ id: row.id, object: { titles: [...row.object.titles].sort() } })))
+			.toStrictEqual([
+				{ id: 1, object: { titles: ['P1', 'P2'] } },
+				{ id: 2, object: { titles: [null] } },
+			]);
+
+		// Arrays of joined subqueries are `null` as a whole when the join has no match
+		const authorTitles = db.select({
+			authorId: posts.authorId,
+			array: sql.jsonArray(posts.title).as('array'),
+		}).from(posts).groupBy(posts.authorId).as('author_titles');
+
+		const joinedArrays = await db.select({
+			id: users.id,
+			object: sql.jsonObject({ titles: authorTitles.array }),
+		}).from(users).leftJoin(authorTitles, eq(authorTitles.authorId, users.id)).orderBy(users.id);
+
+		expectTypeOf(joinedArrays).toEqualTypeOf<{ id: number; object: { titles: string[] | null } }[]>();
+		expect(
+			joinedArrays.map((row) => ({
+				id: row.id,
+				object: { titles: row.object.titles && [...row.object.titles].sort() },
+			})),
+		)
+			.toStrictEqual([
+				{ id: 1, object: { titles: ['P1', 'P2'] } },
+				{ id: 2, object: { titles: null } },
+			]);
+	});
+
+	test(`Mappers - JsonArray: field kinds${jit ? ' - Jit mappers' : ''}`, async () => {
+		const users = pgTable('ja_kinds_users', (t) => ({
+			id: t.integer('id').primaryKey(),
+			name: t.text('name').notNull(),
+			bio: t.text('bio'),
+			createdAt: t.timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+			meta: t.jsonb('meta').$type<{ tags: string[] }>(),
+		}));
+		const posts = pgTable('ja_kinds_posts', (t) => ({
+			id: t.integer('id').primaryKey(),
+			authorId: t.integer('author_id'),
+			title: t.text('title').notNull(),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+		await createJsonObjectTables(db, users, posts);
+		await db.insert(users).values(jsonObjectUsers);
+		await db.insert(posts).values(jsonObjectPosts);
+
+		const res = await db.select({
+			ids: sql.jsonArray(users.id),
+			bios: sql.jsonArray(users.bio),
+			createdAts: sql.jsonArray(users.createdAt),
+			metas: sql.jsonArray(users.meta),
+			doubled: sql.jsonArray(sql`${users.id} * 2`.mapWith(Number)),
+			mapped: sql.jsonArray(sql`${users.createdAt}`.mapWith(users.createdAt)).as('mapped'),
+			objects: sql.jsonArray(sql.jsonObject({
+				id: users.id,
+				createdAt: users.createdAt,
+				nested: sql.jsonObject({ meta: users.meta }),
+			})),
+			aliased: sql.jsonArray(users.name).as('aliased'),
+		}).from(users);
+
+		expectTypeOf(res).toEqualTypeOf<{
+			ids: number[];
+			bios: (string | null)[];
+			createdAts: Date[];
+			metas: ({ tags: string[] } | null)[];
+			doubled: number[];
+			mapped: Date[];
+			objects: { id: number; createdAt: Date; nested: { meta: { tags: string[] } | null } }[];
+			aliased: string[];
+		}[]>();
+
+		expect(res).toStrictEqual([{
+			ids: [1, 2],
+			bios: [null, 'About'],
+			createdAts: [mappersDate, mappersDate],
+			metas: [{ tags: ['a', 'b'] }, null],
+			doubled: [2, 4],
+			mapped: [mappersDate, mappersDate],
+			objects: [
+				{ id: 1, createdAt: mappersDate, nested: { meta: { tags: ['a', 'b'] } } },
+				{ id: 2, createdAt: mappersDate, nested: { meta: null } },
+			],
+			aliased: ['First', 'Second'],
+		}]);
+
+		// Rows of groups without joined matches aggregate to `null` elements
+		const grouped = await db.select({
+			id: users.id,
+			titles: sql.jsonArray(posts.title),
+		}).from(users).leftJoin(posts, eq(posts.authorId, users.id)).groupBy(users.id).orderBy(users.id);
+
+		expectTypeOf(grouped).toEqualTypeOf<{ id: number; titles: (string | null)[] }[]>();
+		// Order of aggregated elements is up to the database
+		expect(grouped.map((row) => ({ ...row, titles: [...row.titles].sort() }))).toStrictEqual([
+			{ id: 1, titles: ['P1', 'P2'] },
+			{ id: 2, titles: [null] },
+		]);
+
+		const empty = await db.select({ ids: sql.jsonArray(users.id) }).from(users).where(eq(users.id, 0));
+
+		expectTypeOf(empty).toEqualTypeOf<{ ids: number[] }[]>();
+		expect(empty).toStrictEqual([{ ids: [] }]);
+
+		// Legacy custom column JSON api, used both directly and as a decoder of an expression
+		const customText = customType<{ data: string; driverData: string; jsonData: string }>({
+			dataType: () => 'text',
+			forJsonSelect: (identifier, sql) => sql`upper(${identifier})`,
+			fromJson: (value) => `json:${value}`,
+		});
+		const customs = pgTable('ja_kinds_custom', { value: customText('value').notNull() });
+
+		await db.execute(sql`drop table if exists ${customs}`);
+		await db.execute(sql`create table ${customs} (value text not null)`);
+		await db.insert(customs).values({ value: 'nick' });
+
+		const customRes = await db.select({
+			direct: sql.jsonArray(customs.value),
+			mapped: sql.jsonArray(sql`${customs.value}`.mapWith(customs.value)).as('mapped'),
+		}).from(customs);
+
+		expectTypeOf(customRes).toEqualTypeOf<{ direct: string[]; mapped: string[] }[]>();
+		expect(customRes).toStrictEqual([{ direct: ['json:NICK'], mapped: ['json:NICK'] }]);
+	});
+
+	test(`Mappers - JsonArray: subqueries${jit ? ' - Jit mappers' : ''}`, async () => {
+		const users = pgTable('ja_sq_users', (t) => ({
+			id: t.integer('id').primaryKey(),
+			name: t.text('name').notNull(),
+			bio: t.text('bio'),
+			createdAt: t.timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+			meta: t.jsonb('meta').$type<{ tags: string[] }>(),
+		}));
+		const posts = pgTable('ja_sq_posts', (t) => ({
+			id: t.integer('id').primaryKey(),
+			authorId: t.integer('author_id'),
+			title: t.text('title').notNull(),
+		}));
+
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+		await createJsonObjectTables(db, users, posts);
+		await db.insert(users).values(jsonObjectUsers);
+		await db.insert(posts).values(jsonObjectPosts);
+
+		const scalar = await db.select({
+			id: users.id,
+			posts: db.select({
+				posts: sql.jsonArray(sql.jsonObject({ id: posts.id, title: posts.title })).as('posts'),
+			}).from(posts).where(eq(posts.authorId, users.id)).as('posts'),
+		}).from(users).orderBy(users.id);
+
+		expectTypeOf(scalar).toEqualTypeOf<{
+			id: number;
+			posts: { id: number; title: string }[] | null;
+		}[]>();
+
+		// Order of aggregated elements is up to the database
+		expect(scalar.map((row) => ({ id: row.id, posts: row.posts && [...row.posts].sort((a, b) => a.id - b.id) })))
+			.toStrictEqual([{
+				id: 1,
+				posts: [{ id: 1, title: 'P1' }, { id: 2, title: 'P2' }],
+			}, {
+				id: 2,
+				posts: [],
+			}]);
+
+		const sq = db.select({
+			id: users.id,
+			titles: sql.jsonArray(posts.title).as('titles'),
+		}).from(users).leftJoin(posts, eq(posts.authorId, users.id)).groupBy(users.id).as('sq');
+
+		const fromSubquery = await db.select({
+			id: sq.id,
+			titles: sq.titles,
+		}).from(sq).orderBy(sq.id);
+
+		expectTypeOf(fromSubquery).toEqualTypeOf<{ id: number; titles: (string | null)[] }[]>();
+
+		// Order of aggregated elements is up to the database
+		expect(fromSubquery.map((row) => ({ id: row.id, titles: [...row.titles].sort() }))).toStrictEqual([
+			{ id: 1, titles: ['P1', 'P2'] },
+			{ id: 2, titles: [null] },
+		]);
+
+		const nested = await db.select({ all: sql.jsonArray(sq.titles) }).from(sq).where(eq(sq.id, 1));
+
+		expectTypeOf(nested).toEqualTypeOf<{ all: (string | null)[][] }[]>();
+		expect(nested.map((row) => ({ all: row.all.map((titles) => [...titles].sort()) }))).toStrictEqual([{
+			all: [['P1', 'P2']],
+		}]);
+
+		// Arrays of joined subqueries are `null` as a whole when the join has no match
+		const titles = db.select({
+			authorId: posts.authorId,
+			array: sql.jsonArray(posts.title).as('array'),
+		}).from(posts).groupBy(posts.authorId).as('titles');
+
+		const joinedTitles = await db.select({
+			id: users.id,
+			titles: titles.array,
+		}).from(users).leftJoin(titles, eq(titles.authorId, users.id)).orderBy(users.id);
+
+		expectTypeOf(joinedTitles).toEqualTypeOf<{ id: number; titles: string[] | null }[]>();
+
+		// Order of aggregated elements is up to the database
+		expect(joinedTitles.map((row) => ({ id: row.id, titles: row.titles && [...row.titles].sort() }))).toStrictEqual([
+			{ id: 1, titles: ['P1', 'P2'] },
+			{ id: 2, titles: null },
+		]);
+
+		const reselectedTitlesSq = db.select({
+			id: users.id,
+			titles: titles.array,
+		}).from(users).leftJoin(titles, eq(titles.authorId, users.id)).as('reselected_titles');
+
+		const reselectedTitles = await db.select().from(reselectedTitlesSq).orderBy(reselectedTitlesSq.id);
+
+		expectTypeOf(reselectedTitles).toEqualTypeOf<{ id: number; titles: string[] | null }[]>();
+		expect(reselectedTitles.map((row) => ({ id: row.id, titles: row.titles && [...row.titles].sort() }))).toStrictEqual(
+			[
+				{ id: 1, titles: ['P1', 'P2'] },
+				{ id: 2, titles: null },
+			],
+		);
+
+		const unaliased = db.select({ titles: sql.jsonArray(users.name) }).from(users).as('unaliased');
+		expect(() => unaliased.titles).toThrowError(
+			'You tried to reference "titles" field from a subquery, which is an un-aliased JSON array field. Please add an alias to the field using ".as(\'alias\')" method.',
+		);
+	});
+
+	test(`Mappers: deep nullification${jit ? ' - Jit mappers' : ''}`, async () => {
+		const db = jit ? drizzle({ client, jit: true }) : defaultDb();
+		await setupDeepTables(db);
+		await runDeepNullification(db);
+	});
+}
 
 test('time zones are preserved', async () => {
 	const tzTypes = pgTable('tz_types', {

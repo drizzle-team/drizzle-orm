@@ -8,7 +8,7 @@ services:
       - "${DRIZZLE_PORT_COCKROACH_MANY0:-26260}:26257"
       - "${DRIZZLE_PORT_COCKROACH_MANY0_CONSOLE:-18081}:8080" # web console
     healthcheck:
-      test: ["CMD", "bash", "-lc", "nc -z 127.0.0.1 26257"]
+      test: ["CMD", "cockroach", "sql", "--insecure", "--host=localhost:26257", "-e", "SELECT 1"]
       interval: 2s
       timeout: 3s
       retries: 60
@@ -22,7 +22,7 @@ services:
       - "${DRIZZLE_PORT_COCKROACH_MANY1:-26261}:26257"
       - "${DRIZZLE_PORT_COCKROACH_MANY1_CONSOLE:-18082}:8080" # web console
     healthcheck:
-      test: ["CMD", "bash", "-lc", "nc -z 127.0.0.1 26257"]
+      test: ["CMD", "cockroach", "sql", "--insecure", "--host=localhost:26257", "-e", "SELECT 1"]
       interval: 2s
       timeout: 3s
       retries: 60
@@ -36,7 +36,7 @@ services:
       - "${DRIZZLE_PORT_COCKROACH_MANY2:-26262}:26257"
       - "${DRIZZLE_PORT_COCKROACH_MANY2_CONSOLE:-18083}:8080" # web console
     healthcheck:
-      test: ["CMD", "bash", "-lc", "nc -z 127.0.0.1 26257"]
+      test: ["CMD", "cockroach", "sql", "--insecure", "--host=localhost:26257", "-e", "SELECT 1"]
       interval: 2s
       timeout: 3s
       retries: 60

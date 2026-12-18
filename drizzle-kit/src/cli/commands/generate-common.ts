@@ -8,6 +8,7 @@ import type { MysqlSnapshot } from '../../dialects/mysql/snapshot';
 import type { PostgresSnapshot } from '../../dialects/postgres/snapshot';
 import type { SingleStoreSnapshot } from '../../dialects/singlestore/snapshot';
 import type { SqliteSnapshot } from '../../dialects/sqlite/snapshot';
+import type { DeltaSnapshot } from '../../migrations/delta-format';
 import { BREAKPOINT } from '../../utils';
 import { prepareMigrationMetadata } from '../../utils/words';
 import { outputFormat } from '../context';
@@ -15,8 +16,18 @@ import type { Driver } from '../validations/common';
 import { humanLog } from '../views';
 
 type WriteResultConfigBase = {
-	snapshot: SqliteSnapshot | PostgresSnapshot | MysqlSnapshot | MssqlSnapshot | CockroachSnapshot | SingleStoreSnapshot;
+	snapshot:
+		| SqliteSnapshot
+		| PostgresSnapshot
+		| MysqlSnapshot
+		| MssqlSnapshot
+		| CockroachSnapshot
+		| SingleStoreSnapshot
+		| DeltaSnapshot<unknown, string, string>;
 	sqlStatements: string[];
+	// Set when the migration has statements that can't run inside a transaction block, such as postgres CONCURRENTLY.
+	// Its file then starts with this line, and the migrator runs its statements without a transaction.
+	noTransactionDirective?: string;
 	outFolder: string;
 	breakpoints: boolean;
 	name?: string;
@@ -47,6 +58,7 @@ export function writeResult(
 	const {
 		snapshot,
 		sqlStatements,
+		noTransactionDirective,
 		outFolder,
 		breakpoints,
 		name,
@@ -78,8 +90,10 @@ export function writeResult(
 		JSON.stringify(JSON.parse(JSON.stringify(snapshot)), null, 2),
 	);
 
+	// TODO Without a transaction, each statement has to run on its own, so the file always has breakpoints
 	const sqlDelimiter = breakpoints ? BREAKPOINT : '\n';
 	let sql = sqlStatements.join(sqlDelimiter);
+	if (noTransactionDirective) sql = `${noTransactionDirective}\n${sql}`;
 
 	if (type === 'introspect' && !init) {
 		sql =
@@ -102,17 +116,13 @@ export function writeResult(
 	}
 
 	if (!json) {
-		render(
-			`[${
-				chalk.green(
-					'✓',
-				)
-			}] Your SQL migration ➜ ${
-				chalk.bold.underline.blue(
-					migrationPath,
-				)
-			} 🚀`,
-		);
+		render(`[${chalk.green('✓')}] Your SQL migration ➜ ${chalk.bold.underline.blue(migrationPath)} 🚀`);
+		if (noTransactionDirective) {
+			render(
+				`[${chalk.yellow('i')}] This migration runs without a transaction, because some of its statements can't `
+					+ 'run inside one. If a statement fails, the statements before it stay applied.',
+			);
+		}
 	}
 
 	if (type === 'introspect') {

@@ -11,6 +11,7 @@ export { PgError } from './errors.ts';
 export { Collect, CollectNullable, Json, JsonArray, Jsonb, JsonbArray, Nullable, Transform } from './json.ts';
 export type {
 	CollectMarker,
+	JsonElementSpec,
 	JsonMarker,
 	JsonSpec,
 	JsTarget,
@@ -72,6 +73,7 @@ export type {
 	QueryResult,
 	ResultMode,
 	StreamOptions,
+	TlsOptions,
 	Transport,
 	TransportTarget,
 	TxOptions,

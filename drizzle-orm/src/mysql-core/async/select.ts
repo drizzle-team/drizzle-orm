@@ -79,7 +79,7 @@ export interface MySqlAsyncSelectBase<
 	QueryPromise<TResult>
 {
 	/**
-	 * Runs the query and returns an async iterator over it's rows, with values for any `sql.placeholder()` it contains.
+	 * Runs the query and returns an async iterator over its rows, with values for any `sql.placeholder()` it contains.
 	 * Streams rows when the driver supports it
 	 */
 	iterator(

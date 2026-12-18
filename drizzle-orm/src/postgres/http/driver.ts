@@ -1,12 +1,11 @@
-import { client as createClient, type HttpClient, type HttpConfig } from '#postgres/http';
+import { client as createClient, type HttpClient, type HttpConfig, type HttpQueryOptions } from '#postgres/http';
 import type { BatchItem, BatchResponse, SettledBatchResponse } from '~/batch.ts';
 import { entityKind } from '~/entity.ts';
 import { DefaultLogger } from '~/logger.ts';
 import { PgAsyncDatabase } from '~/pg-core/async/db.ts';
 import { PgDialect } from '~/pg-core/dialect.ts';
-import type { DrizzlePgConfig } from '~/pg-core/utils.ts';
+import type { DrizzlePostgresConfig } from '~/postgres/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
 import { postgresCodecs } from './codecs.ts';
 import {
 	type PostgresHttpBatchOptions,
@@ -23,6 +22,17 @@ export class PostgresHttpDatabase<
 
 	/** @internal */
 	declare session: PostgresHttpSession<TRelations>;
+
+	$withAuth(
+		token: NonNullable<HttpQueryOptions['authToken']>,
+	): Omit<this, '$withAuth'> {
+		const session = new PostgresHttpSession(this.session.client, this.dialect, this._.relations, {
+			...this.session.options,
+			authToken: token,
+		});
+
+		return new PostgresHttpDatabase(this.dialect, session, this._.relations) as any;
+	}
 
 	/**
 	 * Runs multiple queries at once in transaction
@@ -51,7 +61,7 @@ export class PostgresHttpDatabase<
 	}
 
 	/**
-	 * Runs queries concurrently, each as it's own request, without a transaction
+	 * Runs queries concurrently, each as its own request, without a transaction
 	 *
 	 * Never throws because of a failing query
 	 *
@@ -70,14 +80,13 @@ function construct<
 	TClient extends HttpClient = HttpClient,
 >(
 	client: TClient,
-	config: DrizzlePgConfig<TRelations> = {},
+	config: DrizzlePostgresConfig<TRelations> = {},
 ): PostgresHttpDatabase<TRelations> & {
 	$client: TClient;
 } {
 	const codecs = config.codecs ?? postgresCodecs;
 	const dialect = new PgDialect({
 		codecs,
-		useJitMappers: jitCompatCheck(config.jit),
 		shapeGenerator: createShapeGenerator(codecs),
 	});
 	let logger;
@@ -113,10 +122,10 @@ export function drizzle<
 		]
 		| [
 			string,
-			DrizzlePgConfig<TRelations>,
+			DrizzlePostgresConfig<TRelations>,
 		]
 		| [
-			& DrizzlePgConfig<TRelations>
+			& DrizzlePostgresConfig<TRelations>
 			& ({
 				client: TClient;
 			} | {
@@ -133,13 +142,13 @@ export function drizzle<
 
 		return construct(
 			instance,
-			params[1] as DrizzlePgConfig<TRelations> | undefined,
+			params[1] as DrizzlePostgresConfig<TRelations> | undefined,
 		) as any;
 	}
 
 	const { connection, client, ...config } = params[0] as (
 		& ({ connection?: HttpConfig | string; client?: TClient })
-		& DrizzlePgConfig<TRelations>
+		& DrizzlePostgresConfig<TRelations>
 	);
 
 	if (client) return construct(client, config) as any;
@@ -155,7 +164,7 @@ export namespace drizzle {
 	export function mock<
 		TRelations extends AnyRelations = EmptyRelations,
 	>(
-		config?: DrizzlePgConfig<TRelations>,
+		config?: DrizzlePostgresConfig<TRelations>,
 	): PostgresHttpDatabase<TRelations> & {
 		$client: '$client is not available on drizzle.mock()';
 	} {

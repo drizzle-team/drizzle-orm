@@ -6,7 +6,7 @@ import { alias, pgTable } from 'drizzle-orm/pg-core';
 import { drizzle, type PostgresJsDsqlDatabase } from 'drizzle-orm/postgres-js/dsql';
 import type { Sql } from 'postgres';
 import { afterAll, beforeAll, beforeEach, expect, expectTypeOf, test } from 'vitest';
-import { dsqlUrl } from './connection';
+import { dsqlCredentials, dsqlUrl } from './connection';
 import { retryOcc } from './occ';
 import relations from './pg.relations';
 import * as schema from './pg.schema';
@@ -49,6 +49,7 @@ beforeAll(async () => {
 			onnotice: () => {
 				// disable notices
 			},
+			...dsqlCredentials(),
 		}) as Sql;
 		await postgresClient`select 1`;
 		return postgresClient;

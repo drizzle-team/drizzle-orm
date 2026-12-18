@@ -5,8 +5,12 @@
 import {
 	allTypesRelations,
 	type AllTypesReplacements,
+	type AllTypesWithReplacementsOptions,
+	assertAllTypesTemporalBounds,
 	assertAllTypesWithReplacements,
-	makeAllTypes,
+	boundsRelations,
+	boundsSchema,
+	makeAllTypesWithout,
 } from './all-types';
 import type { Test } from './instrumentation';
 
@@ -18,14 +22,22 @@ export const allTypesWithReplacementsSkips = [
 
 /**
  * All-types round trips with values replaced - `null`s for column types a driver throws on, decodable values for values
- * it can't return. Unions, bounds and temporal bounds of the original tests aren't repeated
+ * it can't return - and temporal bounds when given. Unions and bounds of the original tests aren't repeated
  */
-export function allTypesWithReplacementsTests(test: Test, replacements: AllTypesReplacements) {
+export function allTypesWithReplacementsTests(
+	test: Test,
+	replacements: AllTypesReplacements,
+	{ omit = [], temporalBounds }: AllTypesWithReplacementsOptions = {},
+) {
 	test('all types (with replacements)', async ({ createDB, push }) => {
-		const { en, allTypesTable } = makeAllTypes('all_types_replaced', 'en_replaced');
+		const { en, allTypesTable } = makeAllTypesWithout('all_types_replaced', 'en_replaced', omit);
 		await push({ en, allTypesTable });
-		const db = createDB({ allTypesTable }, allTypesRelations as any);
+		const db = createDB({ allTypesTable, ...boundsSchema }, (r) => ({
+			...allTypesRelations(r as any),
+			...boundsRelations(r),
+		}));
 
-		await assertAllTypesWithReplacements(db, allTypesTable as any, replacements, { rqb: true });
+		await assertAllTypesWithReplacements(db, allTypesTable as any, replacements, { rqb: true, omit });
+		if (temporalBounds) await assertAllTypesTemporalBounds(db, { rqb: true, data: temporalBounds });
 	});
 }
