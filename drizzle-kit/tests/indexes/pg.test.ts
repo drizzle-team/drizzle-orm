@@ -1,5 +1,5 @@
 import { desc, sql } from 'drizzle-orm';
-import { index, PgDialect, pgTable, serial, text, timestamp, vector } from 'drizzle-orm/pg-core';
+import { getTableConfig, index, PgDialect, pgTable, serial, text, timestamp, vector } from 'drizzle-orm/pg-core';
 import { JsonCreateIndexStatement } from 'src/jsonStatements';
 import { PgSquasher } from 'src/serializer/pgSchema';
 import { diffTestSchemas } from 'tests/schemaDiffer';
@@ -282,4 +282,28 @@ test('index #4: .desc() index and desc() order-by agree on NULLS ordering (#5978
 	const orderBy = new PgDialect().sqlToQuery(desc(schema2.items.createdAt)).sql.toLowerCase();
 	expect(orderBy.endsWith(' desc')).toBe(true);
 	expect(orderBy).not.toContain('nulls');
+});
+
+test('reusing a column starts each index with fresh ordering options', () => {
+	const items = pgTable('items', { createdAt: timestamp('created_at') }, (t) => [
+		index('implicit').onOnly(t.createdAt.desc()),
+		index('explicit').onOnly(t.createdAt.desc().nullsLast()),
+		index('implicit_again').using('btree', t.createdAt.desc()),
+		index('ascending').on(t.createdAt),
+	]);
+
+	const configs = () =>
+		getTableConfig(items).indexes.map(({ config }) => {
+			const [column] = config.columns;
+			if (!('indexConfig' in column)) throw new Error('Expected an indexed column');
+			return [column.indexConfig?.order, column.indexConfig?.nulls];
+		});
+	const expected = [
+		['desc', undefined],
+		['desc', 'last'],
+		['desc', undefined],
+		['asc', undefined],
+	];
+	expect(configs()).toEqual(expected);
+	expect(configs()).toEqual(expected);
 });

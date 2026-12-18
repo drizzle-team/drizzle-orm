@@ -119,7 +119,7 @@ export class IndexBuilderOn {
 				}
 				it = it as ExtraConfigColumn;
 				const clonedIndexedColumn = new IndexedColumn(it.name, !!it.keyAsName, it.columnType!, it.indexConfig!);
-				it.indexConfig = JSON.parse(JSON.stringify(it.defaultConfig));
+				it.indexConfig = { ...it.defaultConfig };
 				return clonedIndexedColumn;
 			}),
 			this.unique,
@@ -136,7 +136,7 @@ export class IndexBuilderOn {
 				}
 				it = it as ExtraConfigColumn;
 				const clonedIndexedColumn = new IndexedColumn(it.name, !!it.keyAsName, it.columnType!, it.indexConfig!);
-				it.indexConfig = it.defaultConfig;
+				it.indexConfig = { ...it.defaultConfig };
 				return clonedIndexedColumn;
 			}),
 			this.unique,
@@ -167,7 +167,7 @@ export class IndexBuilderOn {
 				}
 				it = it as ExtraConfigColumn;
 				const clonedIndexedColumn = new IndexedColumn(it.name, !!it.keyAsName, it.columnType!, it.indexConfig!);
-				it.indexConfig = JSON.parse(JSON.stringify(it.defaultConfig));
+				it.indexConfig = { ...it.defaultConfig };
 				return clonedIndexedColumn;
 			}),
 			this.unique,

@@ -171,7 +171,7 @@ export class ExtraConfigColumn<
 	};
 	defaultConfig: IndexedExtraConfigType = {
 		order: 'asc',
-		nulls: 'last',
+		nulls: undefined,
 		opClass: undefined,
 	};
 
