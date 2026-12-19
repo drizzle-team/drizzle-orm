@@ -56,6 +56,11 @@ describe('arrayCompatNormalizeInput', () => {
 		expect(output).toEqual([1, null, 2]);
 	});
 
+	it('serializes null elements as unquoted PostgreSQL nulls', () => {
+		const normalize = arrayCompatNormalizeInput(Number, true);
+		expect(normalize([1, null, 2], 1)).toMatch(/^\{1,null,2\}$/i);
+	});
+
 	it('returns null when input itself is null', () => {
 		const normalize = arrayCompatNormalizeInput(Number);
 		expect(normalize(null, 1)).toBeNull();
