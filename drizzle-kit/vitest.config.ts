@@ -11,6 +11,10 @@ const versionedPostgresTests = ['tests/postgres/**/*.versions.test.ts'];
 const commutativityTests = ['tests/postgres/commutativity*.test.ts'];
 const postgresSuite = process.env['KIT_POSTGRES_SUITE'];
 
+// npm_lifecycle_event names the package.json script that pnpm runs.
+const isLocalPGliteRun = !process.env['CI'] && process.env['npm_lifecycle_event'] === 'test:postgres'
+	&& !process.env['PG_VERSION'];
+
 export default defineConfig({
 	test: {
 		include: process.env['PG_VERSION'] && postgresSuite !== 'commutativity' ? versionedPostgresTests : [
@@ -41,18 +45,25 @@ export default defineConfig({
 		testTimeout: 100000,
 		hookTimeout: 100000,
 		maxConcurrency: 5,
-		// Test files run one after another. KIT_FILE_PARALLELISM=1 runs them side by side, for a run whose files each
-		// have a database of their own: PGlite in-process, a database per worker (PostGIS), or a server per worker
-		// (several ;-separated COCKROACH_CONNECTION_STRINGs, as cockroach-many serves). Not with one shared server: the
-		// setups drop and recreate a database named drizzle, and drop every role. kit:cockroach sets it on CI, where
-		// its DDL mostly waits on CockroachDB. kit:postgres sets it on GitHub-hosted runners only: PGlite is CPU work, and
-		// on the self-hosted machine, whose CPUs the jobs of every runner instance keep busy, its workers only competed.
-		// At most 2 workers on CI unless KIT_MAX_WORKERS is set.
-		fileParallelism: process.env['KIT_FILE_PARALLELISM'] === '1',
+		// Test files run side by side only where each file has a database of its own: PGlite in-process, a database per
+		// worker (PostGIS), or a server per worker (several ;-separated COCKROACH_CONNECTION_STRINGs, as cockroach-many
+		// serves). Not with one shared server: the setups drop and recreate a database named drizzle, and drop every
+		// role. KIT_FILE_PARALLELISM=1 or 0 turns it on or off, and KIT_MAX_WORKERS sets the number of workers.
+		// On CI, files run one after another unless KIT_FILE_PARALLELISM=1, with at most 2 workers. kit:cockroach sets
+		// it, because its DDL mostly waits on CockroachDB. kit:postgres sets it on GitHub-hosted runners only: PGlite is
+		// CPU work, and on the self-hosted machine, whose CPUs the jobs of every runner instance keep busy, its workers
+		// only competed.
+		// Locally, only the test:postgres script on PGlite runs files side by side by default, with at most 3 workers,
+		// because memory limits a 16 GiB machine. On such a Mac, cockroach-many in parallel was no faster than one server.
+		fileParallelism: process.env['KIT_FILE_PARALLELISM']
+			? process.env['KIT_FILE_PARALLELISM'] === '1'
+			: isLocalPGliteRun,
 		maxWorkers: process.env['KIT_MAX_WORKERS']
 			? Number(process.env['KIT_MAX_WORKERS'])
 			: process.env['CI']
 			? 2
+			: isLocalPGliteRun
+			? 3
 			: undefined,
 	},
 	plugins: [tsconfigPaths()],
