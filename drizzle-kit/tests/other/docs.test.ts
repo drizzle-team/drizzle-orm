@@ -81,6 +81,29 @@ The second part of the guide. ${bigPart}
 A heading with no letters.
 `;
 
+const connect = `---
+title: Drizzle \\<\\> PostgreSQL
+---
+import InstallPackages from '@mdx/InstallPackages.mdx';
+
+**Drizzle Postgres** ships inside \`drizzle-orm\`.
+
+<InstallPackages lib='pg' devlib=' @types/pg'/>
+
+## ---
+
+## Run the file
+
+<Npx>
+  tsx src/index.ts
+</Npx>
+`;
+
+const installPackages = `<Npm>
+    drizzle-orm{props.lib ? \` \${props.lib}\` : ''} dotenv
+    -D drizzle-kit tsx{props.devlib}
+</Npm>`;
+
 let root: string;
 let index: DocsIndex;
 
@@ -91,7 +114,9 @@ beforeAll(async () => {
 		'src/content/docs/mysql/insert.mdx': mysqlInsert,
 		'src/content/docs/latest-releases/drizzle-orm-v100.mdx': release,
 		'src/content/docs/guides/big-guide.mdx': bigPage,
+		'src/content/docs/pg/connect.mdx': connect,
 		'src/mdx/UpsertNote.mdx': 'An upsert inserts a row or updates the row that conflicts.',
+		'src/mdx/InstallPackages.mdx': installPackages,
 	};
 	for (const [path, content] of Object.entries(files)) {
 		mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -174,6 +199,29 @@ test('retrieve keeps code fences and removes JSX', () => {
 	expect(text).toContain('Drizzle inserts rows with `db.insert()`.');
 	expect(text).not.toContain('<Callout');
 	expect(text).not.toContain('<UpsertNote');
+});
+
+test('a search for Postgres finds a PostgreSQL page, and an intro match points at the page', async () => {
+	for (const query of ['postgres', 'postgresql']) {
+		const [hit] = await searchDocs(index, query, { dialect: 'pg' });
+
+		expect(hit).toStrictEqual({
+			id: 'pg/connect',
+			title: 'Drizzle <> PostgreSQL',
+			description: 'Drizzle Postgres ships inside drizzle-orm.',
+		});
+	}
+});
+
+test('retrieve prints install and run commands in full', () => {
+	const text = retrieveDoc(index, 'pg/connect');
+
+	expect(text).toContain('```bash\nnpm i drizzle-orm pg dotenv\nnpm i -D drizzle-kit tsx @types/pg\n```');
+	expect(text).toContain('```bash\nnpx tsx src/index.ts\n```');
+});
+
+test('a divider is not a section', () => {
+	expect(index.pages.get('pg/connect')!.sections.map((section) => section.anchor)).toStrictEqual(['', 'run-the-file']);
 });
 
 test('retrieve of a large page returns the intro and a section list', () => {

@@ -88,6 +88,9 @@ export interface DocsHit {
 	description: string;
 }
 
+// Stemming keeps "PostgreSQL" and "Postgres" apart, so a search for one would miss pages that use the other.
+export const toSearchText = (text: string): string => text.replace(/postgresql/gi, 'postgres');
+
 // Scores sections with BM25 and keeps the best page hits. `prefix: false` gave the best Hit@1 in the prototype
 // benchmark.
 export const searchDocs = async (
@@ -100,7 +103,7 @@ export const searchDocs = async (
 	const result = await search(
 		index.db,
 		{
-			term: query,
+			term: toSearchText(query),
 			properties: ['title', 'heading', 'body'],
 			boost: { title: 3, heading: 2, body: 1 },
 			prefix: false,
@@ -109,23 +112,16 @@ export const searchDocs = async (
 		} as Parameters<typeof search>[1],
 	);
 
-	const hits = new Map<string, { page: DocsPage; anchor?: string }>();
+	// The first section of a page is its best one. If that is the intro, the hit is the page itself.
+	const hits = new Map<string, DocsHit>();
 	for (const hit of result.hits) {
 		const { id, page: pageId } = hit.document as unknown as { id: string; page: string };
-		const anchor = id.slice(id.indexOf('#') + 1);
-		const existing = hits.get(pageId);
-		if (existing) {
-			existing.anchor ??= anchor || undefined;
-			continue;
-		}
-		if (hits.size >= limit) continue;
-		hits.set(pageId, { page: index.pages.get(pageId)!, anchor: anchor || undefined });
+		if (hits.has(pageId)) continue;
+		const { title, description } = index.pages.get(pageId)!;
+		hits.set(pageId, { id: id.replace(/#$/, ''), title, description });
+		if (hits.size === limit) break;
 	}
-	return [...hits.values()].map(({ page, anchor }) => ({
-		id: anchor ? `${page.id}#${anchor}` : page.id,
-		title: page.title,
-		description: page.description,
-	}));
+	return [...hits.values()];
 };
 
 const MAX_DESCRIPTION_LENGTH = 160;

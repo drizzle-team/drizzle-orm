@@ -11,6 +11,7 @@ import {
 	type DocsSection,
 	INDEX_FILE,
 	PAGES_FILE,
+	toSearchText,
 } from './search';
 
 const coreImport = /drizzle-orm\/(pg|mysql|sqlite|mssql|cockroach|singlestore|gel)-core/g;
@@ -43,9 +44,24 @@ const parseFrontmatter = (src: string): { fields: Record<string, string>; body: 
 	return { fields, body: src.slice(match[0].length) };
 };
 
+// `<Npm>` and `<Npx>` hold one command per line, without the `npm i` or `npx` that the docs site adds.
+const expandCommands = (src: string): string =>
+	src.replace(/<(Npm|Npx)>([\s\S]*?)<\/\1>/g, (_, tag: string, body: string) => {
+		const prefix = tag === 'Npm' ? 'npm i' : 'npx';
+		const commands = body.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => `${prefix} ${line}`);
+		return ['\n```bash', ...commands, '```\n'].join('\n');
+	});
+
+// Puts the attributes of a partial's tag in place of `{props.lib}` and `{props.lib ? ` ${props.lib}` : ''}`.
+const fillProps = (partial: string, tag: string): string =>
+	partial.replace(/\{props\.(\w+)(\s*\?[^}]*\}[^}]*)?\}/g, (_, name: string, optional?: string) => {
+		const value = tag.match(new RegExp(`\\b${name}=(['"])(.*?)\\1`))?.[2] ?? '';
+		return optional && value ? ` ${value}` : value;
+	});
+
 // Inlines `@mdx/*.mdx` partials and removes imports and JSX tags. Prose and code fences stay as they are.
 const cleanMdx = (src: string, partialsDir: string, depth = 0): string => {
-	src = src.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<script[\s\S]*?<\/script>/g, '');
+	src = expandCommands(src.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<script[\s\S]*?<\/script>/g, ''));
 	const partials = new Map<string, string>();
 	for (const match of src.matchAll(/^import\s+(\w+)\s+from\s+['"]@mdx\/([^'"]+\.mdx)['"];?\s*$/gm)) {
 		const file = join(partialsDir, match[2]!);
@@ -74,7 +90,7 @@ const cleanMdx = (src: string, partialsDir: string, depth = 0): string => {
 		}
 		const selfClosing = line.match(/^\s*<(\w+)\b[^>]*\/>\s*$/);
 		if (selfClosing && partials.has(selfClosing[1]!)) {
-			out.push(partials.get(selfClosing[1]!)!);
+			out.push(fillProps(partials.get(selfClosing[1]!)!, line));
 			continue;
 		}
 		// An opening tag that continues on the next lines.
@@ -121,6 +137,8 @@ const splitSections = (title: string, markdown: string): DocsSection[] => {
 	};
 	for (const line of markdown.split('\n')) {
 		if (line.startsWith('```')) inFence = !inFence;
+		// The docs use `## ---` as a divider.
+		if (!inFence && /^#+\s+-+\s*$/.test(line)) continue;
 		const heading = inFence ? null : line.match(/^(#{2,4})\s+(.+)$/);
 		if (!heading) {
 			current.lines.push(line);
@@ -142,6 +160,9 @@ const splitSections = (title: string, markdown: string): DocsSection[] => {
 	return sections;
 };
 
+const toPlainText = (markdown: string): string =>
+	markdown.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\*\*|`/g, '').replace(/\\([<>*_])/g, '$1');
+
 const firstParagraph = (markdown: string): string => {
 	let inFence = false;
 	for (const line of markdown.split('\n')) {
@@ -152,8 +173,8 @@ const firstParagraph = (markdown: string): string => {
 		const text = line.trim();
 		// Skips headings, lists, tables, markup and bare package lists such as `drizzle-orm@rc drizzle-kit@rc`.
 		const isPackageList = /^[\w@/.-]+(\s+[\w@/.-]+)*$/.test(text) && text.includes('@');
-		if (inFence || !text || /^[#>|\-*{<[!]/.test(text) || !/\s/.test(text) || isPackageList) continue;
-		const plain = text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+		if (inFence || !text || /^(?:[#>|{<[!]|[-*+]\s)/.test(text) || !/\s/.test(text) || isPackageList) continue;
+		const plain = toPlainText(text);
 		return plain.length > 160 ? `${plain.slice(0, 157)}...` : plain;
 	}
 	return '';
@@ -183,7 +204,7 @@ export const writeDocsIndex = async (docsRepo: string, outDir: string) => {
 		const { fields, body } = parseFrontmatter(readFileSync(file, 'utf8'));
 		const markdown = cleanMdx(body, partialsDir);
 		if (markdown.length < 40) continue;
-		const title = (fields['title'] || markdown.match(/^#\s+(.+)$/m)?.[1] || id).replace(/`/g, '');
+		const title = toPlainText(fields['title'] || markdown.match(/^#\s+(.+)$/m)?.[1] || id);
 		const description = fields['description'] || firstParagraph(markdown.replace(/^#\s+.+$/m, ''));
 		const kind = kindOf(id);
 		const dialects = dialectsOf(id, markdown);
@@ -195,9 +216,9 @@ export const writeDocsIndex = async (docsRepo: string, outDir: string) => {
 				page: id,
 				kind,
 				dialects,
-				title,
-				heading: section.heading,
-				body: section.markdown,
+				title: toSearchText(title),
+				heading: toSearchText(section.heading),
+				body: toSearchText(section.markdown),
 			});
 		}
 	}
