@@ -35,14 +35,13 @@ export const postgresFormat: DeltaFormat<PostgresDDL, JsonStatement> = {
 	fromEntities,
 	validate: validateSnapshot,
 	footprintsOf,
-	diff: async (from, to, resolverOf, { metadata, keepGeneratedNames, concurrentlyResolver } = {}) => {
+	diff: async (from, to, resolverOf, { keepGeneratedNames, concurrentlyResolver } = {}) => {
 		const { ddlDiff } = await import('./diff');
 		const { warnings: parseWarnings, ...result } = await ddlDiff(
 			from,
 			to,
 			resolverOf,
 			'default',
-			metadata,
 			keepGeneratedNames,
 			concurrentlyResolver,
 		);
