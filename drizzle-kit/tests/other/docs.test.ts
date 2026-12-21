@@ -104,29 +104,110 @@ const installPackages = `<Npm>
     -D drizzle-kit tsx{props.devlib}
 </Npm>`;
 
+// The code is for PostgreSQL, and the record gives the page to MySQL.
+const fulltextGuide = `---
+title: Fulltext index
+---
+
+A fulltext index speeds up a word lookup.
+
+\`\`\`ts
+import { pgTable } from 'drizzle-orm/pg-core';
+\`\`\`
+`;
+
+const record = {
+	ship: {
+		'pg/': ['pg'],
+		'mysql/': ['mysql'],
+		'guides/big-guide': 'all',
+		'guides/fulltext-index': ['mysql'],
+		'latest-releases/': 'all',
+	},
+	omit: { 'Older version of another page': ['pg/insert-legacy'] },
+};
+
+const roots: string[] = [];
+const writeDocs = (files: Record<string, string>): string => {
+	const dir = mkdtempSync(join(tmpdir(), 'drizzle-docs-'));
+	roots.push(dir);
+	for (const [path, content] of Object.entries(files)) {
+		mkdirSync(dirname(join(dir, path)), { recursive: true });
+		writeFileSync(join(dir, path), content);
+	}
+	return dir;
+};
+
 let root: string;
 let index: DocsIndex;
 
 beforeAll(async () => {
-	root = mkdtempSync(join(tmpdir(), 'drizzle-docs-'));
-	const files: Record<string, string> = {
+	root = writeDocs({
+		'src/content/docs/_kit-docs.json': JSON.stringify(record),
 		'src/content/docs/pg/insert.mdx': pgInsert,
+		'src/content/docs/pg/insert-legacy.mdx': pgInsert,
 		'src/content/docs/mysql/insert.mdx': mysqlInsert,
 		'src/content/docs/latest-releases/drizzle-orm-v100.mdx': release,
 		'src/content/docs/guides/big-guide.mdx': bigPage,
+		'src/content/docs/guides/fulltext-index.mdx': fulltextGuide,
 		'src/content/docs/pg/connect.mdx': connect,
 		'src/mdx/UpsertNote.mdx': 'An upsert inserts a row or updates the row that conflicts.',
 		'src/mdx/InstallPackages.mdx': installPackages,
-	};
-	for (const [path, content] of Object.entries(files)) {
-		mkdirSync(dirname(join(root, path)), { recursive: true });
-		writeFileSync(join(root, path), content);
-	}
+	});
 	await writeDocsIndex(root, join(root, 'index'));
 	index = loadDocsIndex(join(root, 'index'));
 });
 
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => {
+	for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+});
+
+test('the record gives a page its dialects, whatever its code imports', async () => {
+	const pgHits = await searchDocs(index, 'fulltext', { dialect: 'pg' });
+	const mysqlHits = await searchDocs(index, 'fulltext', { dialect: 'mysql' });
+
+	expect(pgHits).toStrictEqual([]);
+	expect(mysqlHits.map((hit) => hit.id)).toStrictEqual(['guides/fulltext-index']);
+	expect(index.pages.get('guides/big-guide')!.dialects).toStrictEqual(['any']);
+});
+
+test('a page that the record omits is not in the index, though its folder ships', async () => {
+	const hits = await searchDocs(index, 'upsert conflict', { dialect: 'pg' });
+
+	expect(index.pages.has('pg/insert')).toBe(true);
+	expect(index.pages.has('pg/insert-legacy')).toBe(false);
+	expect(hits.some((hit) => hit.id.startsWith('pg/insert-legacy'))).toBe(false);
+});
+
+test('the build stops when the record and the pages differ, and names every difference', async () => {
+	const docs = writeDocs({
+		'src/content/docs/_kit-docs.json': JSON.stringify({
+			ship: { 'pg/': ['postgres'], 'mysql/': ['mysql'] },
+			omit: { 'Removed page': ['pg/removed'] },
+		}),
+		'src/content/docs/pg/insert.mdx': pgInsert,
+		'src/content/docs/guides/new-guide.mdx': fulltextGuide,
+	});
+
+	await expect(writeDocsIndex(docs, join(docs, 'index'))).rejects.toThrow(
+		[
+			"'pnpm build' runs the same check.",
+			'- The entry \'pg/\' needs "all" or a list of pg, mysql, sqlite, mssql, cockroach, singlestore, gel. '
+			+ 'It has ["postgres"].',
+			"- The page 'guides/new-guide' has no entry.",
+			"- The entry 'mysql/' matches no page.",
+			"- The entry 'pg/removed' matches no page.",
+		].join('\n'),
+	);
+});
+
+test('the build stops when the docs folder has no record', async () => {
+	const docs = writeDocs({ 'src/content/docs/pg/insert.mdx': pgInsert });
+
+	await expect(writeDocsIndex(docs, join(docs, 'index'))).rejects.toThrow(
+		'The docs folder has no record of the pages to ship',
+	);
+});
 
 test('search returns hits of the requested dialect only', async () => {
 	const pgIds = (await searchDocs(index, 'upsert conflict', { dialect: 'pg' })).map((hit) => hit.id);

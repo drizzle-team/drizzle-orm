@@ -14,17 +14,7 @@ import {
 	toSearchText,
 } from './search';
 
-const coreImport = /drizzle-orm\/(pg|mysql|sqlite|mssql|cockroach|singlestore|gel)-core/g;
-const configDialects: Record<string, string> = {
-	postgresql: 'pg',
-	mysql: 'mysql',
-	sqlite: 'sqlite',
-	turso: 'sqlite',
-	mssql: 'mssql',
-	cockroach: 'cockroach',
-	singlestore: 'singlestore',
-	gel: 'gel',
-};
+const RECORD_FILE = '_kit-docs.json';
 
 const walk = (dir: string): string[] =>
 	readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -112,17 +102,74 @@ const kindOf = (id: string): string => {
 	return 'reference';
 };
 
-const dialectsOf = (id: string, text: string): string[] => {
-	const top = id.split('/')[0]!;
-	if ((docsDialects as readonly string[]).includes(top)) return [top];
-	if (id.startsWith('column-types/')) return [id.split('/')[1]!];
-	const found = new Set<string>();
-	for (const match of text.matchAll(coreImport)) found.add(match[1]!);
-	for (const match of text.matchAll(/dialect:\s*['"](\w+)['"]/g)) {
-		const dialect = configDialects[match[1]!];
-		if (dialect) found.add(dialect);
+interface DocsRecord {
+	ship?: Record<string, unknown>;
+	omit?: Record<string, string[]>;
+}
+
+// Reads `_kit-docs.json` of the docs folder: the record of the pages that ship in the index, and of the dialects each
+// page is for. `ship` maps a path to "all" or to a list of dialects, and `omit` lists paths under a reason. A path
+// that ends with `/` is a folder. A page gets the entry of its own path, or else of the longest folder path above
+// it. Returns the dialects of each page that ships.
+const readRecord = (contentDir: string, ids: string[]): Map<string, string[]> => {
+	const file = join(contentDir, RECORD_FILE);
+	if (!existsSync(file)) {
+		throw new Error(`The docs folder has no record of the pages to ship: '${file}' does not exist.`);
 	}
-	return found.size ? [...found] : ['any'];
+	const record: DocsRecord = JSON.parse(readFileSync(file, 'utf8'));
+	const problems: string[] = [];
+	// An omitted path has no dialects.
+	const entries = new Map<string, string[] | undefined>();
+	const add = (path: string, dialects?: string[]) => {
+		if (entries.has(path)) problems.push(`The entry '${path}' is listed twice.`);
+		entries.set(path, dialects);
+	};
+	for (const [path, value] of Object.entries(record.ship ?? {})) {
+		const isList = Array.isArray(value) && value.length > 0
+			&& value.every((dialect) => (docsDialects as readonly string[]).includes(dialect))
+			&& new Set(value).size === value.length;
+		if (value !== 'all' && !isList) {
+			problems.push(
+				`The entry '${path}' needs "all" or a list of ${docsDialects.join(', ')}. It has ${JSON.stringify(value)}.`,
+			);
+		}
+		add(path, value === 'all' ? ['any'] : value as string[]);
+	}
+	for (const paths of Object.values(record.omit ?? {})) {
+		for (const path of paths) add(path);
+	}
+
+	const entryOf = (id: string): string | undefined => {
+		if (entries.has(id)) return id;
+		const parts = id.split('/');
+		for (let depth = parts.length - 1; depth > 0; depth--) {
+			const folder = `${parts.slice(0, depth).join('/')}/`;
+			if (entries.has(folder)) return folder;
+		}
+		return undefined;
+	};
+	const used = new Set<string>();
+	const shipped = new Map<string, string[]>();
+	for (const id of ids) {
+		const entry = entryOf(id);
+		if (entry === undefined) {
+			problems.push(`The page '${id}' has no entry.`);
+			continue;
+		}
+		used.add(entry);
+		const dialects = entries.get(entry);
+		if (dialects) shipped.set(id, dialects);
+	}
+	for (const path of entries.keys()) {
+		if (!used.has(path)) problems.push(`The entry '${path}' matches no page.`);
+	}
+	if (problems.length) {
+		throw new Error(
+			`The docs record '${file}' does not match the docs pages. Fix it in drizzle-team/drizzle-orm-docs, where `
+				+ `'pnpm build' runs the same check.\n${problems.map((problem) => `- ${problem}`).join('\n')}`,
+		);
+	}
+	return shipped;
 };
 
 // Splits a page at `##`, `###` and `####` headings. Repeated headings get `-1`, `-2` anchor suffixes, as on GitHub.
@@ -192,6 +239,7 @@ const docsCommitOf = (docsRepo: string): string => {
 };
 
 // Builds the docs index from a checkout of drizzle-team/drizzle-orm-docs and writes its two files into `outDir`.
+// The record of the docs folder decides which pages ship and which dialects each page is for.
 export const writeDocsIndex = async (docsRepo: string, outDir: string) => {
 	const contentDir = join(docsRepo, 'src', 'content', 'docs');
 	const partialsDir = join(docsRepo, 'src', 'mdx');
@@ -199,15 +247,19 @@ export const writeDocsIndex = async (docsRepo: string, outDir: string) => {
 
 	const pages: DocsPage[] = [];
 	const documents: Record<string, unknown>[] = [];
-	for (const file of walk(contentDir).sort()) {
-		const id = relative(contentDir, file).replace(/\.mdx$/, '').split(sep).join('/');
+	const idOf = (file: string) => relative(contentDir, file).replace(/\.mdx$/, '').split(sep).join('/');
+	const files = walk(contentDir).sort();
+	const shipped = readRecord(contentDir, files.map(idOf));
+	for (const file of files) {
+		const id = idOf(file);
+		const dialects = shipped.get(id);
+		if (!dialects) continue;
 		const { fields, body } = parseFrontmatter(readFileSync(file, 'utf8'));
 		const markdown = cleanMdx(body, partialsDir);
 		if (markdown.length < 40) continue;
 		const title = toPlainText(fields['title'] || markdown.match(/^#\s+(.+)$/m)?.[1] || id);
 		const description = fields['description'] || firstParagraph(markdown.replace(/^#\s+.+$/m, ''));
 		const kind = kindOf(id);
-		const dialects = dialectsOf(id, markdown);
 		const sections = splitSections(title, markdown);
 		pages.push({ id, title, description, kind, dialects, sections });
 		for (const section of sections) {
@@ -231,5 +283,10 @@ export const writeDocsIndex = async (docsRepo: string, outDir: string) => {
 	mkdirSync(outDir, { recursive: true });
 	writeFileSync(join(outDir, INDEX_FILE), index);
 	writeFileSync(join(outDir, PAGES_FILE), pagesData);
-	return { pages: pages.length, sections: documents.length, bytes: index.length + pagesData.length };
+	return {
+		pages: pages.length,
+		omitted: files.length - shipped.size,
+		sections: documents.length,
+		bytes: index.length + pagesData.length,
+	};
 };
