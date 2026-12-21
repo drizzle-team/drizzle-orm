@@ -93,14 +93,6 @@ export const isSystemRole = (name: string) => {
 	return systemRoles.indexOf(name) >= 0;
 };
 
-/*
-	CHECK (((email)::text <> 'test@gmail.com'::text))
-	Where (email) is column in table
-*/
-export const parseCheckDefinition = (value: string): string => {
-	return value.replace(/^CHECK\s*\(\(/, '').replace(/\)\)\s*$/, '');
-};
-
 const identifierPattern = /"(?:[^"]|"")*"|[A-Za-z_][\w$]*/;
 const literalOrQualifiedNamePattern = new RegExp(
 	`\\b[be]'(?:[^'\\\\]|\\\\.)*'|'(?:[^']|'')*'|(${identifierPattern.source})((?:\\.(?:${identifierPattern.source})){2,})|"(?:[^"]|"")*"`,

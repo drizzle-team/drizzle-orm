@@ -674,6 +674,7 @@ export const introspectDetails = async (
 		name: string;
 		type: 'p' | 'u' | 'c'; // p - primary key, u - unique, c - check
 		definition: string;
+		expression: string | null;
 		indexId: number | string;
 		columnsOrdinals: number[];
 	}>(`
@@ -684,6 +685,7 @@ export const introspectDetails = async (
 			conname AS "name",
 			contype::text AS "type", 
 			pg_catalog.pg_get_constraintdef(oid) AS "definition",
+			CASE WHEN contype OPERATOR(pg_catalog.=) 'c' THEN pg_catalog.pg_get_expr(conbin, conrelid) END AS "expression",
 			conindid AS "indexId",
 			conkey AS "columnsOrdinals"
 		FROM
@@ -1122,7 +1124,7 @@ export const introspectDetails = async (
 			schema: table.schema,
 			table: table.name,
 			name: check.name,
-			value: check.definition.startsWith('CHECK (') ? check.definition.slice(7, -1) : check.definition,
+			value: check.expression!,
 		});
 	}
 	progressCallback('checks', checks.length, 'done');
