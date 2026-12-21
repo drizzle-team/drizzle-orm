@@ -152,7 +152,7 @@ export const createDDL = () => {
 		views: {
 			schema: 'string',
 			name: 'string',
-			definition: 'string?',
+			definition: 'query?',
 			with: {
 				checkOption: ['local', 'cascaded', null],
 				securityBarrier: 'boolean?',

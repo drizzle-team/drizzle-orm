@@ -9,6 +9,7 @@ import {
 	pgPolicy,
 	pgSchema,
 	pgTable,
+	pgView,
 	text as pgText,
 } from 'drizzle-orm/pg-core';
 import { check, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
@@ -478,6 +479,35 @@ test('push postgres gives a text that does not parse in `parseWarnings` in json 
 		parseWarnings: [idCheckWarning],
 	});
 	expect(unchanged).toStrictEqual({ status: 'no_changes', dialect: 'postgresql' });
+
+	await returnPGlite(client);
+});
+
+test('push postgres keeps a view with a query that does not parse and gives a warning in json mode', async () => {
+	const client = await borrowPGlite();
+	await client.query('CREATE TABLE base (id integer);');
+	await client.query('CREATE VIEW v AS SELECT id FROM base;');
+	const schema = pgFromExports({
+		base: pgTable('base', { id: pgInteger() }),
+		v: pgView('v', { id: pgInteger() }).as(sql.raw('select id from base where')),
+	});
+
+	const env = await runPushPostgres(schema, new HintsHandler(), client);
+
+	expect(env).toStrictEqual({
+		status: 'no_changes',
+		dialect: 'postgresql',
+		parseWarnings: [{
+			entityType: 'views',
+			schema: 'public',
+			table: null,
+			name: 'v',
+			field: 'definition',
+			text: 'select id from base where',
+			message: 'syntax error at end of input',
+			offset: 25,
+		}],
+	});
 
 	await returnPGlite(client);
 });

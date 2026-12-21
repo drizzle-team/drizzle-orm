@@ -407,7 +407,7 @@ Examples:
 
 ## `parseWarnings`
 
-For postgresql, the `ok` and `no_changes` responses of `generate` and `push` have `parseWarnings` when the diff meets an SQL text that the parser cannot read. The field is absent when every text parses. The diff compares such a text as plain text, so `push` can repeat the same statement on every run.
+For postgresql, the `ok` and `no_changes` responses of `generate` and `push` have `parseWarnings` when the diff meets an SQL text that the parser cannot read. The field is absent when every text parses. The diff compares such a text as plain text, so `push` can repeat the same statement on every run. `push` does not change a view with such a query.
 
 ```json
 {
@@ -428,7 +428,7 @@ For postgresql, the `ok` and `no_changes` responses of `generate` and `push` hav
 }
 ```
 
-- `entityType` is `columns`, `indexes`, `checks` or `policies`.
+- `entityType` is `columns`, `indexes`, `checks`, `policies` or `views`. For a view, `table` is `null`.
 - `field` is the field of the entity that has the text.
 - `offset` is the position in `text` where the error starts, or `null` if the parser does not give it.
 
