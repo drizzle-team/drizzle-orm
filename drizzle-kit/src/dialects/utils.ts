@@ -284,8 +284,9 @@ export interface SchemaMetadata {
 
 /*
 	DFS topological sort of create_view statements
-	Every view goes after the views it reads from (direct dependencies from metadata, see `findViewDependencies` in dialects/drizzle.ts)
-	dependencies that are not created in this migration are skipped, without metadata the order is kept as is
+	Every view goes after the views it reads from in `viewDependencies`. For Postgres they come from
+	`viewsReadIn` in postgres/diff.ts, and for the other dialects from `findViewDependencies` in dialects/drizzle.ts.
+	Dependencies that are not in `statements` are skipped. Without `viewDependencies` the order is kept as is.
 
 	fixes https://github.com/drizzle-team/drizzle-orm/issues/4520 and https://github.com/drizzle-team/drizzle-orm/issues/6176
 */
