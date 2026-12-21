@@ -5,6 +5,7 @@
 import type { Footprint } from '../commutativity/engine';
 import { type Def, type Delta, parseEntityKey, type Row } from '../dialects/dialect';
 import type { ConcurrentlyResolver } from '../dialects/postgres/diff';
+import type { SqlParseWarning } from '../dialects/postgres/parse-warnings';
 import { array, validator } from '../dialects/simpleValidator';
 import type { SchemaMetadata } from '../dialects/utils';
 import type { Dialect } from '../utils/schemaValidator';
@@ -72,6 +73,8 @@ export type DeltaFormat<TState extends State = any, TStatement = any> = {
 		noTransaction?: boolean;
 		// What the user must know about the SQL, for example that a table is recreated.
 		warnings?: string[];
+		// The texts that the parser cannot read, for the JSON output. `warnings` has them as text.
+		parseWarnings?: SqlParseWarning[];
 	}>;
 	// Converts the schema files to a state, with the errors and the warnings as text. A dialect that reads
 	// `schemaSource` loads it in place of the files. The config holds the sqlite source for sqlite and turso, and

@@ -8,6 +8,7 @@ import type { DeltaFormat } from '../../migrations/delta-format';
 import { footprintsOf } from './commutativity';
 import { DuplicateEntityError, fromEntities, type PostgresDDL, type PostgresEntity } from './ddl';
 import { defaultNameForPK } from './grammar';
+import { sqlParseWarning } from './parse-warnings';
 import { type AnyDeltaPostgresSnapshot, type PostgresSnapshotV8, validateSnapshot } from './snapshot';
 import type { JsonStatement } from './statements';
 import { isDeltaSnapshot, isSnapshotV8, latestVersion, upToV11, upToV8 } from './versions';
@@ -34,8 +35,9 @@ export const postgresFormat: DeltaFormat<PostgresDDL, JsonStatement> = {
 	fromEntities,
 	validate: validateSnapshot,
 	footprintsOf,
-	diff: async (from, to, resolverOf, { metadata, keepGeneratedNames, concurrentlyResolver } = {}) =>
-		(await import('./diff')).ddlDiff(
+	diff: async (from, to, resolverOf, { metadata, keepGeneratedNames, concurrentlyResolver } = {}) => {
+		const { ddlDiff } = await import('./diff');
+		const { warnings: parseWarnings, ...result } = await ddlDiff(
 			from,
 			to,
 			resolverOf,
@@ -43,7 +45,9 @@ export const postgresFormat: DeltaFormat<PostgresDDL, JsonStatement> = {
 			metadata,
 			keepGeneratedNames,
 			concurrentlyResolver,
-		),
+		);
+		return { ...result, warnings: parseWarnings.map(sqlParseWarning), parseWarnings };
+	},
 	loadSchema: async (filenames, schemaSource) => {
 		const { prepareFromSchemaFiles } = await import('./drizzle');
 		const { stateOfSchema } = await import('./serializer');

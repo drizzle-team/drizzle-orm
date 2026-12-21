@@ -6,6 +6,7 @@ import type { EntitiesFilterConfig } from '../cli/validations/common';
 import type { PostgresCredentials } from '../cli/validations/postgres';
 import type { PostgresEntity } from '../dialects/postgres/ddl';
 import { createDDL, fromEntities, interimToDDL } from '../dialects/postgres/ddl';
+import type { SqlParseWarning } from '../dialects/postgres/parse-warnings';
 import type {
 	AnyDeltaPostgresSnapshot,
 	PostgresBaseSnapshot,
@@ -75,11 +76,14 @@ export const generateDrizzleJson = async (
 // and the hints that the run applied. Each argument is a schema state or a full state of an older format, and `prev`
 // is usually the result of `reconstruct`. If `prev` is not given or has the origin id, the snapshot is a base
 // snapshot. Otherwise it is a diff snapshot. Its parents are the `leafIds` of `prev`, or only `prev` without them.
+// `parseWarnings` has the SQL texts that the parser cannot read, and the function does not print them.
 export const generateMigration = async (
 	prev: PostgresSchemaState | Record<string, any> | null | undefined,
 	cur: PostgresSchemaState | Record<string, any>,
 	options?: { hints?: Hint[]; interactive?: boolean; createSchemaIfNotExists?: boolean },
-): Promise<{ sqlStatements: string[]; snapshot: PostgresSnapshot; hints: Hint[] }> => {
+): Promise<
+	{ sqlStatements: string[]; snapshot: PostgresSnapshot; hints: Hint[]; parseWarnings: SqlParseWarning[] }
+> => {
 	const { randomUUID } = await import('crypto');
 	const { resolverOf } = await import('../cli/prompts');
 	const { runWithApiHints } = await import('../cli/hints');
@@ -124,10 +128,13 @@ export const generateMigration = async (
 				deltas: diff.deltas,
 			}
 			: { type: 'base', ...header, prevIds: [originUUID], footprints: [], ddl: to.entities.list() };
-		return { sqlStatements, snapshot, hints: hints.resolvedHints };
+		return { sqlStatements, snapshot, hints: hints.resolvedHints, parseWarnings: diff.warnings };
 	}, options?.interactive);
 };
 
+// Returns the SQL statements that turn the database into the schema of `imports`, and `apply`, which runs them.
+// `warnings` has the data loss checks. `parseWarnings` has the SQL texts that the parser cannot read, and the function
+// does not print them.
 export const pushSchema = async (
 	imports: Record<string, unknown>,
 	drizzleInstance: PgAsyncDatabase<any>,
@@ -183,8 +190,8 @@ export const pushSchema = async (
 
 	// With `interactive`, the data loss checks do not ask for confirmations. They return `warnings`, and the caller
 	// shows them before it calls `apply`.
-	const { sqlStatements, warnings, hints } = await runWithApiHints(options?.hints ?? [], async (userHints) => {
-		const { sqlStatements, statements } = await ddlDiff(
+	const result = await runWithApiHints(options?.hints ?? [], async (userHints) => {
+		const { sqlStatements, statements, warnings: parseWarnings } = await ddlDiff(
 			from,
 			to,
 			resolverOf(userHints),
@@ -196,13 +203,15 @@ export const pushSchema = async (
 		const warnings = await suggestions(db, statements, userHints);
 		userHints.throwIfMissingHints();
 
-		return { sqlStatements, warnings, hints: userHints.resolvedHints };
+		return { sqlStatements, warnings, hints: userHints.resolvedHints, parseWarnings };
 	}, options?.interactive);
+	const { sqlStatements, warnings, hints, parseWarnings } = result;
 
 	return {
 		sqlStatements,
 		warnings,
 		hints,
+		parseWarnings,
 		apply: async () => {
 			const losses = warnings.map((x) => x.statement).filter((x) => typeof x !== 'undefined');
 			for (const st of losses) {

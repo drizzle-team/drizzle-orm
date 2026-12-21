@@ -3,7 +3,14 @@ import { PGlite } from '@electric-sql/pglite';
 import { createClient as createLibsqlClient } from '@libsql/client';
 import BetterSqlite3 from 'better-sqlite3';
 import { sql } from 'drizzle-orm';
-import { integer as pgInteger, pgPolicy, pgSchema, pgTable, text as pgText } from 'drizzle-orm/pg-core';
+import {
+	check as pgCheck,
+	integer as pgInteger,
+	pgPolicy,
+	pgSchema,
+	pgTable,
+	text as pgText,
+} from 'drizzle-orm/pg-core';
 import { check, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -72,6 +79,7 @@ const runPushPostgres = async (
 	schema: PreparedPostgresSchema,
 	hints: HintsHandler,
 	client: PGlite,
+	explain = false,
 ) => {
 	const pushPostgres = await import('../../src/cli/commands/push-postgres');
 	return runWithCliContext({ output: 'json', interactive: false }, () =>
@@ -81,7 +89,7 @@ const runPushPostgres = async (
 			{ driver: 'pglite', client } as never,
 			[] as never,
 			false,
-			false,
+			explain,
 			{ table: '__drizzle_migrations', schema: 'public' },
 			hints,
 		));
@@ -439,6 +447,65 @@ test('push postgres orders rename hint resolves create_or_rename and applies cha
 	expect(tables.rows.map((r) => r.tablename)).toStrictEqual(['orders1']);
 
 	await returnPGlite(client);
+});
+
+// The database has the check `id > 1`, and the schema changes it to a text that does not parse.
+const idCheck = (condition: string) =>
+	pgFromExports({ base: pgTable('base', { id: pgInteger() }, () => [pgCheck('id_check', sql.raw(condition))]) });
+const idCheckWarning = {
+	entityType: 'checks',
+	schema: 'public',
+	table: 'base',
+	name: 'id_check',
+	field: 'value',
+	text: '(id > 2',
+	message: 'syntax error at end of input',
+	offset: 7,
+};
+
+test('push postgres gives a text that does not parse in `parseWarnings` in json mode', async () => {
+	const client = await borrowPGlite();
+	await client.query('CREATE TABLE base (id integer CONSTRAINT id_check CHECK (id > 1));');
+
+	const env = await runPushPostgres(idCheck('(id > 2'), new HintsHandler(), client, true);
+	const unchanged = await runPushPostgres(idCheck('id > 1'), new HintsHandler(), client, true);
+
+	expect(env).toStrictEqual({
+		status: 'ok',
+		dialect: 'postgresql',
+		statements: [expect.objectContaining({ type: 'alter_check' })],
+		hints: [],
+		parseWarnings: [idCheckWarning],
+	});
+	expect(unchanged).toStrictEqual({ status: 'no_changes', dialect: 'postgresql' });
+
+	await returnPGlite(client);
+});
+
+test('generate postgres gives a text that does not parse in `parseWarnings` in json mode', async () => {
+	const { generateMigration } = await import('../../src/cli/commands/generate-delta');
+	const { postgresFormat } = await import('../../src/dialects/postgres/format');
+	const out = mkdtempSync(join(tmpdir(), 'drizzle-kit-parse-warnings-json-'));
+	const generate = (condition: string, explain: boolean) =>
+		runWithCliContext({ output: 'json', interactive: false }, () =>
+			generateMigration({
+				dialect: 'postgresql',
+				out,
+				filenames: ['schema.ts'],
+				schemaSource: PgSchemaSource.fromSchema(idCheck(condition)),
+				explain,
+				name: 'test',
+				breakpoints: false,
+				hints: new HintsHandler(),
+			} as never, postgresFormat));
+
+	const first = await generate('id > 1', false);
+	const explained = await generate('(id > 2', true);
+	const second = await generate('(id > 2', false);
+
+	expect(first).not.toHaveProperty('parseWarnings');
+	expect(explained).toMatchObject({ status: 'ok', parseWarnings: [idCheckWarning] });
+	expect(second).toMatchObject({ status: 'ok', parseWarnings: [idCheckWarning] });
 });
 
 describe('push postgres confirm_data_loss[view] in json mode', () => {
