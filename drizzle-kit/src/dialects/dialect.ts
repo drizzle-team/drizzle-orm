@@ -17,8 +17,13 @@ type EnumField = readonly (string | null)[];
 type ObjectField = { [field: string]: Field };
 type ObjectArrayField = readonly [ObjectField];
 
+// The kind of SQL that a text field holds. `diff.all` can compare two texts of such a field by meaning.
+export type SqlKind = 'expression';
+
 export type Field =
 	| 'string'
+	| SqlKind
+	| `${SqlKind}?`
 	| 'number'
 	| 'boolean'
 	| 'string[]'
@@ -32,11 +37,11 @@ export type Def = Record<string, Field>;
 
 type Simplify<T> = { [K in keyof T]: T[K] } & {};
 
-type FieldType<F> = F extends 'string' ? string
+type FieldType<F> = F extends 'string' | SqlKind ? string
 	: F extends 'number' ? number
 	: F extends 'boolean' ? boolean
 	: F extends 'string[]' ? string[]
-	: F extends 'string?' ? string | null
+	: F extends 'string?' | `${SqlKind}?` ? string | null
 	: F extends 'number?' ? number | null
 	: F extends 'boolean?' ? boolean | null
 	: F extends readonly [infer E] ? (E extends Record<string, Field> ? InferRow<E>[] : F[number])
@@ -170,6 +175,7 @@ function matches(row: Row, where: Row): boolean {
 }
 
 const nonNullableType = (s: string) => (s.endsWith('?') ? s.slice(0, -1) : s);
+const isSqlKind = (s: string): s is SqlKind => s === 'expression';
 
 export function validateRow(data: any, def: Def, deep = false): boolean {
 	if (typeof data !== 'object' || data === null) return false;
@@ -183,7 +189,7 @@ export function validateRow(data: any, def: Def, deep = false): boolean {
 			const nullable = f.endsWith('?');
 			if (data[k] === null) {
 				if (!nullable) return false;
-			} else if (typeof data[k] !== nonNullableType(f)) return false;
+			} else if (typeof data[k] !== (isSqlKind(nonNullableType(f)) ? 'string' : nonNullableType(f))) return false;
 		} else if (Array.isArray(f)) {
 			if (typeof f[0] === 'string' || f[0] === null) {
 				if (!(f as readonly any[]).some((e) => e === data[k])) return false; // enum
@@ -525,11 +531,52 @@ function build<M extends Record<string, Row>>(internals: Internals): DDL<M> {
 	return ddl as DDL<M>;
 }
 
+export type FieldOf<M extends Record<string, Row>> = { [K in keyof M]: keyof M[K] & string }[keyof M];
+
+// Says if two SQL texts of a field mean the same. `field` is the field of the entity that holds the texts, also
+// when they are deeper inside it. `left` and `right` are the entities that hold the texts. `owner` is the object
+// of `right` that holds the text: the entity, or an object inside it, such as one column of an index.
+export type SameSql<M extends Record<string, Row> = any> = (
+	kind: SqlKind,
+	field: FieldOf<M>,
+	from: string,
+	to: string,
+	left: Row,
+	right: Row,
+	owner: Row,
+) => boolean;
+
+// Compares two values of a field as `isEqual` does, but two SQL texts with `isSameSql`.
+function isSameValue(
+	field: Field | undefined,
+	from: any,
+	to: any,
+	owner: Row,
+	isSameSql: (kind: SqlKind, from: string, to: string, owner: Row) => boolean,
+): boolean {
+	if (isEqual(from, to)) return true;
+	if (field === undefined || from === null || to === null) return false;
+	if (typeof field === 'string') {
+		const kind = nonNullableType(field);
+		return isSqlKind(kind) && isSameSql(kind, from, to, owner);
+	}
+	if (!Array.isArray(field)) {
+		return Object.entries(field as ObjectField).every(([key, inner]) =>
+			isSameValue(inner, from[key], to[key], to, isSameSql)
+		);
+	}
+	const [element] = field;
+	return typeof element === 'object' && element !== null && from.length === to.length
+		&& from.every((item: Row, idx: number) => isSameValue(element, item, to[idx], to[idx], isSameSql));
+}
+
 function _diff(
 	a: AnyDDL,
 	b: AnyDDL,
 	type: string | undefined,
 	mode: 'all' | 'create' | 'drop' | 'createdrop' | 'alter',
+	defs?: Record<string, Def>,
+	isSameSql?: SameSql,
 ): Row[] {
 	// The rows of one type come from its own collection, because filtering `entities` by type scans every entity
 	const rowsOf = (ddl: AnyDDL) =>
@@ -557,7 +604,16 @@ function _diff(
 			let changed = false;
 			for (const f of new Set([...Object.keys(oldRow), ...Object.keys(newRow)])) {
 				if (f === 'entityType') continue;
-				if (!isEqual(oldRow[f], newRow[f])) {
+				const isSame = defs && isSameSql
+					? isSameValue(
+						defs[newRow.entityType]?.[f],
+						oldRow[f],
+						newRow[f],
+						newRow,
+						(kind, from, to, owner) => isSameSql(kind, f, from, to, oldRow, newRow, owner),
+					)
+					: isEqual(oldRow[f], newRow[f]);
+				if (!isSame) {
 					changed = true;
 					changes[f] = { from: oldRow[f], to: newRow[f] };
 				}
@@ -596,8 +652,10 @@ export namespace diff {
 		a: DDL<M>,
 		b: DDL<M>,
 		type?: K,
+		// Without it, two SQL texts compare as plain strings.
+		isSameSql?: SameSql<M>,
 	): (CreatesOf<M, K> | DropsOf<M, K> | AltersOf<M, K>)[] {
-		return _diff(a, b, type, 'all') as any;
+		return _diff(a, b, type, 'all', b._.defs, isSameSql) as any;
 	}
 	export function creates<M extends Record<string, Row>, K extends Coll<M> = Coll<M>>(
 		a: DDL<M>,

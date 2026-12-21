@@ -523,6 +523,7 @@ const createIndexConvertor = convertor('create_index', (st) => {
 	const indexPart = isUnique ? 'UNIQUE INDEX' : 'INDEX';
 	const value = columns
 		.map((it) => {
+			if (it.sql) return it.sql;
 			const expr = it.isExpression ? it.value : `"${it.value}"`;
 			const opcl = it.opclass && !it.opclass.default ? ` ${it.opclass.name}` : '';
 

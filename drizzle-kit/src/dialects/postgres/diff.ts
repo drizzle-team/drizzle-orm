@@ -1,17 +1,16 @@
+import { ast, isSameAst } from 'open-grammar/postgres/query';
 import type { RenameResolverOf } from '../../migrations/convert';
 import { trimChar } from '../../utils';
 import { mockResolver } from '../../utils/mocks';
-import { deepStrictEqual } from '../../utils/node-assert/deep-strict-equal';
 import { diffStringArrays } from '../../utils/sequence-matcher';
-import { parse } from '../../utils/when-json-met-bigint';
-import { type Delta, delta, diff } from '../dialect';
+import { type Delta, delta, diff, type FieldOf, type SameSql } from '../dialect';
 import { columnsOfCheck, dependencyReader } from '../grammar';
 import { entityDiffer, preserveEntityNames, sortCreateViews } from '../utils';
 import type { SchemaMetadata } from '../utils';
 import { fromJson } from './convertor';
-import type { Column, DiffEntities, ForeignKey, Index, PostgresDDL, View } from './ddl';
+import type { Column, DiffEntities, ForeignKey, Index, PostgresDDL, PostgresEntities, View } from './ddl';
 import { createDDL, tablesFromDDL } from './ddl';
-import { defaults, defaultsCommutative, isSerialType } from './grammar';
+import { defaults, defaultsCommutative, isSerialType, splitIndexExpressionsForPush, typeTextOf } from './grammar';
 import { type NameStep, orderByFreedNames, relationName, renamesAndMoves } from './rename-order';
 import type { JsonAlterCheck, JsonAlterPrimaryKey, JsonRecreateIndex, JsonStatement } from './statements';
 import { prepareStatement } from './statements';
@@ -32,6 +31,28 @@ const pkColumnsOf = (ddl: PostgresDDL) =>
 	new Set(
 		ddl.pks.list().flatMap((pk) => pk.columns.map((name) => columnKey({ schema: pk.schema, table: pk.table, name }))),
 	);
+
+// The definition that parses the expression in a field of an entity.
+const expressionDefinitionOf = (field: FieldOf<PostgresEntities>) => {
+	switch (field) {
+		case 'default':
+			return ast.columnDefinition.parts.default.parts.expression;
+		case 'generated':
+			return ast.columnDefinition.parts.generated.parts.expression;
+		case 'columns':
+			return ast.indexElement.parts.expression;
+		case 'where':
+			return ast.createIndex.parts.where;
+		case 'value':
+			return ast.checkConstraint.parts.expression;
+		case 'using':
+			return ast.createPolicy.parts.using;
+		case 'withCheck':
+			return ast.createPolicy.parts.withCheck;
+		default:
+			throw new Error(`The field "${field}" holds no expression`);
+	}
+};
 
 export const ddlDiffDry = async (
 	ddlFrom: PostgresDDL,
@@ -126,8 +147,44 @@ export const ddlDiff = async (
 		}
 	}
 
-	const all = diff.all(ddl1, ddl2);
+	// Postgres gives an expression back in another form than the schema file has it: `a > 0` comes back as
+	// `(a > 0)`. The table, the types of its columns and its renamed columns give the meaning of a column name.
+	const isSameSql: SameSql<PostgresEntities> = (_kind, field, from, to, _left, right, owner) => {
+		if (owner.isExpression === false) return false;
+		const { schema, table } = right;
+		return isSameAst(from, to, expressionDefinitionOf(field), {
+			table,
+			columnTypes: Object.fromEntries(
+				ddl2.columns.list({ schema, table }).map((column) => [column.name, typeTextOf(column)]),
+			),
+			renamedColumns: Object.fromEntries(
+				columnRenames.filter((rename) => rename.to.schema === schema && rename.to.table === table)
+					.map((rename) => [rename.from.name, rename.to.name]),
+			),
+			...(right.entityType === 'columns' && { type: typeTextOf(right as Column) }),
+		});
+	};
 	const deltas: Delta[] = [...entities.renameDeltas, ...delta(ddl1, ddl2)];
+	// The comparison uses copies, so the statements and the snapshot keep the text that the schema gives.
+	const [left, right] = [ddl1.clone(), ddl2.clone()];
+	for (const index of [...left.indexes.list(), ...right.indexes.list()]) {
+		for (const column of index.columns) column.sql = null;
+	}
+	if (mode === 'push') {
+		splitIndexExpressionsForPush(left);
+		splitIndexExpressionsForPush(right);
+		// Push ignores the operator class of an index column: the database names the default class of a column,
+		// and the schema names a class only if the user gave one.
+		for (const { schema, name, columns } of left.indexes.list()) {
+			const to = right.indexes.one({ schema, name })?.columns;
+			if (to?.length !== columns.length) continue;
+			left.indexes.update({
+				set: { columns: columns.map((column, idx) => ({ ...column, opclass: to[idx]!.opclass })) },
+				where: { schema, name },
+			});
+		}
+	}
+	const all = diff.all(left, right, undefined, isSameSql);
 	const alters = all.filter((it): it is Extract<typeof it, { $diffType: 'alter' }> => it.$diffType === 'alter');
 
 	const jsonStatements: JsonStatement[] = [];
@@ -205,10 +262,7 @@ export const ddlDiff = async (
 
 	const jsonRecreateIndex: JsonRecreateIndex[] = [];
 	for (const idx of indexesAlters) {
-		const forWhere = !!idx.where && (idx.where.from !== null && idx.where.to !== null ? mode !== 'push' : true);
-		const forColumns = !!idx.columns && (idx.columns.from.length === idx.columns.to.length ? mode !== 'push' : true);
-
-		if (idx.isUnique || idx.method || idx.with || forColumns || forWhere) {
+		if (idx.isUnique || idx.method || idx.with || idx.columns || idx.where) {
 			const index = ddl2.indexes.one({ schema: idx.schema, table: idx.table, name: idx.name })!;
 
 			// when a column used by the index is being dropped, emit a plain drop_index instead of recreate
@@ -253,42 +307,12 @@ export const ddlDiff = async (
 	);
 
 	const columnAlters = alters.filter((it) => it.entityType === 'columns').filter((it) => {
-		if (
-			it.default
-			&& ((it.$left.type === 'json' && it.$right.type === 'json')
-				|| (it.$left.type === 'jsonb' && it.$right.type === 'jsonb'))
-		) {
-			if (it.default.from !== null && it.default.to !== null) {
-				const parsedLeft = parse(trimChar(it.default.from, "'"));
-				const parsedRight = parse(trimChar(it.default.to, "'"));
-
-				try {
-					deepStrictEqual(parsedLeft, parsedRight);
-					delete it.default;
-				} catch {}
-
-				// const left = stringify(parsedLeft);
-				// const right = stringify(parsedRight);
-
-				// if (left === right) {
-				// 	delete it.default;
-				// }
-			}
-		}
-
-		if (!it.type && it.default && defaultsCommutative(it.default, it.$right.type, it.$right.dimensions)) {
+		if (!it.type && it.default && defaultsCommutative(it.default, it.$right.type)) {
 			delete it.default;
 		}
 
 		// commutative types
-		if (it.type) {
-			if (
-				it.type.from === it.type.to.replace('numeric', 'decimal')
-				|| it.type.to === it.type.from.replace('numeric', 'decimal')
-			) {
-				delete it.type;
-			}
-		}
+		if (it.type && isSameAst(it.type.from, it.type.to, ast.columnDefinition.parts.type)) delete it.type;
 
 		// geometry
 		if (it.type && it.$right.type.startsWith('geometry(point') && it.$left.type.startsWith('geometry(point')) {
@@ -299,11 +323,6 @@ export const ddlDiff = async (
 			// undefined or 0 are defaults srids
 			if (typeof leftSrid === 'undefined' && rightSrid === '0') delete it.type;
 			if (typeof rightSrid === 'undefined' && leftSrid === '0') delete it.type;
-		}
-
-		// numeric(19) === numeric(19,0)
-		if (it.type && it.type.from.replace(',0)', ')') === it.type.to) {
-			delete it.type;
 		}
 
 		// Ignores a change of only `typeSchema` when one state has no schema, because a snapshot of an older
@@ -450,11 +469,6 @@ export const ddlDiff = async (
 			return;
 		}
 
-		// We should check on push only here since
-		// if check definition was updated because of dropping column - we need to create
-		// that check back and ignore other
-		if (mode === 'push') return;
-
 		jsonAlterCheckConstraints.push(prepareStatement('alter_check', {
 			diff: it,
 			newColumns: newColumns,
@@ -469,11 +483,6 @@ export const ddlDiff = async (
 	const jsonRenamePoliciesStatements = policyRenames.map((it) => prepareStatement('rename_policy', it));
 
 	const alteredPolicies = alters.filter((it) => it.entityType === 'policies').filter((it) => {
-		if (it.withCheck && it.withCheck.from && it.withCheck.to) {
-			if (it.withCheck.from === `(${it.withCheck.to})` || it.withCheck.to === `(${it.withCheck.from})`) {
-				delete it.withCheck;
-			}
-		}
 		return ddl1.policies.hasDiff(it);
 	});
 
@@ -483,7 +492,7 @@ export const ddlDiff = async (
 	// using/withcheck in policy is a SQL expression which can be formatted by database in a different way,
 	// thus triggering recreations/alternations on push
 	const jsonAlterOrRecreatePoliciesStatements = alteredPolicies.filter((it) => {
-		return it.as || it.for || it.roles || !((it.using || it.withCheck) && mode === 'push');
+		return it.as || it.for || it.roles || it.using || it.withCheck;
 	}).map(
 		(it) => {
 			const to = ddl2.policies.one({
@@ -778,10 +787,7 @@ export const ddlDiff = async (
 		createViews.push(createView(it));
 	});
 
-	const columnsToRecreate = columnAlters.filter((it) => it.generated && it.generated.to !== null).filter((it) => {
-		// if push and definition changed
-		return !(it.generated?.to && it.generated.from && mode === 'push');
-	});
+	const columnsToRecreate = columnAlters.filter((it) => it.generated && it.generated.to !== null);
 
 	const isSameFk = (a: ForeignKey, b: ForeignKey) => a.schema === b.schema && a.table === b.table && a.name === b.name;
 	// Collects the foreign keys that must be dropped and created again with the recreated columns. A key can

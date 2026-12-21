@@ -352,7 +352,7 @@ describe('validateSnapshot', () => {
 			table: 'users',
 			name: 'users_id_idx',
 			nameExplicit: true,
-			columns: [{ value: 'id', isExpression: false, asc: true, nullsFirst: false, opclass: null }],
+			columns: [{ value: 'id', isExpression: false, asc: true, nullsFirst: false, opclass: null, sql: null }],
 			isUnique: false,
 			where: null,
 			with: '',

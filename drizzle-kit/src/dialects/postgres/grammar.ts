@@ -1,10 +1,9 @@
-import { Temporal } from '@js-temporal/polyfill';
+import { ast, parseAst } from 'open-grammar/postgres/query';
 import type { possibleIntervals } from '../../utils';
 import {
 	hasTimeZoneSuffix,
 	isDate,
 	isTime,
-	isTimestamp,
 	parseEWKB,
 	parseIntervalFields,
 	stringifyArray,
@@ -23,7 +22,7 @@ import {
 	parseParams,
 	unescapeFromSqlDefault,
 } from '../grammar';
-import type { Column, DiffEntities, PostgresEntities } from './ddl';
+import type { Column, DiffEntities, Index, PostgresDDL, PostgresEntities } from './ddl';
 import type { Import } from './typescript';
 
 // a constant default is stored as one quoted literal ('...'::type, the cast is trimmed on introspect),
@@ -2130,108 +2129,15 @@ export const mapSerialToInt = (type: string) => {
 	}
 };
 
-// map all to utc with saving precision
-function formatTimestampTz(date: string) {
-	if (!isTimestamp(date)) return date;
-
-	// Convert to Temporal.Instant
-	const instant = Temporal.Instant.from(date);
-
-	const iso = instant.toString({ timeZone: 'UTC' });
-
-	// const fractionalDigits = iso.split('.')[1]!.length;
-
-	// // decide whether to limit precision
-	// const formattedPrecision = fractionalDigits > precision
-	// 	// @ts-expect-error
-	// 	? instant.toString({ fractionalSecondDigits: precision })
-	// 	: iso;
-
-	return iso;
-}
-function formatTime(date: string) {
-	if (!isTime(date)) return date;
-
-	// Convert to Temporal.Instant
-	const instant = Temporal.Instant.from(`1970-01-01 ${date}`);
-
-	const iso = instant.toString({ timeZone: 'UTC' });
-
-	// const fractionalDigits = iso.split('.')[1]!.length;
-
-	// // decide whether to limit precision
-	// const formattedPrecision = fractionalDigits > precision
-	// 	// @ts-expect-error
-	// 	? instant.toString({ fractionalSecondDigits: precision })
-	// 	: iso;
-
-	return iso;
-}
 export const defaultsCommutative = (
 	diffDef: DiffEntities['columns']['default'],
 	type: string,
-	dimensions: number,
 ): boolean => {
 	if (!diffDef) return false;
 
-	let from = diffDef.from;
-	let to = diffDef.to;
+	const { from, to } = diffDef;
 
 	if (from === to) return true;
-	if (from === `(${to})`) return true;
-	if (to === `(${from})`) return true;
-
-	if (type.startsWith('timestamp') && type.includes('with time zone')) {
-		if (from && to) {
-			from = trimChar(from, "'");
-			to = trimChar(to, "'");
-
-			if (dimensions > 0) {
-				try {
-					const fromArray = stringifyArray(parseArray(from), 'sql', (v) => {
-						return `"${formatTimestampTz(v)}"`;
-					});
-					const toArray = stringifyArray(parseArray(to), 'sql', (v) => {
-						return `"${formatTimestampTz(v)}"`;
-					});
-
-					if (toArray === fromArray) return true;
-				} catch {}
-
-				return false;
-			}
-
-			if (formatTimestampTz(to) === formatTimestampTz(from)) return true;
-		}
-
-		return false;
-	}
-
-	if (type.startsWith('time') && type.includes('with time zone')) {
-		if (from && to) {
-			from = trimChar(from, "'");
-			to = trimChar(to, "'");
-
-			if (dimensions > 0) {
-				try {
-					const fromArray = stringifyArray(parseArray(from), 'sql', (v) => {
-						return `"${formatTime(v)}"`;
-					});
-					const toArray = stringifyArray(parseArray(to), 'sql', (v) => {
-						return `"${formatTime(v)}"`;
-					});
-
-					if (toArray === fromArray) return true;
-				} catch {}
-
-				return false;
-			}
-
-			if (formatTime(to) === formatTime(from)) return true;
-		}
-
-		return false;
-	}
 
 	// if define '[4.0]', psql will store it as '[4]'
 	if (type.startsWith('vector')) {
@@ -2239,6 +2145,45 @@ export const defaultsCommutative = (
 	}
 
 	return false;
+};
+
+// The type of a column as SQL text. The name of an enum can need quotes.
+export const typeTextOf = (it: Pick<Column, 'type' | 'typeSchema' | 'dimensions'>): string =>
+	(it.typeSchema ? `"${it.type.replaceAll('"', '""')}"` : it.type) + '[]'.repeat(it.dimensions);
+
+// A schema gives an index column that is an `sql` text as one expression, which can hold a plain column or the
+// order: `lower(email) desc`. The database gives the order in `asc` and `nullsFirst`, and a plain column by its
+// name. This changes a column of the first form to the second one, which is also the form in a snapshot.
+export const splitIndexColumn = (
+	column: Index['columns'][number],
+	mode: 'default' | 'push',
+): Index['columns'][number] => {
+	if (!column.isExpression) return column;
+	const { ast: element } = parseAst(column.value, ast.indexElement);
+	// The database gives no collation and no operator class in the text of an expression, so push compares
+	// without them. A snapshot keeps the whole text, because the fields of a column have no place for a collation.
+	if (!element || (mode === 'default' && (element.collation || element.operatorClass))) return column;
+
+	const asc = element.direction !== 'desc';
+	// Postgres puts nulls first in a descending order if the text does not say where they go.
+	const order = element.direction || element.nulls
+		? { asc, nullsFirst: element.nulls ? element.nulls === 'first' : !asc }
+		: {};
+	if (!element.expression) return { ...column, ...order, value: element.column!, isExpression: false };
+
+	const text = column.value.slice(element.expression.start, element.expression.end);
+	// An expression that does not start the text is inside parentheses, and an index column needs them.
+	return { ...column, ...order, value: element.expression.start === 0 ? text : `(${text})` };
+};
+
+export const splitIndexExpressionsForPush = (ddl: PostgresDDL) => {
+	for (const index of ddl.indexes.list()) {
+		if (!index.columns.some((column) => column.isExpression)) continue;
+		ddl.indexes.update({
+			set: { columns: index.columns.map((column) => splitIndexColumn(column, 'push')) },
+			where: { schema: index.schema, name: index.name },
+		});
+	}
 };
 
 export const existsInViewDef = (

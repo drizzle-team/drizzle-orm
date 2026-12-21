@@ -50,7 +50,16 @@ test('s02', async (t) => {
 
 test('s03', async (t) => {
 	const res = await diffSnapshotV7(db, s03new, s03);
-	expect(res.all).toStrictEqual([]);
+	// The v7 generator omits DESC for an index column that has an operator class,
+	// so the database holds these columns in ascending order and push corrects them.
+	expect(res.all).toStrictEqual([
+		'DROP INDEX "analytics"."analytics_metrics_key_ts_idx";',
+		'CREATE INDEX "analytics_metrics_key_ts_idx" ON "analytics"."metrics" ("metric_key" text_ops,"ts" timestamptz_ops DESC);',
+		'DROP INDEX "core"."core_audit_org_idx";',
+		'CREATE INDEX "core_audit_org_idx" ON "core"."audit_logs" ("organization_id","created_at" timestamptz_ops DESC);',
+		'DROP INDEX "core"."core_chat_conv_sent_at_idx";',
+		'CREATE INDEX "core_chat_conv_sent_at_idx" ON "core"."chat_messages" ("conversation_id","sent_at" timestamptz_ops DESC);',
+	]);
 });
 
 // Snapshot was generated on drizzle-kit@0.23.2 version. This already generated v7 snapshot, but still it lacked of "roles", "policies", "checks", "views" in v7
