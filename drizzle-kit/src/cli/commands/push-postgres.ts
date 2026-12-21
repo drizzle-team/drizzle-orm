@@ -58,7 +58,7 @@ export const handle = async (
 	const existing = extractPostgresExisting(res.schemas, res.views, res.matViews);
 	const entityFilter = prepareEntityFilter('postgresql', filters, existing);
 
-	const { schema: schemaTo, metadata, errors, warnings } = fromDrizzleSchema(res, entityFilter);
+	const { schema: schemaTo, errors, warnings } = fromDrizzleSchema(res, entityFilter);
 
 	if (warnings.length > 0) {
 		humanLog(warnings.map((it) => postgresSchemaWarning(it)).join('\n\n'));
@@ -109,7 +109,6 @@ export const handle = async (
 		ddl2,
 		resolverOf(hints),
 		'push',
-		metadata,
 		true,
 		// Push runs each statement on its own, outside a transaction, so a CONCURRENTLY statement runs as it is
 		concurrentlyResolver(hints),
