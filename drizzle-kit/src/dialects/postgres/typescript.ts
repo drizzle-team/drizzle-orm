@@ -22,7 +22,14 @@ import type {
 	ViewColumn,
 } from './ddl';
 import { tableFromDDL } from './ddl';
-import { defaultNameForFK, defaultNameForIdentitySequence, defaultNameForPK, defaults, typeFor } from './grammar';
+import {
+	arrayDefaultToTs,
+	defaultNameForFK,
+	defaultNameForIdentitySequence,
+	defaultNameForPK,
+	defaults,
+	typeFor,
+} from './grammar';
 import { withCallee } from './procedures/decompile';
 import { pullProcedure, type UnsupportedProcedure } from './procedures/model';
 
@@ -524,7 +531,7 @@ const column = (
 	const grammarType = typeFor(type, isEnum);
 
 	const { options, default: defaultValue, customType } = dimensions > 0
-		? grammarType.toArrayTs(type, def ?? null)
+		? arrayDefaultToTs(grammarType, type, def ?? null, dimensions)
 		: grammarType.toTs(type, def ?? null);
 
 	const dbName = dbColumnName({ name, casing });
@@ -597,7 +604,7 @@ const createTableColumns = (
 		const grammarType = typeFor(stripped, isEnum);
 
 		const { options, default: defaultValue, customType } = dimensions > 0
-			? grammarType.toArrayTs(type, def ?? null)
+			? arrayDefaultToTs(grammarType, type, def ?? null, dimensions)
 			: grammarType.toTs(type, def ?? null);
 
 		const dbName = dbColumnName({ name, casing });
@@ -689,7 +696,11 @@ const createTableIndexes = (tableName: string, idxs: Index[], casing: Casing): s
 			it.columns
 				.map((it) => {
 					if (it.isExpression) {
-						return `sql\`${escapeForSqlTemplate(it.value)}\``;
+						const opclass = it.opclass && !it.opclass.default ? ` ${it.opclass.name}` : '';
+						const order = it.asc ? '' : ' DESC';
+						// Postgres puts nulls last in an ascending order and first in a descending one.
+						const nulls = it.asc !== it.nullsFirst ? '' : it.nullsFirst ? ' NULLS FIRST' : ' NULLS LAST';
+						return `sql\`${escapeForSqlTemplate(it.value)}${opclass}${order}${nulls}\``;
 					} else {
 						return `table.${withCasing(it.value, casing)}${it.asc ? '.asc()' : '.desc()'}${
 							it.nullsFirst ? '.nullsFirst()' : '.nullsLast()'

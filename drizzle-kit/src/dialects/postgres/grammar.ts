@@ -11,7 +11,7 @@ import {
 	trimChar,
 	wrapWith,
 } from '../../utils';
-import { parseArray, parseExpressionArray } from '../../utils/parse-pgarray';
+import { type ArrayValue, parseArray, parseExpressionArray } from '../../utils/parse-pgarray';
 import { parse, stringify } from '../../utils/when-json-met-bigint';
 import { hash } from '../common';
 import {
@@ -43,6 +43,22 @@ const arrayToTs = (value: string, itemToTs: (item: string) => string | null) => 
 	} catch {
 		return `sql\`${escapeForSqlTemplate(value)}\``;
 	}
+};
+
+const arrayDepth = (value: ArrayValue): number => Array.isArray(value) ? 1 + arrayDepth(value[0] ?? null) : 0;
+
+// Postgres accepts a default array of any depth, whatever the dimensions of the column are. The TypeScript type of the
+// column has the declared dimensions, so an array of another depth stays SQL text.
+export const arrayDefaultToTs = (grammarType: SqlType, type: string, value: string | null, dimensions: number) => {
+	const res = grammarType.toArrayTs(type, value);
+	if (!value || value === "'{}'") return res;
+	try {
+		const array = value.startsWith('ARRAY[') ? parseExpressionArray(value) : parseArray(trimChar(value, "'"));
+		if (arrayDepth(array) === dimensions) return res;
+	} catch {
+		return res;
+	}
+	return { ...res, default: `sql\`${escapeForSqlTemplate(value)}\`` };
 };
 
 export interface SqlType {
@@ -552,22 +568,8 @@ export const DateType: SqlType = {
 	toArrayTs: (type, value) => {
 		if (!value) return { default: '' };
 
-		let isDrizzleSql: boolean = false;
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-			const mapped = stringifyArray(res, 'ts', (v) => {
-				const trimmed = trimChar(v, "'");
-
-				if (!isDate(trimmed)) isDrizzleSql = true;
-				return wrapWith(v, "'");
-			});
-			return {
-				default: isDrizzleSql ? mapped : `sql\`${value}\``,
-			};
-		} catch {
-			return { default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		// `defaultArrayFromDrizzle` does not quote an item, so an item with a space, such as `0044-03-15 BC`, stays SQL text.
+		return { default: arrayToTs(value, (v) => /^\d{4}-\d{2}-\d{2}$/.test(v) ? wrapWith(v, "'") : null) };
 	},
 };
 
@@ -947,6 +949,8 @@ export const Vector: SqlType = {
 
 		if (!value) return { options, default: '' };
 
+		if (!isQuotedLiteral(value)) return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
+
 		return { options, default: trimChar(value, "'") };
 	},
 	toArrayTs: (type, value) => {
@@ -991,6 +995,8 @@ export const SparseVec: SqlType = {
 		if (dimensions) options['dimensions'] = Number(dimensions);
 
 		if (!value) return { options, default: '' };
+
+		if (!isQuotedLiteral(value)) return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
 
 		return { options, default: value };
 	},
@@ -1251,13 +1257,14 @@ export const GeometryPoint: SqlType = {
 			} else {
 				const parsed = parseExpressionArray(value);
 				def = stringifyArray(parsed, 'geometry-sql', (v) => {
-					v = trimDefaultValueSuffix(trimDefaultValueSuffix(v).replace(/^\((.*)\)$/, '$1'));
+					const literal = trimDefaultValueSuffix(trimDefaultValueSuffix(v).replace(/^\((.*)\)$/, '$1'));
+					if (!isQuotedLiteral(literal)) return v;
 					try {
-						const { srid, point } = parseEWKB(trimChar(v, "'"));
+						const { srid, point } = parseEWKB(trimChar(literal, "'"));
 						let sridPrefix = srid ? `SRID=${srid};` : '';
 						return `'${sridPrefix}POINT(${point[0]} ${point[1]})'`;
 					} catch {
-						return v;
+						return literal;
 					}
 				});
 			}
@@ -1272,7 +1279,7 @@ export const GeometryPoint: SqlType = {
 		const srid = sridOf(type);
 		if (srid !== undefined) options.srid = srid;
 
-		if (!value.includes('POINT(')) {
+		if (!isQuotedLiteral(value) || !value.includes('POINT(')) {
 			return { default: `sql\`${escapeForSqlTemplate(value)}\``, options };
 		}
 
@@ -1306,8 +1313,8 @@ export const GeometryPoint: SqlType = {
 				if (v.includes('SRID=')) {
 					srids.push(Number(v.split('SRID=')[1].split(';')[0]));
 				}
-				const [res1, res2] = value.split('POINT(')[1].split(')')[0].split(' ');
-				if (!value.includes('POINT(')) isDrizzleSql = true;
+				if (!isQuotedLiteral(v)) isDrizzleSql = true;
+				const [res1, res2] = v.split('POINT(')[1].split(')')[0].split(' ');
 
 				return `[${res1}, ${res2}]`;
 			});
@@ -1905,20 +1912,26 @@ export const splitIndexColumn = (
 ): Index['columns'][number] => {
 	if (!column.isExpression) return column;
 	const { ast: element } = parseAst(column.value, ast.indexElement);
+	if (!element) return column;
+	const { collation, operatorClass, operatorClassOptions } = element;
 	// The database gives no collation and no operator class in the text of an expression, so push compares
-	// without them. A snapshot keeps the whole text, because the fields of a column have no place for a collation.
-	if (!element || (mode === 'default' && (element.collation || element.operatorClass))) return column;
+	// without them. A snapshot keeps the whole text if the fields of a column have no place for a part of it: a
+	// collation, or the schema or the options of an operator class.
+	const hasPartWithoutField = collation || operatorClassOptions.length > 0
+		|| (operatorClass && operatorClass.length > 1);
+	if (mode === 'default' && hasPartWithoutField) return column;
 
 	const asc = element.direction !== 'desc';
 	// Postgres puts nulls first in a descending order if the text does not say where they go.
 	const order = element.direction || element.nulls
 		? { asc, nullsFirst: element.nulls ? element.nulls === 'first' : !asc }
 		: {};
-	if (!element.expression) return { ...column, ...order, value: element.column!, isExpression: false };
+	const opclass = operatorClass ? { name: operatorClass.at(-1)!, default: false } : column.opclass;
+	if (!element.expression) return { ...column, ...order, opclass, value: element.column!, isExpression: false };
 
 	const text = column.value.slice(element.expression.start, element.expression.end);
 	// An expression that does not start the text is inside parentheses, and an index column needs them.
-	return { ...column, ...order, value: element.expression.start === 0 ? text : `(${text})` };
+	return { ...column, ...order, opclass, value: element.expression.start === 0 ? text : `(${text})` };
 };
 
 export const splitIndexExpressionsForPush = (ddl: PostgresDDL) => {
