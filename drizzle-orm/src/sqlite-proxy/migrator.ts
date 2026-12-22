@@ -1,9 +1,9 @@
 import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
 import { readMigrationFiles } from '~/migrator.ts';
+import { arrayRowsToObjects, proxyMigrationRunner } from '~/migrator.utils.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { runAsyncProgram } from '~/runtime/async.ts';
-import { migrate as migrateProgram } from '~/up-migrations/sqlite-program.ts';
-import { arrayRowsToObjects, proxyMigrationRunner } from '~/up-migrations/utils.ts';
+import { migrate as migrateProgram } from '~/sqlite-core/migration-program.ts';
 import type { SqliteRemoteDatabase } from './driver.ts';
 
 export type ProxyMigrator = (migrationQueries: string[]) => Promise<void>;

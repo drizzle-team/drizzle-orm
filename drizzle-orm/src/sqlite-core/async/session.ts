@@ -1,13 +1,11 @@
 import { entityKind } from '~/entity.ts';
 import { TransactionRollbackError } from '~/errors.ts';
 import type { Logger } from '~/logger.ts';
-import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import type { MigrationMeta } from '~/migrator.utils.ts';
 import { QueryPromise } from '~/query-promise.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { asyncQueryRuntime, runAsyncProgram } from '~/runtime/async.ts';
+import { asyncQueryRuntime } from '~/runtime/async.ts';
 import type { QueryRuntime } from '~/runtime/core.ts';
-import { runSyncProgram, syncQueryRuntime } from '~/runtime/sync.ts';
+import { syncQueryRuntime } from '~/runtime/sync.ts';
 import type { Query, SQL } from '~/sql/sql.ts';
 import type { SQLiteDialect } from '~/sqlite-core/dialect.ts';
 import {
@@ -17,8 +15,6 @@ import {
 	SQLiteSession,
 	type SQLiteTransactionConfig,
 } from '~/sqlite-core/session.ts';
-import { migrate as migrateProgram } from '~/up-migrations/sqlite-program.ts';
-import { sqliteAsyncMigrationRunner, sqliteSyncMigrationRunner } from '~/up-migrations/sqlite.ts';
 import { SQLiteAsyncDatabase } from './db.ts';
 
 export interface SQLiteAsyncPreparedQueryConfig extends BasePreparedQueryConfig {
@@ -164,22 +160,4 @@ export abstract class SQLiteAsyncTransaction<
 	rollback(): never {
 		throw new TransactionRollbackError();
 	}
-}
-
-/** Applies the migrations that the database doesn't have yet, all or none of them: for drivers that run queries synchronously */
-export function migrateSync(
-	migrations: MigrationMeta[],
-	session: SQLiteAsyncSession<'sync', unknown, AnyRelations>,
-	config?: string | Omit<MigrationConfig, 'migrationsFolder'>,
-): void | MigratorInitFailResponse {
-	return runSyncProgram(() => migrateProgram(migrations, sqliteSyncMigrationRunner(session), config));
-}
-
-/** Applies the migrations that the database doesn't have yet, all or none of them, in a transaction */
-export function migrateAsync(
-	migrations: MigrationMeta[],
-	db: SQLiteAsyncDatabase<'async', unknown, AnyRelations>,
-	config?: string | Omit<MigrationConfig, 'migrationsFolder'>,
-): Promise<void | MigratorInitFailResponse> {
-	return runAsyncProgram(() => migrateProgram(migrations, sqliteAsyncMigrationRunner(db), config));
 }

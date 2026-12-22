@@ -1,17 +1,13 @@
-import * as Effect from 'effect/Effect';
+import type * as Effect from 'effect/Effect';
 import type { SqlError } from 'effect/sql/SqlError';
-import { EffectTransactionRollbackError, MigratorInitError } from '~/effect-core/errors.ts';
+import { EffectTransactionRollbackError } from '~/effect-core/errors.ts';
 import type { EffectLoggerShape } from '~/effect-core/logger.ts';
 import type { QueryEffectHKTBase, QueryEffectKind } from '~/effect-core/query-effect.ts';
 import { entityKind } from '~/entity.ts';
-import type { MigrateError } from '~/errors.ts';
-import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import type { MigrationMeta } from '~/migrator.utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import type { QueryRuntime } from '~/runtime/core.ts';
-import { effectMigrationRunner, effectQueryRuntime, runEffectProgram } from '~/runtime/effect.ts';
+import { effectQueryRuntime } from '~/runtime/effect.ts';
 import type { Query, SQL } from '~/sql/sql.ts';
-import { migrate as migrateProgram } from '~/up-migrations/mysql-program.ts';
 import type { MySqlDialect } from '../dialect.ts';
 import {
 	MySqlBasePreparedQuery,
@@ -135,19 +131,3 @@ export abstract class MySqlEffectTransaction<
 		) => Effect.Effect<A, E, R>,
 	): Effect.Effect<A, E | SqlError, R>;
 }
-
-export const migrate = Effect.fn('migrate')(function*<TEffectHKT extends QueryEffectHKTBase>(
-	migrations: MigrationMeta[],
-	session: MySqlEffectSession<TEffectHKT>,
-	config: Omit<MigrationConfig, 'migrationsSchema'>,
-) {
-	// The shared MySQL migrator (`up-migrations/mysql-program.ts`), run natively by Effect. What the async API
-	// returns as an init failure is a typed failure here, and so is a `MigrateError`
-	const initFailure = yield* runEffectProgram<
-		void | MigratorInitFailResponse,
-		TEffectHKT['error'] | SqlError | MigrateError,
-		TEffectHKT['context']
-	>(() => migrateProgram(migrations, effectMigrationRunner(session), config));
-
-	if (initFailure) return yield* new MigratorInitError({ exitCode: initFailure.exitCode });
-});

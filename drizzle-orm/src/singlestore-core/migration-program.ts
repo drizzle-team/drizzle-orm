@@ -1,8 +1,29 @@
 import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import { getMigrationsToRun, type MigrationMeta } from '~/migrator.utils.ts';
+import {
+	getMigrationsToRun,
+	matchMigrationRows,
+	type MigrationMeta,
+	type MigrationRunner,
+	type UpgradeResult,
+} from '~/migrator.utils.ts';
+import { asyncMigrationRunner } from '~/runtime/async.ts';
 import { perform, type QueryProgram } from '~/runtime/core.ts';
 import { type SQL, sql } from '~/sql/sql.ts';
-import { GET_VERSION_FOR, matchMigrationRows, type MigrationRunner, type UpgradeResult } from './utils.ts';
+import type { SingleStoreDatabase } from './db.ts';
+
+/** The migrator's view of a database */
+export function singlestoreMigrationRunner(db: SingleStoreDatabase<any, any, any>): MigrationRunner {
+	return asyncMigrationRunner({
+		execute: (query) => db.session.execute(query),
+		objects: (query) => db.session.objects(query),
+		transaction: (transaction) => db.session.transaction(transaction),
+	});
+}
+
+const getVersionFor = (columns: string[]): number => {
+	if (columns.includes('name')) return 1;
+	return 0;
+};
 
 /**
  * Upgrade from version 0 to version 1:
@@ -47,7 +68,7 @@ function* upToV1(
  * Version 0: Original schema (id, hash, created_at)
  * Version 1: Extended schema (id, hash, created_at, name, applied_at)
  */
-export function* upgradeIfNeeded(
+function* upgradeIfNeeded(
 	migrationsTable: string,
 	runner: MigrationRunner,
 	localMigrations: MigrationMeta[],
@@ -78,7 +99,7 @@ export function* upgradeIfNeeded(
 		),
 	);
 
-	const version = GET_VERSION_FOR.singlestore(rows.map((r) => r.column_name));
+	const version = getVersionFor(rows.map((r) => r.column_name));
 
 	if (version < 1) yield* upToV1(migrationsTable, runner, localMigrations);
 

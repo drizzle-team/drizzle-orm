@@ -1,7 +1,7 @@
 import { DrizzleQueryError } from '~/errors.ts';
+import type { MigrationRunner } from '~/migrator.utils.ts';
 import type { SQL } from '~/sql/sql.ts';
 import { hasTelemetry } from '~/tracing.ts';
-import type { MigrationRunner } from '~/up-migrations/utils.ts';
 import { type ProgramRuntime, type QueryProgram, type QueryRuntime, runProgram, tracedSpan } from './core.ts';
 
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
