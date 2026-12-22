@@ -14,7 +14,8 @@ import {
 	toSearchText,
 } from './search';
 
-const RECORD_FILE = '_kit-docs.json';
+const MANIFEST_DIR = '_kit-docs';
+const OMIT_FILE = 'omit.json';
 
 const walk = (dir: string): string[] =>
 	readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -102,70 +103,57 @@ const kindOf = (id: string): string => {
 	return 'reference';
 };
 
-interface DocsRecord {
-	ship?: Record<string, unknown>;
-	omit?: Record<string, string[]>;
-}
-
-// Reads `_kit-docs.json` of the docs folder: the record of the pages that ship in the index, and of the dialects each
-// page is for. `ship` maps a path to "all" or to a list of dialects, and `omit` lists paths under a reason. A path
-// that ends with `/` is a folder. A page gets the entry of its own path, or else of the longest folder path above
-// it. Returns the dialects of each page that ships.
-const readRecord = (contentDir: string, ids: string[]): Map<string, string[]> => {
-	const file = join(contentDir, RECORD_FILE);
-	if (!existsSync(file)) {
-		throw new Error(`The docs folder has no record of the pages to ship: '${file}' does not exist.`);
+// Reads the manifests in `_kit-docs` of the docs folder. `<dialect>.json` is the list of the pages that ship for a
+// dialect, and `omit.json` lists the pages that ship for no dialect, under a reason. A path that ends with `/` is a
+// folder and covers every page below it. Returns the dialects of each page that ships: the dialects whose manifests
+// list it, or `any` when they all do. The manifest of a dialect that this build does not know adds no pages.
+const readManifests = (contentDir: string, ids: string[]): Map<string, string[]> => {
+	const dir = join(contentDir, MANIFEST_DIR);
+	if (!existsSync(dir)) {
+		throw new Error(`The docs folder has no manifests of the pages to ship: '${dir}' does not exist.`);
 	}
-	const record: DocsRecord = JSON.parse(readFileSync(file, 'utf8'));
 	const problems: string[] = [];
-	// An omitted path has no dialects.
-	const entries = new Map<string, string[] | undefined>();
-	const add = (path: string, dialects?: string[]) => {
-		if (entries.has(path)) problems.push(`The entry '${path}' is listed twice.`);
-		entries.set(path, dialects);
-	};
-	for (const [path, value] of Object.entries(record.ship ?? {})) {
-		const isList = Array.isArray(value) && value.length > 0
-			&& value.every((dialect) => (docsDialects as readonly string[]).includes(dialect))
-			&& new Set(value).size === value.length;
-		if (value !== 'all' && !isList) {
-			problems.push(
-				`The entry '${path}' needs "all" or a list of ${docsDialects.join(', ')}. It has ${JSON.stringify(value)}.`,
-			);
-		}
-		add(path, value === 'all' ? ['any'] : value as string[]);
-	}
-	for (const paths of Object.values(record.omit ?? {})) {
-		for (const path of paths) add(path);
-	}
-
-	const entryOf = (id: string): string | undefined => {
-		if (entries.has(id)) return id;
-		const parts = id.split('/');
-		for (let depth = parts.length - 1; depth > 0; depth--) {
-			const folder = `${parts.slice(0, depth).join('/')}/`;
-			if (entries.has(folder)) return folder;
-		}
-		return undefined;
-	};
-	const used = new Set<string>();
-	const shipped = new Map<string, string[]>();
-	for (const id of ids) {
-		const entry = entryOf(id);
-		if (entry === undefined) {
-			problems.push(`The page '${id}' has no entry.`);
+	// The manifests that list each page.
+	const listedIn = new Map<string, string[]>();
+	const files = readdirSync(dir).filter((name) => name.endsWith('.json')).sort();
+	for (const file of files) {
+		const content: unknown = JSON.parse(readFileSync(join(dir, file), 'utf8'));
+		const paths: unknown = file === OMIT_FILE ? Object.values(content as Record<string, string[]>).flat() : content;
+		if (!Array.isArray(paths) || paths.some((path) => typeof path !== 'string')) {
+			problems.push(`${file} needs a list of paths.`);
 			continue;
 		}
-		used.add(entry);
-		const dialects = entries.get(entry);
-		if (dialects) shipped.set(id, dialects);
+		for (const [at, path] of (paths as string[]).entries()) {
+			if (paths.indexOf(path) !== at) problems.push(`The entry '${path}' is twice in ${file}.`);
+			const covered = ids.filter((id) => path.endsWith('/') ? id.startsWith(path) : id === path);
+			if (!covered.length) problems.push(`The entry '${path}' of ${file} matches no page.`);
+			for (const id of covered) {
+				const listed = listedIn.get(id) ?? [];
+				if (!listed.includes(file)) listedIn.set(id, [...listed, file]);
+			}
+		}
 	}
-	for (const path of entries.keys()) {
-		if (!used.has(path)) problems.push(`The entry '${path}' matches no page.`);
+	for (const dialect of docsDialects) {
+		if (!files.includes(`${dialect}.json`)) problems.push(`The manifest ${dialect}.json does not exist.`);
+	}
+
+	const shipped = new Map<string, string[]>();
+	for (const id of ids) {
+		const listed = listedIn.get(id);
+		if (!listed) {
+			problems.push(`The page '${id}' is in no manifest.`);
+			continue;
+		}
+		if (listed.includes(OMIT_FILE)) {
+			if (listed.length > 1) problems.push(`The page '${id}' is in ${listed.join(' and ')}.`);
+			continue;
+		}
+		const dialects = docsDialects.filter((dialect) => listed.includes(`${dialect}.json`));
+		if (dialects.length) shipped.set(id, dialects.length === docsDialects.length ? ['any'] : dialects);
 	}
 	if (problems.length) {
 		throw new Error(
-			`The docs record '${file}' does not match the docs pages. Fix it in drizzle-team/drizzle-orm-docs, where `
+			`The docs manifests in '${dir}' do not match the docs pages. Fix them in drizzle-team/drizzle-orm-docs, where `
 				+ `'pnpm build' runs the same check.\n${problems.map((problem) => `- ${problem}`).join('\n')}`,
 		);
 	}
@@ -239,7 +227,7 @@ const docsCommitOf = (docsRepo: string): string => {
 };
 
 // Builds the docs index from a checkout of drizzle-team/drizzle-orm-docs and writes its two files into `outDir`.
-// The record of the docs folder decides which pages ship and which dialects each page is for.
+// The manifests of the docs folder decide which pages ship for each dialect.
 export const writeDocsIndex = async (docsRepo: string, outDir: string) => {
 	const contentDir = join(docsRepo, 'src', 'content', 'docs');
 	const partialsDir = join(docsRepo, 'src', 'mdx');
@@ -249,7 +237,7 @@ export const writeDocsIndex = async (docsRepo: string, outDir: string) => {
 	const documents: Record<string, unknown>[] = [];
 	const idOf = (file: string) => relative(contentDir, file).replace(/\.mdx$/, '').split(sep).join('/');
 	const files = walk(contentDir).sort();
-	const shipped = readRecord(contentDir, files.map(idOf));
+	const shipped = readManifests(contentDir, files.map(idOf));
 	for (const file of files) {
 		const id = idOf(file);
 		const dialects = shipped.get(id);

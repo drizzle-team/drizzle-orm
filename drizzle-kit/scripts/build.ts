@@ -79,7 +79,7 @@ async function buildDocsIndex() {
 	const { pages, omitted, sections, bytes } = await writeDocsIndex(docsRepo, 'dist/docs');
 	console.log(
 		`  Built docs index: ${pages} pages, ${sections} sections, ${(bytes / 1024).toFixed(0)} KB. `
-			+ `The docs record omits ${omitted} pages.`,
+			+ `The docs manifests leave out ${omitted} pages.`,
 	);
 }
 

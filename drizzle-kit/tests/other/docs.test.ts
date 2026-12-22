@@ -5,7 +5,14 @@ import { dirname, join } from 'node:path';
 import { afterAll, assert, beforeAll, expect, test } from 'vitest';
 import { docsSearch } from '../../src/cli/schema';
 import { writeDocsIndex } from '../../src/docs/build-index';
-import { type DocsIndex, formatDocsHits, loadDocsIndex, retrieveDoc, searchDocs } from '../../src/docs/search';
+import {
+	docsDialects,
+	type DocsIndex,
+	formatDocsHits,
+	loadDocsIndex,
+	retrieveDoc,
+	searchDocs,
+} from '../../src/docs/search';
 
 const pgInsert = `---
 title: SQL Insert
@@ -104,7 +111,7 @@ const installPackages = `<Npm>
     -D drizzle-kit tsx{props.devlib}
 </Npm>`;
 
-// The code is for PostgreSQL, and the record gives the page to MySQL.
+// The code is for PostgreSQL, and only the manifest of MySQL lists the page.
 const fulltextGuide = `---
 title: Fulltext index
 ---
@@ -116,16 +123,16 @@ import { pgTable } from 'drizzle-orm/pg-core';
 \`\`\`
 `;
 
-const record = {
-	ship: {
-		'pg/': ['pg'],
-		'mysql/': ['mysql'],
-		'guides/big-guide': 'all',
-		'guides/fulltext-index': ['mysql'],
-		'latest-releases/': 'all',
-	},
-	omit: { 'Older version of another page': ['pg/insert-legacy'] },
+// The files of `_kit-docs`: one manifest for each dialect, and `omit.json`. A dialect without a list ships nothing.
+const manifests = (lists: Record<string, string[]>, omit: Record<string, string[]> = {}): Record<string, string> => {
+	const files: Record<string, string> = { 'src/content/docs/_kit-docs/omit.json': JSON.stringify(omit) };
+	for (const dialect of docsDialects) {
+		files[`src/content/docs/_kit-docs/${dialect}.json`] = JSON.stringify(lists[dialect] ?? []);
+	}
+	return files;
 };
+
+const forEveryDialect = ['guides/big-guide', 'latest-releases/'];
 
 const roots: string[] = [];
 const writeDocs = (files: Record<string, string>): string => {
@@ -143,7 +150,14 @@ let index: DocsIndex;
 
 beforeAll(async () => {
 	root = writeDocs({
-		'src/content/docs/_kit-docs.json': JSON.stringify(record),
+		...manifests(
+			{
+				...Object.fromEntries(docsDialects.map((dialect) => [dialect, forEveryDialect])),
+				pg: ['pg/insert', 'pg/connect', ...forEveryDialect],
+				mysql: ['mysql/insert', 'guides/fulltext-index', ...forEveryDialect],
+			},
+			{ 'Older version of another page': ['pg/insert-legacy'] },
+		),
 		'src/content/docs/pg/insert.mdx': pgInsert,
 		'src/content/docs/pg/insert-legacy.mdx': pgInsert,
 		'src/content/docs/mysql/insert.mdx': mysqlInsert,
@@ -162,16 +176,21 @@ afterAll(() => {
 	for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });
 
-test('the record gives a page its dialects, whatever its code imports', async () => {
+test('a page ships for the dialects whose manifests list it, whatever its code imports', async () => {
 	const pgHits = await searchDocs(index, 'fulltext', { dialect: 'pg' });
 	const mysqlHits = await searchDocs(index, 'fulltext', { dialect: 'mysql' });
 
 	expect(pgHits).toStrictEqual([]);
 	expect(mysqlHits.map((hit) => hit.id)).toStrictEqual(['guides/fulltext-index']);
+	expect(index.pages.get('guides/fulltext-index')!.dialects).toStrictEqual(['mysql']);
 	expect(index.pages.get('guides/big-guide')!.dialects).toStrictEqual(['any']);
 });
 
-test('a page that the record omits is not in the index, though its folder ships', async () => {
+test('a path that ends with / ships every page below the folder', () => {
+	expect(index.pages.get('latest-releases/drizzle-orm-v100')!.dialects).toStrictEqual(['any']);
+});
+
+test('a page that omit.json lists is not in the index', async () => {
 	const hits = await searchDocs(index, 'upsert conflict', { dialect: 'pg' });
 
 	expect(index.pages.has('pg/insert')).toBe(true);
@@ -179,33 +198,57 @@ test('a page that the record omits is not in the index, though its folder ships'
 	expect(hits.some((hit) => hit.id.startsWith('pg/insert-legacy'))).toBe(false);
 });
 
-test('the build stops when the record and the pages differ, and names every difference', async () => {
+test('the manifest of a dialect that this build does not know adds no pages', async () => {
 	const docs = writeDocs({
-		'src/content/docs/_kit-docs.json': JSON.stringify({
-			ship: { 'pg/': ['postgres'], 'mysql/': ['mysql'] },
-			omit: { 'Removed page': ['pg/removed'] },
-		}),
+		...manifests({ pg: ['pg/insert'] }),
+		'src/content/docs/_kit-docs/duckdb.json': JSON.stringify(['pg/insert', 'guides/fulltext-index']),
 		'src/content/docs/pg/insert.mdx': pgInsert,
+		'src/content/docs/guides/fulltext-index.mdx': fulltextGuide,
+	});
+	await writeDocsIndex(docs, join(docs, 'index'));
+	const { pages } = loadDocsIndex(join(docs, 'index'));
+
+	expect([...pages.keys()]).toStrictEqual(['pg/insert']);
+	expect(pages.get('pg/insert')!.dialects).toStrictEqual(['pg']);
+});
+
+test('the build stops when the manifests and the pages differ, and names every difference', async () => {
+	const docs = writeDocs({
+		...manifests(
+			{ pg: ['pg/insert', 'pg/insert', 'pg/removed', 'pg/old'], mysql: ['mysql/'] },
+			{ 'Older version of another page': ['pg/old'] },
+		),
+		'src/content/docs/pg/insert.mdx': pgInsert,
+		'src/content/docs/pg/old.mdx': pgInsert,
 		'src/content/docs/guides/new-guide.mdx': fulltextGuide,
 	});
 
 	await expect(writeDocsIndex(docs, join(docs, 'index'))).rejects.toThrow(
 		[
 			"'pnpm build' runs the same check.",
-			'- The entry \'pg/\' needs "all" or a list of pg, mysql, sqlite, mssql, cockroach, singlestore, gel. '
-			+ 'It has ["postgres"].',
-			"- The page 'guides/new-guide' has no entry.",
-			"- The entry 'mysql/' matches no page.",
-			"- The entry 'pg/removed' matches no page.",
+			"- The entry 'mysql/' of mysql.json matches no page.",
+			"- The entry 'pg/insert' is twice in pg.json.",
+			"- The entry 'pg/removed' of pg.json matches no page.",
+			"- The page 'guides/new-guide' is in no manifest.",
+			"- The page 'pg/old' is in omit.json and pg.json.",
 		].join('\n'),
 	);
 });
 
-test('the build stops when the docs folder has no record', async () => {
+test('the build stops when a dialect has no manifest', async () => {
+	const docs = writeDocs({
+		'src/content/docs/_kit-docs/pg.json': JSON.stringify(['pg/insert']),
+		'src/content/docs/pg/insert.mdx': pgInsert,
+	});
+
+	await expect(writeDocsIndex(docs, join(docs, 'index'))).rejects.toThrow('- The manifest mysql.json does not exist.');
+});
+
+test('the build stops when the docs folder has no manifests', async () => {
 	const docs = writeDocs({ 'src/content/docs/pg/insert.mdx': pgInsert });
 
 	await expect(writeDocsIndex(docs, join(docs, 'index'))).rejects.toThrow(
-		'The docs folder has no record of the pages to ship',
+		'The docs folder has no manifests of the pages to ship',
 	);
 });
 
