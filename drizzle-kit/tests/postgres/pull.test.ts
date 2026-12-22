@@ -4820,3 +4820,26 @@ test('introspect defaults next to generated columns that reference other columns
 	expect(pushSqlStatements).toStrictEqual([]);
 	expect(generateSqlStatements).toStrictEqual([]);
 });
+
+test('introspect defaults that are expressions with a string or a cast inside', async () => {
+	await db.query(`CREATE TYPE "mood" AS ENUM ('sad', 'happy');`);
+	await db.query(`CREATE TABLE "t" (
+		"label" text DEFAULT CASE WHEN true THEN 'a'::text ELSE 'b'::text END,
+		"mood" "mood" DEFAULT COALESCE(NULL::"mood", 'sad'::"mood"),
+		"start" time DEFAULT ('10:00:00'::time + '01:00:00'::interval),
+		"start_tz" time with time zone DEFAULT ('10:00:00+00'::timetz + '01:00:00'::interval)
+	);`);
+
+	const { pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'defaults-expressions');
+	expect(pushSqlStatements).toStrictEqual([]);
+	expect(generateSqlStatements).toStrictEqual([]);
+});
+
+test('introspect a domain whose name starts with the name of a built-in type', async () => {
+	await db.query(`CREATE DOMAIN "charge_state" AS text;`);
+	await db.query(`CREATE TABLE "t" ("state" "charge_state");`);
+
+	const { pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'domain-name');
+	expect(pushSqlStatements).toStrictEqual([]);
+	expect(generateSqlStatements).toStrictEqual([]);
+});
