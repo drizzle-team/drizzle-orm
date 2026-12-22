@@ -1,8 +1,8 @@
 import type { MigrationConfig } from '~/migrator.ts';
-import { readPgMigrationFiles } from '~/migrator.ts';
+import { readMigrationFiles } from '~/migrator.ts';
+import { migrate as coreMigrate, pgEffectMigrationRunner } from '~/pg-core/effect/migration-runner.ts';
 import type { AnyRelations } from '~/relations.ts';
 import type { EffectPostgresHttpDatabase } from './driver.ts';
-import { migrateHttp } from './session.ts';
 
 /**
  * This function reads migrationFolder and execute each unapplied migration and mark it as executed in database
@@ -16,6 +16,7 @@ export function migrate<TRelations extends AnyRelations>(
 	db: EffectPostgresHttpDatabase<TRelations>,
 	config: MigrationConfig,
 ) {
-	const migrations = readPgMigrationFiles(config);
-	return migrateHttp(migrations, db.session, config);
+	const migrations = readMigrationFiles(config);
+	// HTTP has no interactive transactions: statements apply atomically as one batch
+	return coreMigrate(migrations, pgEffectMigrationRunner(db, 'batch'), config);
 }

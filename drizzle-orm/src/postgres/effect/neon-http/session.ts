@@ -12,7 +12,7 @@ import { PgEffectSession, type PgEffectTransaction } from '~/pg-core/effect/sess
 import type { PgTransactionConfig, PreparedQueryConfig } from '~/pg-core/session.ts';
 import { buildHttpMulti } from '~/postgres/http/utils.ts';
 import type { AnyRelations } from '~/relations.ts';
-import type { Query, SQL } from '~/sql/sql.ts';
+import type { Query } from '~/sql/sql.ts';
 import {
 	type EffectPostgresHttpBatchOptions,
 	EffectPostgresHttpPreparedQuery,
@@ -172,18 +172,5 @@ export class EffectPostgresNeonHttpSession<
 		_config?: PgTransactionConfig,
 	): Effect.Effect<A, E | SqlError, R> {
 		return Effect.die(new Error(noTransactions));
-	}
-
-	/**
-	 * The migrator's atomic step: HTTP has no interactive transactions, so the statements run as one batch
-	 *
-	 * @internal
-	 */
-	atomically(statements: SQL[]) {
-		return Effect.suspend(() =>
-			this.runBatch(
-				statements.map((statement) => this.prepareQuery(this.dialect.sqlToQuery(statement), 'raw', false, undefined)),
-			)
-		);
 	}
 }
