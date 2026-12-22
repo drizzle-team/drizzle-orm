@@ -2604,6 +2604,23 @@ test('introspect a check with NO INHERIT', async () => {
 	expect(checks.map((it) => it.value)).toStrictEqual(['(b <> 1)']);
 });
 
+test('introspect a view with several spaces inside a string', async () => {
+	await db.query(`CREATE VIEW notes AS SELECT 'two  spaces; one' AS note, 1 AS id;`);
+
+	const filter = prepareEntityFilter('postgresql', {
+		tables: undefined,
+		schemas: undefined,
+		entities: undefined,
+		extensions: undefined,
+	}, []);
+	const { views } = await fromDatabaseForDrizzle(db, filter, () => {}, {
+		table: '__drizzle_migrations',
+		schema: 'drizzle',
+	});
+
+	expect(views.map((it) => it.definition)).toStrictEqual(["SELECT 'two  spaces; one'::text AS note, 1 AS id"]);
+});
+
 test('check definition', async () => {
 	const table1 = pgTable(
 		'table1',
