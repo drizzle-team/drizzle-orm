@@ -12,8 +12,7 @@ import {
 } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { integer, pgMaterializedView, pgTable, serial, text } from 'drizzle-orm/pg-core';
-import { DrizzlePostgresHttpClient } from 'drizzle-orm/postgres/client/effect/neon-http';
-import * as PostgresHttpDrizzle from 'drizzle-orm/postgres/effect/http';
+import { DrizzlePostgresNeonHttpClient } from 'drizzle-orm/postgres/client/effect/neon-http';
 import * as PostgresNeonHttpDrizzle from 'drizzle-orm/postgres/effect/neon-http';
 import { migrate } from 'drizzle-orm/postgres/effect/neon-http/migrator';
 import * as Context from 'effect/Context';
@@ -21,8 +20,11 @@ import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Layer from 'effect/Layer';
 import * as Predicate from 'effect/Predicate';
+import * as Reactivity from 'effect/reactivity/Reactivity';
 import * as Result from 'effect/Result';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { DrizzlePostgresHttpClient as DrizzlePostgresHttpClientRc6 } from 'ormRc6/postgres/client/effect/neon-http';
+import { NeonHttpClient as NeonHttpClientRc6 } from 'ormRc6/postgres/client/neon-http';
 import * as PostgresNeonHttpDrizzleRc6 from 'ormRc6/postgres/effect/neon-http';
 import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/effect/neon-http/migrator';
 import { beforeAll, describe, vi } from 'vitest';
@@ -121,7 +123,9 @@ interface Database {
 	readonly db: PostgresNeonHttpDrizzle.EffectPostgresNeonHttpDatabase<typeof relations>;
 	/** The database with the relations of the common suite */
 	readonly commonDb: PostgresNeonHttpDrizzle.EffectPostgresNeonHttpDatabase<typeof commonRelations>;
-	readonly client: DrizzlePostgresHttpClient.DrizzlePostgresHttpClient;
+	readonly client: Context.Service.Shape<typeof DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient>;
+	/** The settings of the database's async client, for rc.6's own client */
+	readonly config: ConstructorParameters<typeof NeonHttpClientRc6>[0];
 }
 
 /** The databases, each prepared like `provideForPostgresNeonHttp`'s (schemas reset), handed out one test at a time */
@@ -130,14 +134,17 @@ const provideDatabase = () =>
 	databases ??= (async () => {
 		const prepared: Database[] = [];
 		for (const name of DATABASES) {
-			const client = DrizzlePostgresHttpClient.fromClient((await preparePostgresNeonHttpClient(name)).client);
+			const prepared_ = await preparePostgresNeonHttpClient(name);
+			const client = await Effect.runPromise(
+				DrizzlePostgresNeonHttpClient.fromClient(prepared_.client).pipe(Effect.provide(Reactivity.layer)),
+			);
 			const [db, commonDb] = await Effect.runPromise(
 				Effect.all([
 					PostgresNeonHttpDrizzle.makeWithDefaults({ relations }),
 					PostgresNeonHttpDrizzle.makeWithDefaults({ relations: commonRelations }),
-				]).pipe(Effect.provideService(DrizzlePostgresHttpClient.DrizzlePostgresHttpClient, client)),
+				]).pipe(Effect.provideService(DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient, client)),
 			);
-			prepared.push({ db, commonDb, client });
+			prepared.push({ db, commonDb, client, config: prepared_.config });
 		}
 		return createProvider(prepared);
 	})();
@@ -152,7 +159,7 @@ beforeAll(async () => {
 	await provideDatabase();
 }, 180_000);
 
-runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClient>({
+runCommonEffectPgTests<DBTag | DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient>({
 	// Each test on a database of the pool
 	provideTest: (test) =>
 		Effect.scoped(Effect.gen(function*() {
@@ -160,7 +167,7 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 			return yield* test.pipe(
 				Effect.provideService(CommonDB, commonDb),
 				Effect.provideService(DBTag, db),
-				Effect.provideService(DrizzlePostgresHttpClient.DrizzlePostgresHttpClient, client),
+				Effect.provideService(DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient, client),
 			);
 		})),
 	PgDrizzle: PostgresNeonHttpDrizzle,
@@ -268,16 +275,6 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				expect(error._tag).toBe('EffectDrizzleQueryError');
 				expect(errorMessages(error)).toMatch(/does not exist/i);
 				expect(sqlState(error)).toBe('42P01');
-			}));
-
-		it.effect('the gateway database rejects a Neon client', () =>
-			Effect.gen(function*() {
-				const exit = yield* Effect.exit(PostgresHttpDrizzle.makeWithDefaults());
-
-				assert(Exit.isFailure(exit));
-				expect(String(exit.cause)).toContain(
-					'`drizzle-orm/postgres/effect/http` needs a gateway `DrizzlePostgresHttpClient`, but got a Neon HTTP one',
-				);
 			}));
 
 		// Can't test shapes via generic codecs test
@@ -443,16 +440,23 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 	},
 });
 
-/** One database of the pool for the whole migrator suite, with the client rc.6's driver looks up */
+/** One database of the pool for the whole migrator suite, with the service rc.6's driver looks up: rc.6's own, over
+ *  rc.6's client of the same database (it had one HTTP service for the gateway and Neon) */
 const MigratorLive = Layer.effectContext(
 	Effect.map(
 		database,
-		({ commonDb, client }) =>
-			Context.make(CommonDB, commonDb).pipe(Context.add(DrizzlePostgresHttpClient.DrizzlePostgresHttpClient, client)),
+		({ commonDb, client, config }) =>
+			Context.make(CommonDB, commonDb).pipe(
+				Context.add(DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient, client),
+				Context.add(
+					DrizzlePostgresHttpClientRc6.DrizzlePostgresHttpClient,
+					DrizzlePostgresHttpClientRc6.fromClient(new NeonHttpClientRc6(config)),
+				),
+			),
 	),
 );
 
-// drizzle-orm 0.45 has no `postgres/effect/neon-http`. rc.6 runs on the pool's own `DrizzlePostgresHttpClient`
+// drizzle-orm 0.45 has no `postgres/effect/neon-http`. rc.6 runs on its own `DrizzlePostgresHttpClient`
 effectMigratorTests(MigratorLive, {
 	migrate,
 	// The batch fails with the client's `SqlError` as it is (postgres/effect/neon-http/session.ts)
@@ -479,15 +483,14 @@ for (
 	describe(label, () => {
 		const result = { rows: [], fields: [], rowCount: 0, command: 'SELECT' };
 		const client = {
-			kind: 'neon' as const,
 			query: vi.fn((..._args: unknown[]) => Effect.succeed(result)),
 			batch: vi.fn((..._args: unknown[]) => Effect.succeed([])),
-			pipeline: vi.fn((..._args: unknown[]) => Effect.succeed([])),
+			parallel: vi.fn((..._args: unknown[]) => Effect.succeed([])),
 		};
 		const database = PostgresNeonHttpDrizzle.makeWithDefaults({ relations }).pipe(
 			Effect.provideService(
-				DrizzlePostgresHttpClient.DrizzlePostgresHttpClient,
-				client as unknown as DrizzlePostgresHttpClient.DrizzlePostgresHttpClient,
+				DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient,
+				client as unknown as DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient,
 			),
 		);
 		const lastQuery = (token: string) =>

@@ -280,18 +280,12 @@ function stripPrefix(name: string, prefix: string): string {
 	return name.startsWith(prefix) ? name.slice(prefix.length) : name;
 }
 
-/** Split on a separator at paren/quote nesting depth zero. */
 /** `integer DEFAULT 20` → ['integer', '20']. */
 function splitDefault(text: string): [string, string | undefined] {
 	const m = text.match(/^(.*?)\s+DEFAULT\s+(.+)$/i);
 	return m ? [m[1], m[2].trim()] : [text, undefined];
 }
 
-/**
- * Canonicalizes a DEFAULT to the emitter's spelling. pg_get_functiondef()
- * adds casts and quotes non-integer numerics: `'-1.5'::numeric`,
- * `'eur'::text`, `NULL::integer`, `true`.
- */
 /** The identifier PostgreSQL sees: results are emitted quoted (case-exact), IN params unquoted (folded). */
 export function paramIdentity(p: ParsedParam): string {
 	return p.mode === 'inout' ? p.name : p.name.toLowerCase();
@@ -302,6 +296,11 @@ function quoteResult(name: string): string {
 	return `"${name.replaceAll('"', '""')}"`;
 }
 
+/**
+ * Canonicalizes a DEFAULT to the emitter's spelling. pg_get_functiondef()
+ * adds casts and quotes non-integer numerics: `'-1.5'::numeric`,
+ * `'eur'::text`, `NULL::integer`, `true`.
+ */
 function normalizeDefault(text: string, where: string): string {
 	let t = text.replace(/::[a-z ]+$/i, '').trim();
 	if (/^NULL$/i.test(t)) return 'NULL';
@@ -379,6 +378,7 @@ function splitFormat(fmt: string, placeholder: '%' | '%s', where: string): strin
 	return parts;
 }
 
+/** Split on a separator at paren/quote nesting depth zero. */
 function splitTopLevel(text: string, sep: string): string[] {
 	const out: string[] = [];
 	let depth = 0;

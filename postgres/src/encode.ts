@@ -785,15 +785,32 @@ function typeNameOf(oid: number): string {
 /** `sql` with each placeholder of a declared param wrapped in `(…::type)`: for transports whose protocol
  *  can't carry param types. The parentheses keep a subscript or field access after the placeholder working:
  *  `$1::type[1]` would read `[1]` as array bounds of the type, `CAST($1 AS type)[1]` is a syntax error. The
- *  server then reads the param as that type, as Parse with declared types does.
- *  `placeholder` matches one at `sql[i]` and returns its length and 0-based param index, or undefined. Literals,
- *  quoted identifiers and comments are left as they are. */
+ *  server then reads the param as that type, as Parse with declared types does. */
 export function castDeclaredParams(
 	sql: string,
 	oids: readonly number[],
 	placeholder: (sql: string, i: number) => { length: number; index: number } | undefined,
 ): string {
 	const names = oids.map(typeNameOf);
+	return rewritePlaceholders(
+		sql,
+		placeholder,
+		(text, index) => (index < names.length ? `(${text}::${names[index]})` : undefined),
+	);
+}
+
+/** `sql` with its `$n` placeholders as the Data API's positional `:pN` ones */
+export const dollarToNamed = (sql: string): string =>
+	rewritePlaceholders(sql, dollarPlaceholder, (_, index) => ':p' + (index + 1));
+
+/** `sql` with each placeholder `replace` gives text for replaced by it. `placeholder` matches one at `sql[i]` and
+ *  returns its length and 0-based param index, or undefined. Literals, quoted identifiers, comments and dollar-quoted
+ *  strings are left as they are. */
+function rewritePlaceholders(
+	sql: string,
+	placeholder: (sql: string, i: number) => { length: number; index: number } | undefined,
+	replace: (text: string, index: number) => string | undefined,
+): string {
 	let out = '';
 	let from = 0;
 	for (let i = 0; i < sql.length;) {
@@ -840,9 +857,10 @@ export function castDeclaredParams(
 			continue;
 		}
 		const p = placeholder(sql, i);
-		if (p && p.index < names.length) {
-			out += sql.slice(from, i) + `(${sql.slice(i, i + p.length)}::${names[p.index]})`;
-			i += p.length;
+		const replaced = p && replace(sql.slice(i, i + p.length), p.index);
+		if (replaced !== undefined) {
+			out += sql.slice(from, i) + replaced;
+			i += p!.length;
 			from = i;
 		} else i += p ? p.length : 1;
 	}

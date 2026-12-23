@@ -3,13 +3,13 @@ import type { Column, Columns, GetColumnData } from './column.ts';
 import { entityKind, is } from './entity.ts';
 import type { OptionalKeyOnly, RequiredKeyOnly } from './operations.ts';
 import type { SQLChunk } from './sql/sql.ts';
+import type { Qualifier } from './table.utils.ts';
 import {
 	BaseName,
 	ExtraConfigBuilder,
 	ExtraConfigColumns,
 	IsAlias,
 	OriginalName,
-	Qualifier,
 	TableColumns,
 	TableName,
 	TableSchema,

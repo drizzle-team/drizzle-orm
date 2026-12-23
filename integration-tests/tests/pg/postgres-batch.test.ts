@@ -1,5 +1,5 @@
-import type { BatchMetrics } from '@drizzle-team/postgres';
-import { defineRelations, DrizzleQueryError, eq, inArray, sql } from 'drizzle-orm';
+import { type BatchMetrics, connect } from '@drizzle-team/postgres';
+import { defineRelations, DrizzleQueryError, eq, inArray, sql, TransactionRollbackError } from 'drizzle-orm';
 import { relations as oldRels } from 'drizzle-orm/_relations';
 import { type AnyPgColumn, integer, pgTable, primaryKey, serial, text, timestamp } from 'drizzle-orm/pg-core';
 import { drizzle, type PostgresDatabase, type PostgresQueryResult } from 'drizzle-orm/postgres';
@@ -789,6 +789,165 @@ describe('parallel', () => {
 		expectQueryError(response[3].status === 'rejected' && response[3].reason, 'select 1/0', '22012');
 
 		expect(await db.select({ name: usersTable.name }).from(usersTable)).toEqual([{ name: 'Survivor' }]);
+	});
+});
+
+// https://github.com/drizzle-team/drizzle-orm/issues/6709
+describe('in a transaction', () => {
+	test.beforeEach(async ({ db }) => {
+		await db.execute(
+			`truncate table users, groups, users_to_groups, posts, comments, comment_likes RESTART IDENTITY CASCADE;`,
+		);
+	});
+
+	const names = (db: PostgresDatabase<typeof relations>) =>
+		db.select({ name: usersTable.name }).from(usersTable).orderBy(usersTable.id);
+
+	test('tx.batch runs on the transaction: sees its rows, commits and rolls back with it', async ({ db }) => {
+		await db.transaction(async (tx) => {
+			await tx.insert(usersTable).values({ id: 1, name: 'John' });
+			const response = await tx.batch([
+				tx.insert(usersTable).values({ id: 2, name: 'Jane' }).returning({ id: usersTable.id }),
+				tx.select({ name: usersTable.name }).from(usersTable).orderBy(usersTable.id),
+				tx.$count(usersTable),
+			]);
+			expectTypeOf(response).toEqualTypeOf<[{ id: number }[], { name: string }[], number]>();
+			expect(response).toEqual([[{ id: 2 }], [{ name: 'John' }, { name: 'Jane' }], 2]);
+		});
+		expect(await names(db)).toEqual([{ name: 'John' }, { name: 'Jane' }]);
+
+		const error = await db.transaction(async (tx) => {
+			await tx.batch([tx.insert(usersTable).values({ id: 3, name: 'Doomed' })]);
+			tx.rollback();
+		}).catch((e) => e);
+		expect(error).toBeInstanceOf(TransactionRollbackError);
+		expect(await names(db)).toEqual([{ name: 'John' }, { name: 'Jane' }]);
+	});
+
+	test('tx.batch rolls back only its own statements on error, and the transaction goes on', async ({ db }) => {
+		await db.transaction(async (tx) => {
+			await tx.insert(usersTable).values({ id: 1, name: 'Before' });
+
+			const failing = tx.insert(postsTable).values(orphanPost);
+			const error = await tx.batch([
+				tx.insert(usersTable).values({ id: 2, name: 'Doomed' }),
+				failing,
+				// runs in the aborted savepoint and fails too - must not be the one reported
+				tx.select().from(usersTable),
+			]).catch((e) => e);
+			expectQueryError(error, failing.toSQL().sql, '23503');
+
+			await tx.insert(usersTable).values({ id: 3, name: 'After' });
+		});
+		expect(await names(db)).toEqual([{ name: 'Before' }, { name: 'After' }]);
+	});
+
+	test('tx.batch in a nested transaction', async ({ db }) => {
+		await db.transaction(async (tx) => {
+			await tx.insert(usersTable).values({ id: 1, name: 'Outer' });
+			await tx.transaction(async (nested) => {
+				const [, selected] = await nested.batch([
+					nested.insert(usersTable).values({ id: 2, name: 'Nested' }),
+					nested.select({ name: usersTable.name }).from(usersTable).orderBy(usersTable.id),
+				]);
+				expect(selected).toEqual([{ name: 'Outer' }, { name: 'Nested' }]);
+				nested.rollback();
+			}).catch((e) => {
+				if (!(e instanceof TransactionRollbackError)) throw e;
+			});
+		});
+		expect(await names(db)).toEqual([{ name: 'Outer' }]);
+	});
+
+	test("there is no pipeline or parallel in a transaction: db's inside its callback take other connections", async ({ db }) => {
+		await db.transaction(async (tx) => {
+			expectTypeOf(tx).not.toHaveProperty('pipeline');
+			expectTypeOf(tx).not.toHaveProperty('parallel');
+			expect('pipeline' in tx).toBe(false);
+			expect('parallel' in tx).toBe(false);
+
+			// db's would run on connections of their own, which the pool rejects inside its transaction
+			const parallel = await db.parallel([db.select().from(usersTable), db.execute(sql`select 1`)]);
+			for (const r of parallel) {
+				expect(r.status === 'rejected' && String(r.reason.cause)).toContain('INSIDE its own transaction() callback');
+			}
+			const error = await db.pipeline([db.select().from(usersTable)]).catch((e) => e);
+			expect(String(error)).toContain('INSIDE its own transaction() callback');
+		});
+	});
+
+	test('db.batch inside a transaction callback takes another connection, which the pool rejects', async ({ db }) => {
+		const error = await db.transaction(async () => {
+			await db.batch([db.select().from(usersTable)]);
+		}).catch((e) => e);
+		expect(String(error)).toContain('INSIDE its own transaction() callback');
+	});
+});
+
+describe('on a single connection', () => {
+	test.beforeEach(async ({ db }) => {
+		await db.execute(
+			`truncate table users, groups, users_to_groups, posts, comments, comment_likes RESTART IDENTITY CASCADE;`,
+		);
+	});
+
+	const onConnection = async (run: (db: PostgresDatabase<typeof relations>) => Promise<void>) => {
+		const client = await connect(databaseUrl(DATABASE));
+		try {
+			await run(drizzle({ client, relations }));
+		} finally {
+			await client.end();
+		}
+	};
+
+	test('batch and pipeline run on the connection; parallel needs a pool', async () => {
+		await onConnection(async (db) => {
+			const [inserted, selected] = await db.batch([
+				db.insert(usersTable).values({ id: 1, name: 'John' }).returning({ id: usersTable.id }),
+				db.select({ name: usersTable.name }).from(usersTable),
+			]);
+			expect([inserted, selected]).toEqual([[{ id: 1 }], [{ name: 'John' }]]);
+
+			const failing = db.insert(postsTable).values(orphanPost);
+			expectQueryError(
+				await db.batch([db.insert(usersTable).values({ id: 2, name: 'Doomed' }), failing]).catch((e) => e),
+				failing.toSQL().sql,
+				'23503',
+			);
+
+			const settled = await db.pipeline([db.insert(usersTable).values({ id: 3, name: 'Jane' }), failing]);
+			expect(settled.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+			expect(await db.select({ name: usersTable.name }).from(usersTable).orderBy(usersTable.id)).toEqual([
+				{ name: 'John' },
+				{ name: 'Jane' },
+			]);
+
+			await expect(db.parallel([db.select().from(usersTable)])).rejects.toThrow(
+				'`parallel` method is only supported on connection pools!',
+			);
+		});
+	});
+
+	test("inside db.transaction, db's batch runs on the transaction in a savepoint, and pipeline is rejected", async () => {
+		await onConnection(async (db) => {
+			await db.transaction(async () => {
+				// the transaction holds the only connection, so db's queries run in it
+				await db.insert(usersTable).values({ id: 1, name: 'Before' });
+				const error = await db.batch([
+					db.insert(usersTable).values({ id: 2, name: 'Doomed' }),
+					db.insert(postsTable).values(orphanPost),
+				]).catch((e) => e);
+				expect(error).toBeInstanceOf(DrizzleQueryError);
+				await db.insert(usersTable).values({ id: 3, name: 'After' });
+
+				const pipelined = await db.pipeline([db.select().from(usersTable)]).catch((e) => e);
+				expect(String(pipelined)).toContain('pipeline is not available in transactions');
+			});
+			expect(await db.select({ name: usersTable.name }).from(usersTable).orderBy(usersTable.id)).toEqual([
+				{ name: 'Before' },
+				{ name: 'After' },
+			]);
+		});
 	});
 });
 

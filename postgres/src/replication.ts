@@ -816,14 +816,14 @@ export class ReplicationConnection {
 		}
 	}
 
-	/** `START_REPLICATION`: an async stream of decoded {@link ReplicationEvent}s (proto v1 + messages).
-	 *  Tuple values decode via the driver's text decoder catalog (`config.types` honored).
-	 *  At-least-once: unacked events replay after a reconnect — dedupe by commit LSN. */
 	/** Whether the ACTIVE `start()` stream negotiated binary tuples (resolved `'auto'` included). */
 	get binaryTuples(): boolean {
 		return this.binaryMode;
 	}
 
+	/** `START_REPLICATION`: an async stream of decoded {@link ReplicationEvent}s (proto v1 + messages).
+	 *  Tuple values decode via the driver's text decoder catalog (`config.types` honored).
+	 *  At-least-once: unacked events replay after a reconnect — dedupe by commit LSN. */
 	async *start(opts: StartOptions): AsyncGenerator<ReplicationEvent> {
 		// Reserved before the first await, since a generator's body runs synchronously up to that
 		// point. The guard stays outside the try below — a rejected second caller must never reach the finally, or it'd release the first caller's reservation.

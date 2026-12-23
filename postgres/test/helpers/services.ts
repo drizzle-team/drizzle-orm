@@ -78,7 +78,9 @@ function withEndpoint<E extends object>(entry: E, extra: object): E {
 	return new Proxy(entry, {
 		get: (target, key) => {
 			const v = (target as Record<PropertyKey, unknown>)[key];
-			return key === 'connect' || key === 'createPool' ? wrap(v as (config: unknown) => unknown) : v;
+			return typeof v === 'function' && (key === 'connect' || key === 'createPool' || key === 'client')
+				? wrap(v as (config: unknown) => unknown)
+				: v;
 		},
 	});
 }
@@ -143,7 +145,7 @@ export function neonHttpDriver(): ServiceDriver {
 	const { url, local } = neonUrl('NEON_HTTP_URL');
 	const base = neonHttpConfig(url);
 	const { url: _, ...endpoint } = base;
-	const client = (o: object = {}) => neonHttpEntry.createPool({ ...base, decode: VARIANT, ...clientOptions(o) });
+	const client = (o: object = {}) => neonHttpEntry.client({ ...base, decode: VARIANT, ...clientOptions(o) });
 	return neonSeeded({
 		connect: async (o) => asConnection(client(o)),
 		pool: (o) => asPool(client(o)),
@@ -224,7 +226,7 @@ export function auroraDriver(): ServiceDriver {
 			fetch: fake,
 		};
 	const client = (o: object = {}) =>
-		withDollarParams(auroraEntry.createPool({ ...base, decode: VARIANT, ...clientOptions(o) } as AuroraConfig));
+		withDollarParams(auroraEntry.client({ ...base, decode: VARIANT, ...clientOptions(o) } as AuroraConfig));
 	return seeded({
 		connect: async (o) => asConnection(client(o)),
 		pool: (o) => asPool(client(o)),

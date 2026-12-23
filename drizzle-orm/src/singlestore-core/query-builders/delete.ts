@@ -97,7 +97,7 @@ export class SingleStoreDeleteBase<
 	private config: SingleStoreDeleteConfig;
 
 	constructor(
-		private table: TTable,
+		table: TTable,
 		private session: SingleStoreSession,
 		private dialect: SingleStoreDialect,
 		withList?: Subquery[],

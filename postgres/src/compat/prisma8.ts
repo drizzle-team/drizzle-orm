@@ -74,9 +74,9 @@ export class PrismaPgClient {
 		const name = typeof config === 'string' ? undefined : config.name;
 		if (name) opts.name = name;
 		const held = this.#held;
-		if (held) return held.conn.query(text, params, opts) as Promise<never>;
-		if (BEGINS.test(text)) return this.#hold().then((h) => h.conn.query(text, params, opts) as Promise<never>);
-		return this.#pool.query(text, params, opts) as unknown as Promise<PrismaPgResult>; // a PoolQuery: then/catch/finally
+		if (held) return held.conn.execute(text, params, opts) as Promise<never>;
+		if (BEGINS.test(text)) return this.#hold().then((h) => h.conn.execute(text, params, opts) as Promise<never>);
+		return this.#pool.execute(text, params, opts) as unknown as Promise<PrismaPgResult>;
 	}
 
 	/** Return the lease. `destroy` (Prisma passes it for a connection it gave up on) closes a held connection

@@ -1,4 +1,4 @@
-import { connect, createPool } from '@drizzle-team/postgres';
+import { connect, createPool, isConnectionLost, rollbackError } from '@drizzle-team/postgres';
 import { defineRelations, type RelationsBuilder, sql } from 'drizzle-orm';
 import {
 	boolean,
@@ -36,6 +36,7 @@ import {
 } from './all-types';
 import { tests } from './common';
 import { preparedNameTests } from './common-prepared-names';
+import { dropProxy } from './drop-proxy';
 import { postgresTest as test } from './instrumentation';
 import { tests as migratorTests } from './migrator';
 import { type BulkDrizzle, bulkTests } from './postgres-bulk';
@@ -831,5 +832,41 @@ describe('transaction snapshot', () => {
 
 	test('does not let the id inject SQL', async ({ db }) => {
 		await assertSnapshotIdNotInjectable(db, expect, 'drizzle-postgres');
+	});
+});
+
+// https://github.com/drizzle-team/drizzle-orm/issues/6709
+describe('failed rollbacks', () => {
+	// A ROLLBACK that fails is not swallowed: the error that ended the transaction stays the one thrown, and the
+	// ROLLBACK's error goes with it, read with `rollbackError`
+	test("a failed ROLLBACK goes with the callback's error", async () => {
+		const proxy = await dropProxy(process.env['PG_CONNECTION_STRING']!, /rollback/i);
+		const pool = createPool({ url: proxy.url, reconnect: false });
+		try {
+			const db = drizzlePostgres({ client: pool });
+			const boom = new Error('boom');
+			const err = await db.transaction(async (tx) => {
+				await tx.execute(sql`select 1`);
+				throw boom;
+			}).catch((e: unknown) => e);
+			expect(err).toBe(boom);
+			expect(proxy.dropped).toBe(1);
+			expect(isConnectionLost(rollbackError(boom))).toBe(true);
+		} finally {
+			await pool.end();
+			await proxy.close();
+		}
+	});
+
+	test('a ROLLBACK that succeeds attaches nothing', async () => {
+		const pool = createPool(process.env['PG_CONNECTION_STRING']!);
+		try {
+			const db = drizzlePostgres({ client: pool });
+			const boom = new Error('boom');
+			expect(await db.transaction(async () => Promise.reject(boom)).catch((e: unknown) => e)).toBe(boom);
+			expect(rollbackError(boom)).toBeUndefined();
+		} finally {
+			await pool.end();
+		}
 	});
 });

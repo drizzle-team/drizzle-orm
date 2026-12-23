@@ -1,4 +1,4 @@
-import { createPool as createNeonHttpClient, type NeonHttpClient } from '@drizzle-team/postgres/neon-http';
+import { client as createNeonHttpClient, type NeonHttpClient } from '@drizzle-team/postgres/neon-http';
 import { defineRelations, eq, sql } from 'drizzle-orm';
 import {
 	boolean,
@@ -805,8 +805,8 @@ for (
 ) {
 	describe(label, (it) => {
 		const client = {
-			query: vi.fn(async (..._args: unknown[]) => ({ rows: [], fields: [], rowCount: 0, command: 'SELECT' })),
-			transaction: vi.fn(async (..._args: unknown[]) => []),
+			execute: vi.fn(async (..._args: unknown[]) => ({ rows: [], fields: [], rowCount: 0, command: 'SELECT' })),
+			batch: vi.fn(async (..._args: unknown[]) => []),
 			parallel: vi.fn(async (..._args: unknown[]) => []),
 		};
 		const db = drizzleNeonHttp({
@@ -814,7 +814,7 @@ for (
 			relations: defineRelations({ usersTable }),
 		});
 		const lastQuery = (token: string) =>
-			expectToken((client.query.mock.lastCall?.[2] as { authToken?: unknown } | undefined)?.authToken, token);
+			expectToken((client.execute.mock.lastCall?.[2] as { authToken?: unknown } | undefined)?.authToken, token);
 
 		it('$count', async () => {
 			await db.$withAuth(auth('$count')).$count(usersTable).catch(() => null);
@@ -905,7 +905,7 @@ for (
 			await db.$withAuth(auth('batch')).batch([db.select().from(usersTable)]).catch(() => null);
 
 			await expectToken(
-				(client.transaction.mock.lastCall?.[1] as { authToken?: unknown } | undefined)?.authToken,
+				(client.batch.mock.lastCall?.[1] as { authToken?: unknown } | undefined)?.authToken,
 				'batch',
 			);
 		});

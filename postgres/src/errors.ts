@@ -117,3 +117,58 @@ export function markConnectionLost<E>(error: E): E {
 export function isConnectionLost(error: unknown): boolean {
 	return typeof error === 'object' && error !== null && CONNECTION_LOST in error;
 }
+
+/** A connect attempt took longer than `connectTimeout`. `code` is `'ETIMEDOUT'`, as for a TCP connect timeout. */
+export class ConnectTimeoutError extends Error {
+	readonly code = 'ETIMEDOUT';
+	/** The `connectTimeout` that ran out, in milliseconds. */
+	readonly timeout: number;
+
+	constructor(timeout: number) {
+		super(`connect timeout after ${timeout}ms`);
+		this.name = 'ConnectTimeoutError';
+		this.timeout = timeout;
+	}
+}
+
+addBrand(ConnectTimeoutError, 'ConnectTimeoutError');
+
+const CONNECT_FAILED = Symbol.for('@drizzle-team/postgres/connectFailed');
+
+/** Marks `error` as a failure to connect: the query that waited for the connection never ran. */
+export function markConnectFailed<E>(error: E): E {
+	if (typeof error === 'object' && error !== null && !(CONNECT_FAILED in error)) {
+		try {
+			Object.defineProperty(error, CONNECT_FAILED, { value: true });
+		} catch { /* a frozen error stays unmarked */ }
+	}
+	return error;
+}
+
+/** Whether a query failed because no connection could be opened for it, so it never ran and can be retried: a
+ *  refused or timed-out connect, a failed TLS or authentication handshake, or a pool that gave up waiting for the
+ *  database to come back. */
+export function isConnectFailed(error: unknown): boolean {
+	return typeof error === 'object' && error !== null && CONNECT_FAILED in error;
+}
+
+const ROLLBACK_FAILED = Symbol.for('@drizzle-team/postgres/rollbackFailed');
+
+/** Attaches the error of a failed ROLLBACK to the error that caused the rollback, which stays the one thrown. */
+export function markRollbackFailed<E>(error: E, rollbackError: unknown): E {
+	if (typeof error === 'object' && error !== null && !(ROLLBACK_FAILED in error)) {
+		try {
+			Object.defineProperty(error, ROLLBACK_FAILED, { value: rollbackError });
+		} catch { /* a frozen error stays unmarked */ }
+	}
+	return error;
+}
+
+/** The error of the ROLLBACK (or ROLLBACK TO SAVEPOINT) that failed after `error` ended a transaction, if it failed.
+ *  The connection is discarded then, and the server rolls back with it. A rollback on a connection that was
+ *  already lost is expected to fail and is not reported. */
+export function rollbackError(error: unknown): unknown {
+	return typeof error === 'object' && error !== null && ROLLBACK_FAILED in error
+		? (error as Record<symbol, unknown>)[ROLLBACK_FAILED]
+		: undefined;
+}

@@ -38,7 +38,7 @@ export class MySqlRemoteSession<
 	constructor(
 		private client: RemoteCallback,
 		dialect: MySqlDialect,
-		private relations: TRelations,
+		_relations: TRelations,
 		private options: MySqlRemoteSessionOptions,
 	) {
 		super(dialect);

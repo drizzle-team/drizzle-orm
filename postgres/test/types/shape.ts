@@ -4,6 +4,7 @@
 import type { Effect } from 'effect';
 import type { AuroraClient } from '../../src/aurora.ts';
 import {
+	type BatchMetrics,
 	Collect,
 	CollectNullable,
 	type Connection,
@@ -12,12 +13,15 @@ import {
 	JsonArray,
 	Jsonb,
 	JsonbArray,
+	type LazyQuery,
 	Nullable,
 	type Pool,
 	type QueryResult,
+	type ResultMode,
 	Shape,
 	type ShapeEntries,
 	type ShapeSpec,
+	type TransactionConnection,
 	Transform,
 } from '../../src/core.ts';
 import type { DrizzleAuroraClient } from '../../src/effect/DrizzleAuroraClient.ts';
@@ -201,25 +205,140 @@ export async function connectionRows() {
 }
 
 export async function poolRows() {
-	// pool.query(), pool.execute() and the pool's set runs type rows as `unknown` whatever the shape and mode: typed
-	// overloads, as on Connection, would leave a `Pool | Connection` union with no callable `query`
+	// pool.query() and pool.execute() type rows per shape and mode, with a pooled connection's overloads
 	const r = await pool.query('select 1 as id', [], { shape: SHAPE });
-	is<typeof r, QueryResult<unknown>>(true);
+	is<Rows<typeof r>, Obj>(true);
 	const re = await pool.execute('select 1 as id', [], { mode: 'array' });
-	is<typeof re, QueryResult<unknown>>(true);
-	const [rb] = await pool.batch([pool.query('select 1')]);
-	is<typeof rb, QueryResult<unknown> | undefined>(true);
-	const [rp] = await pool.pipeline([pool.query('select 1')]);
-	is<typeof rp, PromiseSettledResult<QueryResult<unknown>> | undefined>(true);
-	// a union of the two still takes a query
+	is<Rows<typeof re>, Arr>(true);
+	const rw = await pool.execute('select 1', [], { mode: 'wire' });
+	is<typeof rw, Uint8Array[]>(true);
+	// a pool's queries can cancel
+	await pool.query('select 1', [], { timeout: 1, cancel: false });
+	// @ts-expect-error - 'bignt' is not a PG type alias
+	pool.query('select 1 as id', [], { shape: { id: 'bignt' } });
+	// a mode known only as a union gives `unknown` rows
+	const mode = 'object' as 'array' | 'object';
+	const ru = await pool.query('select 1 as id', [], { mode, shape: SHAPE });
+	is<typeof ru, QueryResult<unknown>>(true);
+	const anyMode = 'array' as ResultMode;
+	const ra = await pool.execute('select 1', [], { mode: anyMode });
+	is<typeof ra, QueryResult<unknown> | Uint8Array[]>(true);
+	// a union of the two is typed the same, pooled connection or not
 	const either = pool as Pool | Connection;
-	await either.query('select 1 as id', [], { shape: SHAPE });
-	// a checked-out connection is a Connection: typed per shape and mode
+	const ru1 = await either.query('select 1 as id', [], { shape: SHAPE });
+	is<Rows<typeof ru1>, Obj>(true);
+	const ru2 = await (pool as Pool | Connection<{ pooled: false }>).execute('select 1', [], { mode: 'object' });
+	is<Rows<typeof ru2>, Obj>(true);
+	const ru3 = await either.query('select 1', [], { mode });
+	is<typeof ru3, QueryResult<unknown>>(true);
+	// the pool's and a pooled connection's overloads are the same
+	is<Pool['query'], Connection<{ pooled: true }>['query']>(true);
+	is<Pool['execute'], Connection<{ pooled: true }>['execute']>(true);
+	// a checked-out connection and a pool transaction's connection are pooled: they take cancel options
 	const c = await pool.acquire();
 	const r1 = await c.query('select 1 as id', [], { shape: SHAPE, timeout: 1 });
 	is<Rows<typeof r1>, Obj>(true);
-	// @ts-expect-error - 'bignt' is not a PG type alias
-	pool.query('select 1 as id', [], { shape: { id: 'bignt' } });
+	// a pool transaction's connection is typed as `Connection`'s, so `Pool | Connection` can call `transaction`: its
+	// generic overloads must match
+	await pool.transaction(async (tx) => {
+		await tx.query('select 1', [], { timeout: 1 });
+	});
+	await either.transaction(async (tx) => tx.query('select 1'));
+	const ru4 = await (pool as Pool | Connection<{ pooled: false }>).query('select 1 as id', [], { shape: SHAPE });
+	is<Rows<typeof ru4>, Obj>(true);
+	// batch, pipeline and parallel type each result as its query's
+	const [rb1, rb2] = await pool.batch([
+		pool.query('select 1 as id', [], { shape: SHAPE }),
+		pool.query('select 1', [], { mode: 'array' }),
+	]);
+	is<Rows<typeof rb1>, Obj>(true);
+	is<Rows<typeof rb2>, Arr>(true);
+	const withMetrics = await c.batch([c.query('select 1')], { metrics: true });
+	is<typeof withMetrics.metrics, BatchMetrics>(true);
+	const [rp] = await pool.pipeline([pool.query('select 1', [], { mode: 'object' })]);
+	is<typeof rp, PromiseSettledResult<QueryResult<Record<string, unknown>>>>(true);
+	const [rq] = await pool.parallel([c.query('select 1')]);
+	is<typeof rq, PromiseSettledResult<QueryResult<unknown[]>>>(true);
+	// a set built as an array gives an array
+	const set = [pool.query('select 1')];
+	const rs = await either.batch(set);
+	is<typeof rs, QueryResult<unknown[]>[] & { metrics?: BatchMetrics }>(true);
+	const [re1] = await either.pipeline([either.query('select 1', [], { mode: 'object' })]);
+	is<typeof re1, PromiseSettledResult<QueryResult<Record<string, unknown>>>>(true);
+	// @ts-expect-error - a 'wire' query's frames aren't a query result
+	await pool.batch([pool.query('select 1', [], { mode: 'wire' })]);
+}
+
+export async function transactionSettings() {
+	// a pool, a connection and their union take transaction settings; a transaction's connection takes none: its nested
+	// transactions and batches run in a savepoint
+	await pool.transaction({ isolation: 'serializable' }, async () => {});
+	await single.transaction({ readOnly: true }, async () => {});
+	const either = pool as Pool | Connection;
+	await either.transaction({ isolation: 'serializable' }, async (tx) => {
+		// @ts-expect-error - a nested transaction takes no settings
+		await tx.transaction({ readOnly: true }, async () => {});
+		// @ts-expect-error - nor its string form
+		await tx.begin('read only', async () => {});
+		// @ts-expect-error - a batch in a transaction takes no settings or metrics
+		await tx.batch([tx.query('select 1')], { metrics: true });
+		await tx.batch([tx.query('select 1')]);
+		await tx.transaction(async (inner) => {
+			// @ts-expect-error - at any depth
+			await inner.transaction({ readOnly: true }, async () => {});
+		});
+		// still a Connection, which takes the place of one
+		const asConnection: Connection = tx;
+		void asConnection;
+	});
+}
+
+export async function transactionConnection() {
+	await pool.transaction(async (tx) => {
+		// named by the alias; a pool's transaction gives the default config
+		const named: TransactionConnection = tx;
+		// a helper that must run in a transaction takes it, and not a connection outside one
+		const inTx = (c: TransactionConnection) => c.query('select 1');
+		await inTx(named);
+		// @ts-expect-error - not in a transaction
+		await inTx(single);
+		// a helper typed `Connection` takes both
+		const any = (c: Connection) => c.query('select 1');
+		await any(named);
+		await any(single);
+
+		// @ts-expect-error - pipeline runs each query in its own autocommit
+		await tx.pipeline([tx.query('select 1')]);
+		// @ts-expect-error - a snapshot pins a transaction of its own
+		await tx.query('select 1', [], { snapshot: 'x' });
+		// @ts-expect-error - in every result mode
+		await tx.execute('select 1', [], { shape: { a: 'int4' }, snapshot: 'x' });
+		// @ts-expect-error - stream too
+		tx.stream('select 1', [], { snapshot: 'x' });
+		// @ts-expect-error - and cursor
+		tx.cursor({ sql: 'select 1', snapshot: 'x' });
+		// @ts-expect-error - chunks can't commit on their own in a transaction
+		await tx.bulkInsert('t', { a: 'int4' }, [[1]], { atomic: false });
+		// @ts-expect-error - nor here
+		await tx.copyMany('t', { a: 'int4' }, [[1]], { atomic: false });
+		await tx.bulkUpdate('t', { a: 'int4' }, [[1]], { by: 'a', atomic: true });
+		tx.cursor({ sql: 'select 1', fullScan: true });
+	});
+	// outside a transaction all of it type-checks
+	await pool.pipeline([pool.query('select 1')]);
+	await single.query('select 1', [], { snapshot: 'x' });
+	single.cursor({ sql: 'select 1', snapshot: 'x' });
+	await single.bulkInsert('t', { a: 'int4' }, [[1]], { atomic: false });
+	const either = pool as Pool | Connection;
+	await either.query('select 1', [], { snapshot: 'x' });
+}
+
+export function singleCancel() {
+	// a single connection can't send a CancelRequest: `timeout` and `signal` need `cancel: false`
+	void single.execute('select 1', [], { timeout: 1, cancel: false });
+	void single.query('select 1 as id', [], { shape: SHAPE, signal: AbortSignal.timeout(1), cancel: false });
+	// @ts-expect-error - canceling needs a pooled connection or `cancel: false`
+	void single.execute('select 1', [], { timeout: 1 });
 }
 
 declare const http: HttpClient;
@@ -236,8 +355,9 @@ export async function statelessRows() {
 	// options whose mode isn't known statically give `unknown` rows, as on the pool
 	const h4 = await http.query('select 1 as id', [], {} as HttpQueryOptions);
 	is<typeof h4, QueryResult<unknown>>(true);
+	// a statement in object form is typed by its `mode` and `shape`, as `query()` types them
 	const [hb] = await http.batch([{ sql: 'select 1' }]);
-	is<typeof hb, QueryResult<unknown> | undefined>(true);
+	is<typeof hb, QueryResult<unknown[]>>(true);
 	// @ts-expect-error - 'bignt' is not a PG type alias
 	await http.query('select 1 as id', [], { shape: { id: 'bignt' } });
 
@@ -258,6 +378,51 @@ export async function statelessRows() {
 	is<Rows<typeof a3>, Obj>(true);
 	// @ts-expect-error - 'bignt' is not a PG type alias
 	await aurora.query('select 1 as id', [], { shape: { id: 'bignt' } });
+}
+
+export async function statelessLazy() {
+	// query() is a lazy query, execute() a promise, typed alike
+	const lazy = http.query('select 1 as id', [], { mode: 'object' });
+	is<typeof lazy, LazyQuery<QueryResult<Record<string, unknown>>, HttpQueryOptions>>(true);
+	const e1 = await http.execute('select 1 as id', [], { mode: 'object' });
+	is<Rows<typeof e1>, Obj>(true);
+	const e2 = await neonHttp.execute('select 1 as id', [], { mode: 'buffer' });
+	is<typeof e2, QueryResult<(Buffer | null)[]>>(true);
+	const e3 = await aurora.execute('select 1 as id');
+	is<Rows<typeof e3>, Arr>(true);
+	// a mode known only as a union: `unknown` rows
+	const e4 = await aurora.execute('select 1', [], { mode: 'object' as 'array' | 'object' });
+	is<typeof e4, QueryResult<unknown>>(true);
+	// @ts-expect-error - an HTTP entry has no 'wire' mode
+	await http.execute('select 1', [], { mode: 'wire' });
+	// readonly params
+	await http.execute('select $1', [1] as const);
+
+	// batch, pipeline and parallel type each result as its element's: a lazy query's, or an object's by mode and shape
+	const [b1, b2, b3] = await http.batch([
+		http.query('select 1', [], { mode: 'object' }),
+		{ sql: 'select 2', mode: 'array' },
+		{ sql: 'select 3', shape: { n: 'int4' } },
+	]);
+	is<Rows<typeof b1>, Obj>(true);
+	is<Rows<typeof b2>, Arr>(true);
+	is<Rows<typeof b3>, Obj>(true);
+	const [p1] = await http.pipeline([http.query('select 1')]);
+	is<typeof p1, PromiseSettledResult<QueryResult<unknown[]>>>(true);
+	// neon-http: batch, and transaction, its alias under @neondatabase/serverless's name
+	const [n1] = await neonHttp.batch([neonHttp.query('select 1', [], { mode: 'object' })]);
+	is<Rows<typeof n1>, Obj>(true);
+	const [n2] = await neonHttp.transaction([{ sql: 'select 1', mode: 'object' }]);
+	is<Rows<typeof n2>, Obj>(true);
+	const [n3] = await neonHttp.parallel([{ sql: 'select 1' }]);
+	is<typeof n3, PromiseSettledResult<QueryResult<unknown[]>>>(true);
+
+	// the wire entries take statements in object form too
+	const [w1, w2] = await pool.batch([{ sql: 'select 1', mode: 'object' }, pool.query('select 2')]);
+	is<Rows<typeof w1>, Obj>(true);
+	is<Rows<typeof w2>, Arr>(true);
+	// @ts-expect-error - no 'wire' statement in a batch
+	await pool.batch([{ sql: 'select 1', mode: 'wire' }]);
 }
 
 declare const effectPg: DrizzlePostgresClient;

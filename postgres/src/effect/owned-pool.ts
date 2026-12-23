@@ -1,5 +1,6 @@
 // For the Effect entries that create their own pool: the Drizzle Postgres pool settings for a
-// DrizzlePostgresClientConfig, and a client over a pool that opens now and ends when the scope closes.
+// DrizzlePostgresClientConfig, and a client over a pool that is created now, connects on the first statement and ends
+// when the scope closes.
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
 import * as Redacted from 'effect/Redacted';
@@ -23,8 +24,13 @@ export const toPoolConfig = (config: DrizzlePostgresClientConfig): PoolConfig =>
 	password: config.password && Redacted.value(config.password),
 	connectTimeout: toMillis(config.connectTimeout),
 	idleTimeoutMillis: toMillis(config.idleTimeout),
+	acquireTimeoutMillis: toMillis(config.acquireTimeout),
 	max: config.maxConnections,
 	applicationName: config.applicationName,
+	options: config.options,
+	statementTimeout: toMillis(config.statementTimeout),
+	idleInTransactionSessionTimeout: toMillis(config.idleInTransactionSessionTimeout),
+	channelBinding: config.channelBinding,
 	decode: config.decode,
 	temporal: config.temporal,
 	int8: config.int8,
@@ -34,9 +40,14 @@ export const toPoolConfig = (config: DrizzlePostgresClientConfig): PoolConfig =>
 	pooler: config.pooler,
 	pipeline: config.pipeline,
 	types: config.types,
+	encode: config.encode,
+	binaryParams: config.binaryParams,
+	plugins: config.plugins,
+	reconnect: config.reconnect,
 } satisfies PoolConfig);
 
-/** A client over the pool that `create` returns. The pool opens now and ends when the scope closes. */
+/** A client over the pool that `create` returns. The pool is created now, without connecting, and ends when the scope
+ *  closes. */
 export const makeWithOwnPool = (config: DrizzlePostgresClientConfig, create: () => Pool) =>
 	fromPool({
 		...config,

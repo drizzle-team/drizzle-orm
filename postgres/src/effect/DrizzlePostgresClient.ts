@@ -1,18 +1,17 @@
 // Effect's SqlClient contract implemented over the Drizzle Postgres pool and connections. This part is the same
 // for every entry point; core-client.ts and the runtime client modules add make, layer and layerConfig.
 import * as Arr from 'effect/Array';
-import type * as Cause from 'effect/Cause';
+import * as Cause from 'effect/Cause';
 import * as Context from 'effect/Context';
 import * as Data from 'effect/Data';
 import type * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
-import * as Layer from 'effect/Layer';
 import * as Option from 'effect/Option';
 import * as Queue from 'effect/Queue';
-import * as Reactivity from 'effect/reactivity/Reactivity';
 import type * as Redacted from 'effect/Redacted';
+import * as Result from 'effect/Result';
 import type * as Scope from 'effect/Scope';
 import * as Client from 'effect/sql/SqlClient';
 import type { Connection as SqlConnection } from 'effect/sql/SqlConnection';
@@ -21,40 +20,70 @@ import type { Fragment } from 'effect/sql/Statement';
 import * as Statement from 'effect/sql/Statement';
 import * as Stream from 'effect/Stream';
 import { addBrand, isBrand } from '../brand.ts';
-import {
-	bulkIsChunked,
-	type BulkProgress,
-	type Connection,
-	inTransactionLevel,
-	type TransactionLevel,
-	transactionLevel,
-} from '../connection.ts';
+import { bulkIsChunked, type BulkProgress, type Connection } from '../connection.ts';
 import type { CursorOptions } from '../cursor.ts';
-import type { RawParams } from '../encode.ts';
+import { type RawParams, setTransactionSnapshotSql } from '../encode.ts';
 import { PgError } from '../errors.ts';
 import { metricAttributes } from '../plugin.ts';
 import type { Pool } from '../pool.ts';
+import { splitArgs } from '../query-args.ts';
 import type { PgType } from '../spec.ts';
-import type { ConnectConfig, QueryOptions as PostgresQueryOptions, QueryResult } from '../types.ts';
+import type {
+	AnyQueryOptions,
+	AnyQueryResult,
+	ArrayQueryOptions,
+	BatchMetrics,
+	BatchRunOptions,
+	BatchStatement,
+	BufferQueryOptions,
+	ConnectConfig,
+	DecodedQueryOptions,
+	ObjectQueryOptions,
+	PoolConfig,
+	QueryArgs,
+	QueryArgsWith,
+	QueryOptions as PostgresQueryOptions,
+	QueryResult,
+	RawQueryOptions,
+	ShapeQueryOptions,
+	StreamOptions as PostgresStreamOptions,
+	WireQueryOptions,
+} from '../types.ts';
 import {
 	type BatchItem,
-	makeCompiler,
+	clientLayer,
+	type ClientSettings,
+	type ItemResults,
+	type ItemsOf,
+	onItems,
+	outsideTransaction,
 	PostgresJson,
 	type QueryEffect,
-	type StatementBatch,
-	type StatementBatchResult,
+	type ResolvedItems,
+	type SettledResults,
+	spanAttributesOf,
+	statementSettings,
+	streamSqlSpan,
 	toSqlError,
 	type TransactionOptions,
+	TransactionSnapshot,
+	valuesOf,
+	withSqlSpan,
+	withTransactionSettings,
 } from './shared.ts';
 
 // Shared with the Aurora and HTTP clients, which load them from ./shared.ts without this client's connection code
 export { makeCompiler, toSqlError } from './shared.ts';
-export type { BatchItem, QueryEffect } from './shared.ts';
+export type { BatchItem, ItemResult, ItemResults, QueryEffect, SettledResults } from './shared.ts';
 
 export const TypeId = '~@drizzle/postgres/DrizzlePostgresClient';
 export type TypeId = typeof TypeId;
 
-/** A SqlClient that runs on Drizzle Postgres. Its layers provide it under both this service and SqlClient. */
+/** A SqlClient that runs on Drizzle Postgres. Its layers provide it under both this service and SqlClient.
+ *
+ *  Interrupting a statement that has a connection of its own (in a transaction, a bulk write, a COPY, a `snapshot`
+ *  query, any statement of a pool without `pipeline`) cancels it on the server. One that shares a pipelined connection
+ *  with other fibers' statements runs to the end, and its result is dropped. */
 export interface DrizzlePostgresClient extends Client.Base {
 	readonly [TypeId]: TypeId;
 	readonly config: DrizzlePostgresClientConfig;
@@ -62,74 +91,88 @@ export interface DrizzlePostgresClient extends Client.Base {
 	readonly pool: Pool;
 	/** Binds a value as jsonb, with the same signature as PgClient.json. */
 	readonly json: (value: unknown) => Fragment;
-	/** SqlClient.withTransaction with transaction settings. A nested call becomes a savepoint and
-	 *  ignores the settings, because they apply to the whole transaction. */
+	/** SqlClient.withTransaction with the async `transaction`'s settings. A nested call is a savepoint, which takes
+	 *  none: given any, it dies. */
 	readonly withTransaction: <R, E, A>(
 		self: Effect.Effect<A, E, R>,
 		options?: TransactionOptions,
 	) => Effect.Effect<A, E | SqlError, R>;
-	/** Runs one Drizzle Postgres query with Drizzle Postgres's options. The result type follows `mode`, as in the async entry
-	 *  point. Inside withTransaction it runs on the transaction's connection. */
+	/** `pool.query` as an Effect, with the same overloads. Inside withTransaction it runs in the transaction. */
 	readonly query: PostgresQuery;
-	/** SqlClient.batch: runs the Statements and `query` Effects as a Batch, one transaction with every statement
-	 *  pipelined on its connection, all or nothing, and gives each one's value in order: a Statement's rows, a
-	 *  `query`'s result. Inside withTransaction it is a savepoint on the transaction's connection. An empty batch
-	 *  returns `[]` without a transaction. */
-	readonly batch: StatementBatch;
-	/** Runs the Statements and `query` Effects as a Pipeline: concurrently on one connection, without a transaction,
-	 *  so each statement commits on its own. Every statement runs to the end, and the first failure in statement order
-	 *  fails the result; otherwise each item's value, in order, as `batch` gives it. An interrupted statement that
-	 *  waits behind another one still runs on the server. Inside withTransaction it uses the transaction's connection.
-	 *  An empty pipeline returns `[]` without a connection. */
-	readonly pipeline: StatementBatch;
-	/** Connection.bulkInsert as an Effect. Inside withTransaction it uses the transaction's connection. A call whose
-	 *  rows go out in more than one chunk with `atomic` (the default) outside a transaction runs them in a
-	 *  transaction of its own. */
+	/** `pool.batch` in place of SqlClient.batch: runs Statements, `query` Effects and statements in object form as one
+	 *  transaction in one round trip, all or nothing. Gives each item's value in order (a Statement's rows, the others'
+	 *  results), and with `metrics` the batch's telemetry. Inside withTransaction it runs in a savepoint and takes no
+	 *  options. A failure's `reason.cause` is the driver's error, with `failedQueryIndex`. */
+	readonly batch: {
+		<const Q extends ReadonlyArray<PostgresBatchItem>>(
+			items: Q,
+			options: BatchRunOptions & { metrics: true | 'ms' | 'us' },
+		): Effect.Effect<ItemResults<Q> & { metrics: BatchMetrics }, SqlError>;
+		<const Q extends ReadonlyArray<PostgresBatchItem>>(
+			items: Q,
+			options?: BatchRunOptions,
+		): Effect.Effect<ItemResults<Q> & { metrics?: BatchMetrics }, SqlError>;
+	};
+	/** `pool.pipeline`: runs the items back to back on one connection in one round trip, each in its own autocommit.
+	 *  Gives one Result per item, in input order, its value as `batch` gives it: an item's error fails only its own.
+	 *  Inside withTransaction it dies, as a transaction's statements can't commit on their own. */
+	readonly pipeline: <const Q extends ReadonlyArray<PostgresBatchItem>>(
+		items: Q,
+	) => Effect.Effect<SettledResults<Q>, SqlError>;
+	/** `pool.parallel`: runs the items at once across pooled connections, each in its own autocommit. Gives one Result
+	 *  per item, as `pipeline` does. Inside withTransaction it dies, as a transaction has one connection. */
+	readonly parallel: <const Q extends ReadonlyArray<PostgresBatchItem>>(
+		items: Q,
+	) => Effect.Effect<SettledResults<Q>, SqlError>;
+	/** `pool.bulkInsert` as an Effect. Inside withTransaction it runs in the transaction. */
 	readonly bulkInsert: <R = never>(
 		table: string,
 		columns: BulkColumns,
 		rows: BulkRows,
 		options?: BulkInsertOptions<R>,
 	) => Effect.Effect<QueryResult<unknown>, BulkError, R>;
-	/** Connection.bulkUpdate as an Effect, with the connection and transaction rules of bulkInsert. */
+	/** `pool.bulkUpdate` as an Effect. Inside withTransaction it runs in the transaction. */
 	readonly bulkUpdate: <R = never>(
 		table: string,
 		columns: BulkColumns,
 		rows: BulkRows,
 		options: BulkUpdateOptions<R>,
 	) => Effect.Effect<QueryResult<unknown>, BulkError, R>;
-	/** Connection.copyMany as an Effect, with the connection and transaction rules of bulkInsert. */
+	/** `pool.copyMany` as an Effect. Inside withTransaction it runs in the transaction. */
 	readonly copyMany: <R = never>(
 		table: string,
 		columns: BulkColumns,
 		rows: BulkRows,
 		options?: CopyManyOptions<R>,
 	) => Effect.Effect<QueryResult<unknown>, BulkError, R>;
-	/** COPY … FROM STDIN with the COPY payload read from a Stream. An interrupt or a failed source sends
-	 *  CopyFail, so no rows from the COPY remain. */
+	/** COPY … FROM STDIN with the payload read from a Stream. An interrupt or a failed source aborts the COPY, so none
+	 *  of its rows remain. Inside withTransaction it runs in the transaction. */
 	readonly copyFrom: <E, R>(
 		sql: string,
 		source: Stream.Stream<Uint8Array | string, E, R>,
 	) => Effect.Effect<QueryResult<unknown>, SqlError | E, R>;
-	/** COPY … TO STDOUT as a Stream of raw bytes. Closing the Stream early cancels the COPY on the server,
-	 *  except inside a transaction, where the rest of the COPY is read and dropped. */
+	/** COPY … TO STDOUT as a Stream of raw bytes. Closing the Stream early cancels the COPY, except inside
+	 *  withTransaction, where the rest of it is read and dropped. */
 	readonly copyTo: (sql: string, options?: { readonly highWaterMark?: number }) => Stream.Stream<Uint8Array, SqlError>;
-	/** A server-side cursor on a dedicated connection, as a Stream of row batches of up to `fetchSize` rows. */
+	/** `pool.cursor` as a Stream of row batches of up to `fetchSize` rows. Inside withTransaction it runs in the
+	 *  transaction and takes no `snapshot`. */
 	readonly cursor: <Row = Record<string, unknown>>(options: CursorOptions) => Stream.Stream<Row[], SqlError>;
+	/** `pool.stream` as a Stream of rows. Closing it early stops the statement. Inside withTransaction it runs in the
+	 *  transaction and takes no `snapshot`. */
+	readonly stream: <Row = unknown[]>(
+		sql: string,
+		...args: QueryArgs<StreamOptions, readonly unknown[]>
+	) => Stream.Stream<Row, SqlError>;
 }
 
-/** `true` while an Effect runs inside `batch` or `pipeline`. The statements there share one connection and
- *  reach it in the order that they are sent. Code that runs before a statement must not wait for async work,
- *  or the statement can reach the connection after a statement that started later. */
-export const Pipelined = Context.Reference<boolean>('@drizzle/postgres/DrizzlePostgresClient/Pipelined', {
-	defaultValue: () => false,
-});
+/** An item of `batch`, `pipeline` and `parallel`: a Statement, which gives its rows, a `query` Effect or a statement in
+ *  object form, which give their results. */
+export type PostgresBatchItem = BatchItem | BatchStatement;
 
 export type BulkColumns = Readonly<Record<string, PgType>>;
 export type BulkRows = readonly (readonly unknown[] | Readonly<Record<string, unknown>>)[];
 
-/** A bulk call's options without the ones that Effect replaces (interrupt the Effect to cancel it), and with
- *  `onProgress` as an Effect. */
+/** A bulk call's options without the ones an interrupt replaces, with `onProgress` as an Effect. */
 type EffectBulkOptions<O, R> = Omit<O, 'signal' | 'timeout' | 'onProgress'> & {
 	/** Runs after each chunk is confirmed, one at a time and in chunk order. The call returns after the last one. */
 	readonly onProgress?: ((progress: BulkProgress) => Effect.Effect<void, never, R>) | undefined;
@@ -161,35 +204,44 @@ addBrand(BulkPartialError, 'BulkPartialError');
 
 export type BulkError = SqlError | BulkInputError | BulkPartialError;
 
-/** Drizzle Postgres query options without the ones that Effect replaces: interrupt the Effect to cancel it. */
-export type QueryOptions = Omit<PostgresQueryOptions, 'signal' | 'timeout' | 'trace'>;
+/** `pool.query`'s options without the ones an interrupt replaces */
+export type QueryOptions = Omit<PostgresQueryOptions, 'signal' | 'timeout' | 'cancel' | 'trace'>;
+/** `pool.stream`'s options without the ones an interrupt replaces */
+export type StreamOptions = Omit<PostgresStreamOptions, 'signal' | 'timeout' | 'cancel' | 'trace'>;
 type Params = unknown[] | RawParams;
 
+// A `query` Effect's statement in object form, for `batch`, `pipeline` and `parallel` to send. One map for every
+// client: a statement holds nothing of the client that made it, so it runs on the connection of whichever client's
+// set it is passed to, as a Statement does
+const queryStatements = new WeakMap<object, readonly [sql: string, params: Params, options: QueryOptions]>();
+
+/** A query option type of the async entry point without what an Effect has no use for: an interrupt replaces `timeout`,
+ *  `signal` and `cancel`, and a failure's Cause keeps the caller's trace. */
+type EffectQueryOptions<O> = O extends unknown ? Omit<O, 'signal' | 'timeout' | 'cancel' | 'trace'> : never;
+
+/** `query`: the row type follows `mode`, with the overloads of the async entry point's `query`. */
 export interface PostgresQuery {
-	(sql: string, params: Params, options: QueryOptions & { mode: 'wire' }): QueryEffect<Uint8Array[]>;
-	(
+	<K extends string>(
 		sql: string,
-		params: Params,
-		options: QueryOptions & { mode: 'buffer' },
-	): QueryEffect<QueryResult<(Buffer | null)[]>>;
-	(sql: string, params: Params, options: QueryOptions & { mode: 'raw' }): QueryEffect<QueryResult<Buffer>>;
-	(
-		sql: string,
-		params: Params,
-		options:
-			| (QueryOptions & { mode: 'object' })
-			| (QueryOptions & { mode?: 'object'; shape: NonNullable<QueryOptions['shape']> }),
+		...args: QueryArgsWith<EffectQueryOptions<ShapeQueryOptions<K>>, readonly unknown[]>
 	): QueryEffect<QueryResult<Record<string, unknown>>>;
 	(
 		sql: string,
-		params?: Params,
-		options?: QueryOptions & { mode?: 'array' },
-	): QueryEffect<QueryResult<unknown[]>>;
+		...args: QueryArgsWith<EffectQueryOptions<ShapeQueryOptions<string>>, readonly unknown[]>
+	): QueryEffect<QueryResult<Record<string, unknown>>>;
+	(sql: string, ...args: QueryArgs<EffectQueryOptions<ArrayQueryOptions>>): QueryEffect<QueryResult<unknown[]>>;
 	(
 		sql: string,
-		params: Params,
-		options: QueryOptions & { mode: 'array' | 'object' },
-	): QueryEffect<QueryResult<unknown[] | Record<string, unknown>>>;
+		...args: QueryArgsWith<EffectQueryOptions<ObjectQueryOptions>>
+	): QueryEffect<QueryResult<Record<string, unknown>>>;
+	(sql: string, ...args: QueryArgsWith<EffectQueryOptions<WireQueryOptions>>): QueryEffect<Uint8Array[]>;
+	(
+		sql: string,
+		...args: QueryArgsWith<EffectQueryOptions<BufferQueryOptions>>
+	): QueryEffect<QueryResult<(Buffer | null)[]>>;
+	(sql: string, ...args: QueryArgsWith<EffectQueryOptions<RawQueryOptions>>): QueryEffect<QueryResult<Buffer>>;
+	(sql: string, ...args: QueryArgs<EffectQueryOptions<DecodedQueryOptions>>): QueryEffect<QueryResult<unknown>>;
+	(sql: string, ...args: QueryArgs<EffectQueryOptions<AnyQueryOptions>>): QueryEffect<AnyQueryResult>;
 }
 
 export type { TransactionOptions };
@@ -199,7 +251,7 @@ export const DrizzlePostgresClient = Context.Service<DrizzlePostgresClient, Driz
 );
 
 /** Effect-style names and types, as in @effect/sql-pg, plus the Drizzle Postgres settings that have no Effect equivalent. */
-export interface DrizzlePostgresClientConfig {
+export interface DrizzlePostgresClientConfig extends ClientSettings {
 	readonly url?: Redacted.Redacted | undefined;
 	/** Alias for `url`. Setting both throws. */
 	readonly connectionString?: Redacted.Redacted | undefined;
@@ -218,10 +270,15 @@ export interface DrizzlePostgresClientConfig {
 	readonly idleTimeout?: Duration.Input | undefined;
 	readonly maxConnections?: number | undefined;
 	readonly applicationName?: string | undefined;
-	readonly spanAttributes?: Record<string, unknown> | undefined;
-	readonly transformResultNames?: ((str: string) => string) | undefined;
-	readonly transformQueryNames?: ((str: string) => string) | undefined;
-	readonly transformJson?: boolean | undefined;
+	/** How long a statement waits for a free connection of the pool (30 seconds by default; 0 waits forever). */
+	readonly acquireTimeout?: Duration.Input | undefined;
+	/** Command-line options sent in the startup packet, such as `'-c search_path=app'`. */
+	readonly options?: ConnectConfig['options'];
+	/** The session's statement_timeout, sent at startup. */
+	readonly statementTimeout?: Duration.Input | undefined;
+	/** The session's idle_in_transaction_session_timeout, sent at startup. */
+	readonly idleInTransactionSessionTimeout?: Duration.Input | undefined;
+	readonly channelBinding?: ConnectConfig['channelBinding'];
 	/** Adds Drizzle Postgres's per-query timings and sizes to each statement span, and turns on Effect's
 	 *  SpanPropagationEnabled for the layer. Off by default, and then the driver collects no timings. */
 	readonly metrics?: boolean | undefined;
@@ -235,6 +292,13 @@ export interface DrizzlePostgresClientConfig {
 	readonly pooler?: ConnectConfig['pooler'];
 	readonly pipeline?: ConnectConfig['pipeline'];
 	readonly types?: ConnectConfig['types'];
+	readonly encode?: ConnectConfig['encode'];
+	readonly binaryParams?: ConnectConfig['binaryParams'];
+	readonly plugins?: ConnectConfig['plugins'];
+	/** The pool's reconnect: on by default. `false` fails a statement as soon as its connect fails; the object tunes the
+	 *  backoff and how long a statement waits for the database to come back (`acquireTimeoutMs`, 30 seconds by
+	 *  default). */
+	readonly reconnect?: PoolConfig['reconnect'] | undefined;
 }
 
 /** The client settings that apply on top of an existing pool. */
@@ -243,8 +307,6 @@ export type FromPoolOptions = Pick<
 	'spanAttributes' | 'transformResultNames' | 'transformQueryNames' | 'transformJson' | 'metrics'
 >;
 
-let clientIdCounter = 0;
-
 /** Creates a client over the pool that `acquire` yields, as `PgClient.fromPool` does. `acquire` runs in
  *  the client's scope, so `Effect.acquireRelease` ties the pool's lifetime to it, and `Effect.succeed`
  *  passes a pool that the caller owns and keeps open. */
@@ -252,19 +314,11 @@ export const fromPool = Effect.fnUntraced(
 	function*(options: FromPoolOptions & { readonly acquire: Effect.Effect<Pool, SqlError, Scope.Scope> }) {
 		const { acquire: acquirePool, ...config } = options;
 		const pool = yield* acquirePool;
-		// Connect once, so a wrong config fails when the layer is built and not at the first statement.
-		const target = yield* Effect.tryPromise({
-			try: () =>
-				pool.acquire().then((conn) => {
-					pool.release(conn);
-					return { host: conn.cfg.path ?? conn.cfg.host, port: conn.cfg.port, database: conn.cfg.database };
-				}),
-			catch: (e) => toSqlError(e, 'connect'),
-		});
-		const compiler = makeCompiler(config.transformQueryNames, config.transformJson);
-		const transformRows = config.transformResultNames
-			? Statement.defaultTransforms(config.transformResultNames, config.transformJson).array
-			: undefined;
+		// No connection is opened here: the first statement dials, as in @effect/sql-pg. So the layer builds while the
+		// database is down, and a wrong address or login fails the first statement with a ConnectionError (or an
+		// AuthenticationError) of operation `connect`.
+		const target = yield* Effect.try({ try: () => pool.serverTarget(), catch: (e) => toSqlError(e, 'connect') });
+		const { compiler, transformRows } = statementSettings(config);
 
 		const poolConnection = Effect.uninterruptibleMask((restore) => {
 			let acquired: Connection | undefined;
@@ -279,43 +333,45 @@ export const fromPool = Effect.fnUntraced(
 				Effect.tap((conn) => Effect.addFinalizer(() => Effect.sync(() => pool.release(conn)))),
 			);
 		});
-		// Inside `pipeline`, every statement borrows the pipeline's connection instead of the pool.
-		const pipelineConnection = Context.Service<Connection>(
-			`@drizzle/postgres/DrizzlePostgresClient/Pipeline/${clientIdCounter++}`,
-		);
-		// Inside `withTransaction`, the driver's level of that transaction or savepoint.
-		const transactionLevelService = Context.Service<TransactionLevel>(
-			`@drizzle/postgres/DrizzlePostgresClient/TransactionLevel/${clientIdCounter++}`,
-		);
 		const metrics = config.metrics === true;
 		const toTarget = (conn: Connection) => new TargetConnection(conn, metrics);
 		const poolTarget = new TargetConnection(pool, metrics);
-		const acquirer = Effect.flatMap(
-			Effect.serviceOption(pipelineConnection),
-			(pinned) => Effect.map(Option.isSome(pinned) ? Effect.succeed(pinned.value) : poolConnection, toTarget),
-		);
+		const acquirer = Effect.map(poolConnection, toTarget);
 		// A statement outside a transaction (SqlClient finds that one itself) runs where drizzle-orm's async session runs
-		// it: on the Pipeline's connection inside a Pipeline, else as a pool query. Streams and `reserve` keep the acquirer.
-		const borrower = <A, E, R>(f: (connection: SqlConnection) => Effect.Effect<A, E, R>) =>
-			Effect.withFiber<A, E, R>((fiber) => {
-				const pinned = Context.getOrUndefined(fiber.context, pipelineConnection);
-				return f(pinned === undefined ? poolTarget : toTarget(pinned));
-			});
+		// it: as a pool query. Streams and `reserve` keep the acquirer.
+		const borrower = <A, E, R>(f: (connection: SqlConnection) => Effect.Effect<A, E, R>) => f(poolTarget);
 
-		const spanAttributes = [
-			...(config.spanAttributes ? Object.entries(config.spanAttributes) : []),
-			['db.system.name', 'postgresql'],
+		const spanAttributes = spanAttributesOf(config, [
 			['db.namespace', target.database],
 			['server.address', target.host],
 			['server.port', target.port],
 			['driver', 'drizzle-postgres'],
-		] satisfies ReadonlyArray<readonly [string, unknown]>;
+		]);
 		const client = yield* Client.make({
 			acquirer,
 			borrower,
-			// `reserve` takes a connection of its own, out of any Pipeline. Transactions don't go through SqlClient's
-			// own: withTransaction below replaces it.
-			transactionAcquirer: Effect.map(poolConnection, toTarget),
+			// Transactions are SqlClient's own, as in @effect/sql-pg: BEGIN on a connection that the transaction holds,
+			// SAVEPOINT inside one, and COMMIT or ROLLBACK
+			transactionAcquirer: acquirer,
+			// the statements of the async client's transactions
+			begin: (conn, statement) =>
+				Effect.withFiber((fiber) => {
+					const begin = conn.executeUnprepared(statement ?? 'begin', [], undefined);
+					const snapshot = fiber.getRef(TransactionSnapshot);
+					return snapshot === undefined
+						? begin
+						: Effect.andThen(begin, conn.executeUnprepared(setTransactionSnapshotSql(snapshot), [], undefined));
+				}),
+			savepoint: (name) => `savepoint ${name}`,
+			rollback: 'rollback',
+			rollbackSavepoint: (name) => `rollback to savepoint ${name}`,
+			// a COMMIT that the server answers with ROLLBACK saved nothing
+			commit: (conn) => (conn as TargetConnection).commit(),
+			// a COMMIT that failed before it ran leaves the transaction open; the COMMIT's error is the one reported
+			onCommitFailure: (conn) => Effect.ignore(conn.executeUnprepared('rollback', [], undefined)),
+			// a connection that was lost has nothing left to roll back
+			isTransaction: (conn) => ((conn as TargetConnection).target as Connection).state === 'ready',
+			releaseSavepoint: (name) => `release savepoint ${name}`,
 			compiler,
 			spanAttributes,
 			transformRows,
@@ -324,104 +380,51 @@ export const fromPool = Effect.fnUntraced(
 		const transactionService = client.transactionService;
 
 		// Where a call runs, as drizzle-orm's async session decides it: on the transaction's connection inside a
-		// transaction, on the Pipeline's connection inside a Pipeline, else on the pool.
-		const targetOf = (context: Context.Context<never>): Pool | Connection => {
-			const tx = Context.getOrUndefined(context, transactionService);
-			if (tx !== undefined) return (tx[0] as TargetConnection).target;
-			return Context.getOrUndefined(context, pipelineConnection) ?? pool;
-		};
+		// transaction, else on the pool.
+		// A transaction that has ended fails the call, as a statement of SqlClient's does.
+		const withTarget = <A, E, R>(f: (target: Pool | Connection) => Effect.Effect<A, E, R>) =>
+			Effect.withFiber<A, E | SqlError, R>((fiber) => {
+				const tx = Context.getOrUndefined(fiber.context, transactionService);
+				return tx === undefined
+					? f(pool)
+					: Effect.flatMap(Client.activeTransactionConnection(tx), (conn) => f((conn as TargetConnection).target));
+			});
 		// `copyTo` streams on one connection: the transaction's, or one checked out for it
-		const scopedConnection = Effect.flatMap(
-			Effect.serviceOption(transactionService),
-			(tx) =>
-				Option.isSome(tx)
-					? Effect.succeed((tx.value[0] as TargetConnection).target as Connection)
-					: Effect.map(acquirer, (sqlConnection) => sqlConnection.target as Connection),
+		const scopedConnection = withTarget((target) =>
+			target === pool
+				? Effect.map(acquirer, (sqlConnection) => sqlConnection.target as Connection)
+				: Effect.succeed(target as Connection)
 		);
 
-		// A span per operation, named and attributed as Effect names the spans of sql statements. Like those, it
-		// captures no stack trace: that costs about 6 µs per query, and the frame would be inside this client.
-		const spanName = Statement.spanName(spanAttributes);
-		const baseAttributes = Object.fromEntries(spanAttributes);
-		const spanOptions = (operation: string, text: string) => ({
-			kind: 'client' as const,
-			captureStackTrace: false,
-			attributes: { ...baseAttributes, 'db.operation.name': operation, 'db.query.text': text },
-		});
-		// Without a tracer installed (the fiber has only Effect's default one) nothing reads the span: skip it
-		const traced = <A, E, R>(operation: string, text: string, effect: Effect.Effect<A, E, R>) =>
-			Effect.withFiber((fiber) =>
-				fiber.cache.tracerEnabled && fiber.cache.tracer !== undefined
-					? Effect.withSpan(effect, spanName, spanOptions(operation, text))
-					: effect
-			);
-
-		// oxlint-disable-next-line typescript/no-useless-default-assignment -- JavaScript callers can omit both
-		const query = ((sql: string, params: Params = [], options: QueryOptions = {}) =>
-			traced(
-				'query',
-				sql,
-				Effect.withFiber((fiber) => {
-					const target = targetOf(fiber.context);
-					return run(target, 'query', metrics, () => queryOn(target, sql, params, withMetrics(options, metrics)));
-				}),
-			)) as PostgresQuery;
-
-		// A transaction runs as drizzle-orm's async session runs it: `pool.transaction`, or, inside an open one,
-		// `transaction` on its connection, which makes a savepoint. The Effect runs in the callback with that
-		// connection as the SqlClient transaction, so every statement in it, drizzle's and `sql`'s, runs there. An
-		// interrupt interrupts the Effect, which rolls the transaction back; it doesn't cancel a statement.
-		const withTransaction = <R, E, A>(self: Effect.Effect<A, E, R>, options?: TransactionOptions) =>
-			Effect.withFiber<A, E | SqlError, R>((fiber) => {
-				const outer = Context.getOrUndefined(fiber.context, transactionService);
-				const outerConnection = outer === undefined ? undefined : (outer[0] as TargetConnection).target as Connection;
-				const depth = outer === undefined ? 0 : outer[1] + 1;
-				const outerLevel = Context.getOrUndefined(fiber.context, transactionLevelService);
-				const context = fiber.context as Context.Context<R>;
-				return Effect.callback<A, E | SqlError>((resume, signal) => {
-					let exit: Exit.Exit<A, E> | undefined;
-					// pool.transaction marks its callback's async context as inside the transaction, and Effect's scheduler
-					// can run other fibers' work in that context, where the mark would reject their pool queries: the
-					// Effect runs outside it.
-					const body = (conn: Connection) => {
-						// the driver calls this as code of the new transaction or savepoint: the level to nest in
-						const level = transactionLevel();
-						const inner = Context.add(context, transactionService, [toTarget(conn), depth]);
-						return pool.outsideTransaction(() =>
-							Effect.runPromiseExitWith(
-								level === undefined ? inner : Context.add(inner, transactionLevelService, level),
-							)(self, { signal })
-						).then((result) => {
-							exit = result;
-							if (Exit.isFailure(result)) throw ROLLBACK;
-						});
-					};
-					// A fiber's async context is the one of whatever resumed it, so the driver can't read from it which
-					// transaction this fiber is in: the nested call names its level.
-					const nested = (conn: Connection) =>
-						options === undefined ? conn.transaction(body) : conn.transaction(options, body);
-					const done = outerConnection !== undefined
-						? outerLevel === undefined
-							? nested(outerConnection)
-							: inTransactionLevel(outerLevel, () => nested(outerConnection))
-						: options === undefined
-						? pool.transaction(body)
-						: pool.transaction(options, body);
-					const settled = done.then(
-						() => resume(exit!),
-						(e: unknown) =>
-							resume(
-								e === ROLLBACK && exit !== undefined
-									? exit
-									: Effect.fail(toSqlError(e, 'transaction', outerConnection ?? POOLED)),
-							),
-					);
-					// On an interrupt, `signal` interrupts the Effect in the callback, and the driver then rolls back. The
-					// interrupted fiber ends only after that, as a transaction's fiber does in effect/sql: by then the
-					// transaction holds no locks.
-					return Effect.promise(() => settled);
-				});
+		// A call of one statement, `text`, in its span, made as Effect makes a statement's: `method` is its
+		// `effect.sql.method`
+		const traced = <A, E, R>(method: string, text: string, effect: Effect.Effect<A, E, R>) =>
+			withSqlSpan(spanAttributes, method, 1, (span) => {
+				span.attribute('db.query.text', text);
+				return effect;
 			});
+
+		const query = ((sql: string, params?: Params | QueryOptions, options?: QueryOptions) => {
+			[params, options] = splitArgs(params, options);
+			const effect = traced(
+				'execute',
+				sql,
+				withTarget((target) =>
+					run(
+						target,
+						'query',
+						metrics,
+						(cancel) => queryOn(target, sql, params, withMetrics({ ...options, ...cancel }, metrics)),
+						options.snapshot !== undefined,
+					)
+				),
+			);
+			queryStatements.set(effect, [sql, params, options]);
+			return effect;
+		}) as PostgresQuery;
+
+		// SqlClient's own transaction, in the calling fiber, with the settings in its BEGIN
+		const withTransaction = withTransactionSettings(client, 'DrizzlePostgresClient');
 
 		// A bulk call whose rows go out in more than one chunk with `atomic` runs them in a transaction: the open one, or
 		// its own, which the driver queues in one piece.
@@ -444,14 +447,14 @@ export const fromPool = Effect.fnUntraced(
 			const atomic = driverOptions.atomic !== false;
 			const chunked = bulkIsChunked(operation, Object.keys(columns), rows, driverOptions.chunk);
 			const call = withProgress(onProgress, (report) =>
-				Effect.withFiber((fiber) => {
-					const target = targetOf(fiber.context);
+				withTarget((target) => {
 					const options = withMetrics(
 						report === undefined ? driverOptions : { ...driverOptions, onProgress: report },
 						metrics,
 					);
+					// a bulk call has a connection of its own: an interrupt cancels it on the server
 					const effect = Effect.tryPromise({
-						try: () => send(target as Connection, options),
+						try: (signal) => send(target as Connection, { ...options, signal }),
 						catch: (e) => toBulkError(e, operation, stateOf(target), !atomic && chunked),
 					});
 					return metrics ? annotateMetrics(effect) : effect;
@@ -522,41 +525,49 @@ export const fromPool = Effect.fnUntraced(
 			traced(
 				'copyFrom',
 				sql,
-				Effect.flatMap(Effect.context<R>(), (context) => {
+				Effect.scoped(Effect.gen(function*() {
+					// The source runs in a fiber of this one, a chunk ahead of the driver, which reads them from `chunks`
+					const chunks = yield* Queue.bounded<Uint8Array | string, SourceFailure | Cause.Done>(1);
+					yield* Effect.forkScoped(
+						Stream.runForEach(source, (chunk) => Queue.offer(chunks, chunk)).pipe(
+							Effect.matchCauseEffect({
+								onSuccess: () => Queue.end(chunks),
+								onFailure: (cause) => {
+									const failure = cause.reasons.find(Cause.isFailReason);
+									return failure === undefined
+										? Queue.failCause(chunks, cause as Cause.Cause<never>)
+										: Queue.fail(chunks, new SourceFailure(failure.error));
+								},
+							}),
+						),
+					);
 					// Drizzle Postgres turns a failed source into CopyFail and reports the server's error, so the source's own
 					// failure is kept here to fail with it instead.
 					let sourceFailure: { error: unknown } | undefined;
-					const inner = Stream.toAsyncIterableWith(Stream.mapError(source, (e) => new SourceFailure(e)), context);
 					// The driver call takes no AbortSignal. An interrupt ends the source instead, as a failed source does:
 					// the driver sends CopyFail on the COPY's own connection, so no rows remain, and a source that never
 					// ends can't hold the connection.
 					const payload = (signal: AbortSignal) => ({
-						[Symbol.asyncIterator]: () => {
-							const it = inner[Symbol.asyncIterator]();
-							return {
-								next: () =>
-									new Promise<IteratorResult<Uint8Array | string>>((resolve, reject) => {
-										if (signal.aborted) return reject(signal.reason);
-										const onAbort = () => reject(signal.reason);
-										signal.addEventListener('abort', onAbort, { once: true });
-										it.next().then((result) => {
-											signal.removeEventListener('abort', onAbort);
-											resolve(result);
-										}, (e: unknown) => {
-											signal.removeEventListener('abort', onAbort);
-											sourceFailure = { error: e };
-											reject(e);
-										});
-									}),
-								return: () => it.return!(),
-							};
-						},
+						[Symbol.asyncIterator]: () => ({
+							next: async (): Promise<IteratorResult<Uint8Array | string>> => {
+								if (signal.aborted) throw signal.reason;
+								const exit = await Effect.runPromiseExit(Queue.take(chunks), { signal });
+								if (Exit.isSuccess(exit)) return { done: false, value: exit.value };
+								const failure = exit.cause.reasons.find(Cause.isFailReason)?.error;
+								if (Cause.isDone(failure)) return { done: true, value: undefined };
+								if (failure instanceof SourceFailure) {
+									sourceFailure = { error: failure.error };
+									throw failure;
+								}
+								throw signal.aborted ? signal.reason : Cause.squash(exit.cause);
+							},
+						}),
 					});
-					return Effect.withFiber((fiber) => {
-						const target = targetOf(fiber.context);
+					return yield* withTarget((target) => {
 						const effect = Effect.tryPromise({
-							try: (signal) => (target as Connection).copyFrom(sql, payload(signal), withMetrics({}, metrics)),
-							catch: (e) => sourceFailure ? sourceFailure.error : toSqlError(e, 'copyFrom', stateOf(target)),
+							try: (signal) => (target as Connection).copyFrom(sql, payload(signal), withMetrics({ signal }, metrics)),
+							catch: (e) =>
+								sourceFailure ? new SourceFailure(sourceFailure.error) : toSqlError(e, 'copyFrom', stateOf(target)),
 						});
 						return (metrics ? annotateMetrics(effect) : effect).pipe(
 							Effect.catch((e): Effect.Effect<never, SqlError | E> =>
@@ -568,62 +579,148 @@ export const fromPool = Effect.fnUntraced(
 							),
 						);
 					});
-				}),
+				})),
 			);
 
 		const copyTo = (sql: string, options: { readonly highWaterMark?: number } = {}) =>
-			Stream.unwrap(Effect.map(scopedConnection, (conn) =>
-				Stream.fromAsyncIterable({
-					[Symbol.asyncIterator]: () => conn.copyTo(sql, options),
-				}, (e) => toSqlError(e, 'copyTo', conn)))).pipe(Stream.withSpan(spanName, spanOptions('copyTo', sql)));
-
-		// `pool.cursor`, as in the async entry point: the cursor checks out a connection for itself and releases it
-		// when it's drained or closed, which closing the Stream does.
-		const cursor = <Row = Record<string, unknown>>(options: CursorOptions) =>
-			Stream.unwrap(Effect.sync(() => {
-				const serverCursor = pool.cursor<Row>(options);
-				const batches = {
-					[Symbol.asyncIterator]: () => ({
-						next: async () => {
-							const rows = await serverCursor.next();
-							return rows === null ? { done: true, value: undefined } : { done: false, value: rows };
-						},
-						return: async () => {
-							await serverCursor.close();
-							return { done: true, value: undefined };
-						},
-					}),
-				};
-				return Stream.fromAsyncIterable(batches, (e) => toSqlError(e, 'cursor', POOLED));
-			})).pipe(Stream.withSpan(spanName, spanOptions('cursor', options.sql)));
-
-		const all = <A, E, R>(effects: Iterable<Effect.Effect<A, E, R>>) =>
-			Effect.provideService(Effect.all(effects, { concurrency: 'unbounded' }), Pipelined, true);
-		const batch = <const S extends ReadonlyArray<BatchItem>>(statements: S) =>
-			(statements.length === 0 ? Effect.succeed([]) : withTransaction(all(statements))) as StatementBatchResult<S>;
-		// Effect.all interrupts the other statements when one fails. Each pipeline statement commits on its own, so all
-		// of them run to the end, and the first failure in statement order is the result.
-		const allSettled = <A, E, R>(effects: Iterable<Effect.Effect<A, E, R>>) =>
-			Effect.flatMap(
-				Effect.provideService(
-					Effect.all(Array.from(effects, (effect) => Effect.exit(effect)), { concurrency: 'unbounded' }),
-					Pipelined,
-					true,
-				),
-				(exits) => Effect.all(exits),
+			streamSqlSpan(
+				spanAttributes,
+				'copyTo',
+				sql,
+				Stream.unwrap(Effect.map(scopedConnection, (conn) =>
+					Stream.fromAsyncIterable({
+						[Symbol.asyncIterator]: () => conn.copyTo(sql, options),
+					}, (e) => toSqlError(e, 'copyTo', conn)))),
 			);
-		const pipeline = <const S extends ReadonlyArray<BatchItem>>(statements: S) =>
-			(statements.length === 0
+
+		// `pool.cursor` and `pool.stream`, as in the async entry point: each checks out a connection for itself and
+		// releases it when it's drained or closed, which closing the Stream does. Inside a transaction they run on its
+		// connection.
+		const cursor = <Row = Record<string, unknown>>(options: CursorOptions) =>
+			streamSqlSpan(
+				spanAttributes,
+				'executeStream',
+				options.sql,
+				Stream.unwrap(withTarget((target) =>
+					Effect.sync(() => {
+						const serverCursor = (target as Pool).cursor<Row>(options);
+						const batches = {
+							[Symbol.asyncIterator]: () => ({
+								next: async () => {
+									const rows = await serverCursor.next();
+									return rows === null ? { done: true, value: undefined } : { done: false, value: rows };
+								},
+								return: async () => {
+									await serverCursor.close();
+									return { done: true, value: undefined };
+								},
+							}),
+						};
+						return Stream.fromAsyncIterable(batches, (e) => toSqlError(e, 'cursor', stateOf(target)));
+					})
+				)),
+			);
+		const stream = <Row = unknown[]>(
+			sql: string,
+			paramsOrOptions?: readonly unknown[] | StreamOptions,
+			streamOptions?: StreamOptions,
+		) => {
+			const [params, options] = splitArgs(paramsOrOptions, streamOptions);
+			return streamSqlSpan(
+				spanAttributes,
+				'executeStream',
+				sql,
+				Stream.unwrap(withTarget((target) =>
+					Effect.succeed(Stream.fromAsyncIterable(
+						{ [Symbol.asyncIterator]: () => (target as Pool).stream<Row>(sql, params, options) },
+						(e) => toSqlError(e, 'stream', stateOf(target)),
+					))
+				)),
+			);
+		};
+
+		// `batch`'s, `pipeline`'s and `parallel`'s items as `pool.batch` takes them: a lazy query of the async pool, like a
+		// statement in object form, as it is
+		const itemsOf: ItemsOf<BatchStatement> = {
+			registered: (item) => {
+				const args = queryStatements.get(item);
+				return args === undefined
+					? undefined
+					: withMetrics({ ...args[2], sql: args[0], params: args[1] } as BatchStatement, metrics);
+			},
+			statement: ({ sql, params }) => withMetrics({ sql, params: params as unknown[], mode: 'object' }, metrics),
+			object: (item) => item as BatchStatement,
+		};
+		// Each result as its item's value, the batch's `metrics` kept
+		const valuesWithMetrics = (
+			results: QueryResult<unknown>[] & { metrics?: BatchMetrics },
+			values: ResolvedItems<BatchStatement>['values'],
+		) => {
+			if (values.every((value) => value === undefined)) return results;
+			const out: unknown[] & { metrics?: BatchMetrics } = valuesOf(results, values);
+			if (results.metrics !== undefined) out.metrics = results.metrics;
+			return out;
+		};
+
+		const batch = (items: ReadonlyArray<PostgresBatchItem>, options?: BatchRunOptions) =>
+			items.length === 0 && options === undefined
 				? Effect.succeed([])
-				: Effect.flatMap(Effect.serviceOption(client.transactionService), (tx) =>
-					Option.isSome(tx)
-						? allSettled(statements)
-						: Effect.scoped(
-							Effect.flatMap(
-								poolConnection,
-								(conn) => Effect.provideService(allSettled(statements), pipelineConnection, conn),
-							),
-						))) as StatementBatchResult<S>;
+				: onItems(
+					spanAttributes,
+					'executeBatch',
+					'batch',
+					items,
+					itemsOf,
+					({ statements, values }) =>
+						withTarget((target) =>
+							Effect.tryPromise({
+								try: () => target.batch(statements, options).then((results) => valuesWithMetrics(results, values)),
+								catch: (e) => toSqlError(e, 'batch', stateOf(target)),
+							})
+						),
+				);
+		// `pool.pipeline` / `pool.parallel` outside a transaction, each item's outcome as a Result of its value
+		const settled = (
+			operation: 'pipeline' | 'parallel',
+			items: ReadonlyArray<PostgresBatchItem>,
+			message: string,
+			run: (statements: BatchStatement[]) => Promise<PromiseSettledResult<QueryResult<unknown>>[]>,
+		) =>
+			outsideTransaction(client, message, () =>
+				items.length === 0
+					? Effect.succeed([])
+					: onItems(
+						spanAttributes,
+						operation === 'pipeline' ? 'executePipeline' : 'executeParallel',
+						operation,
+						items,
+						itemsOf,
+						({ statements, values }) =>
+							Effect.tryPromise({
+								try: async () =>
+									(await run(statements)).map((r, i) =>
+										r.status === 'fulfilled'
+											? Result.succeed(values[i] === undefined ? r.value : values[i]!(r.value))
+											: Result.fail(toSqlError(r.reason, operation, POOLED))
+									),
+								// what rejects the call itself is having no connection to run on
+								catch: (e) => toSqlError(e, operation),
+							}),
+					));
+		const pipeline = (items: ReadonlyArray<PostgresBatchItem>) =>
+			settled(
+				'pipeline',
+				items,
+				"`pipeline` is not available in transactions: it runs each query in its own autocommit, which a transaction can't do",
+				(statements) => pool.pipeline(statements),
+			);
+		const parallel = (items: ReadonlyArray<PostgresBatchItem>) =>
+			settled(
+				'parallel',
+				items,
+				'`parallel` is not available in transactions: it fans queries out across pooled connections, and a transaction has one connection',
+				(statements) => pool.parallel(statements),
+			);
 
 		return Object.assign(client, {
 			[TypeId]: TypeId,
@@ -632,14 +729,16 @@ export const fromPool = Effect.fnUntraced(
 			json: (value: unknown) => Statement.fragment([PostgresJson(value)]),
 			withTransaction,
 			query,
-			batch,
-			pipeline,
+			batch: batch as DrizzlePostgresClient['batch'],
+			pipeline: pipeline as DrizzlePostgresClient['pipeline'],
+			parallel: parallel as DrizzlePostgresClient['parallel'],
 			bulkInsert,
 			bulkUpdate,
 			copyMany,
 			copyFrom,
 			copyTo,
 			cursor,
+			stream,
 		}) as DrizzlePostgresClient & Client.SqlClient;
 	},
 );
@@ -666,28 +765,31 @@ const POOLED = { state: 'ready' } as const;
 const isPool = (target: Pool | Connection): target is Pool => isBrand<Pool>(target, 'Pool');
 const stateOf = (target: Pool | Connection): { readonly state: string } => isPool(target) ? POOLED : target;
 
-/** Thrown out of a transaction's callback when its Effect failed, so the driver rolls the transaction back. */
-const ROLLBACK = Symbol('rollback');
-
 /** `options` with `metrics` on when the client collects them, else as they are. */
 const withMetrics = <O extends object>(options: O, metrics: boolean): O =>
 	metrics ? { metrics: true, ...options } : options;
 
-/** `query` on the pool or a connection, the call drizzle-orm's async session makes. */
+/** `execute` on the pool or a connection, the call drizzle-orm's async session makes. */
 const queryOn = (target: Pool | Connection, sql: string, params: Params, options: PostgresQueryOptions) =>
 	(target as unknown as {
-		query(sql: string, params: Params, options: PostgresQueryOptions): PromiseLike<any>;
-	}).query(sql, params, options);
+		execute(sql: string, params: Params, options: PostgresQueryOptions): PromiseLike<any>;
+	}).execute(sql, params, options);
 
-/** One driver call as an Effect. It takes no AbortSignal: an interrupt doesn't cancel the call, which runs to the
- *  end, and its result is dropped. */
+/** One statement as an Effect. An interrupt aborts it as @effect/sql-pg aborts one: on a connection of its own (a
+ *  transaction's, the pool's without `pipeline`, or one a `snapshot` query takes) the server cancels it; one that
+ *  shares a pipelined connection with other fibers' statements runs on, as a cancel could stop theirs, and its result
+ *  is dropped. */
 const run = <A>(
 	target: Pool | Connection,
 	operation: string,
 	metrics: boolean,
-	f: () => PromiseLike<A>,
+	f: (cancel: { signal: AbortSignal } | undefined) => PromiseLike<A>,
+	ownConnection = false,
 ): Effect.Effect<A, SqlError> => {
-	const effect = Effect.tryPromise({ try: () => f(), catch: (e) => toSqlError(e, operation, stateOf(target)) });
+	const catcher = (e: unknown) => toSqlError(e, operation, stateOf(target));
+	const effect = isPool(target) && !ownConnection && target.sharesQueries
+		? Effect.tryPromise({ try: () => f(undefined), catch: catcher })
+		: Effect.tryPromise({ try: (signal) => f({ signal }), catch: catcher });
 	return metrics ? annotateMetrics(effect as Effect.Effect<QueryResult<unknown>, SqlError>) as typeof effect : effect;
 };
 
@@ -701,10 +803,24 @@ class TargetConnection implements SqlConnection {
 			this.target,
 			operation,
 			this.metrics,
-			() => queryOn(this.target, sql, params as unknown[], withMetrics({ mode }, this.metrics)),
+			(cancel) => queryOn(this.target, sql, params as unknown[], withMetrics({ mode, ...cancel }, this.metrics)),
 		) as Effect.Effect<QueryResult<Row>, SqlError>;
 	}
 
+	commit(): Effect.Effect<void, SqlError> {
+		return Effect.flatMap(
+			this.result<unknown[]>('commit', 'commit', [], 'array'),
+			(result) =>
+				result.command === 'ROLLBACK'
+					? Effect.fail(toSqlError(
+						new Error(
+							'COMMIT rolled back the transaction: a statement in it had failed, and its error was caught. Nothing in the transaction was saved.',
+						),
+						'commit',
+					))
+					: Effect.void,
+		);
+	}
 	execute(
 		sql: string,
 		params: ReadonlyArray<unknown>,
@@ -713,12 +829,18 @@ class TargetConnection implements SqlConnection {
 		const rows = Effect.map(this.result<Record<string, unknown>>('execute', sql, params, 'object'), (r) => r.rows);
 		return transformRows ? Effect.map(rows, transformRows) : rows;
 	}
+	// SqlClient sends its transaction control statements through here: an error is named for the statement
 	executeUnprepared(
 		sql: string,
 		params: ReadonlyArray<unknown>,
 		transformRows: (<A extends object>(row: ReadonlyArray<A>) => ReadonlyArray<A>) | undefined,
 	) {
-		return this.execute(sql, params, transformRows);
+		const control = /^(begin|savepoint|rollback|release)\b/i.exec(sql);
+		if (control === null) return this.execute(sql, params, transformRows);
+		return Effect.map(
+			this.result<Record<string, unknown>>(control[1]!.toLowerCase(), sql, params, 'object'),
+			(r) => r.rows,
+		);
 	}
 	executeValues(sql: string, params: ReadonlyArray<unknown>) {
 		return Effect.map(this.result<unknown[]>('execute', sql, params, 'array'), (r) => r.rows);
@@ -817,13 +939,12 @@ addBrand(SourceFailure, 'SourceFailure');
 export const layerFrom = <E, R>(
 	build: Effect.Effect<DrizzlePostgresClient & Client.SqlClient, E, R>,
 ) =>
-	Layer.effectContext(
-		Effect.map(build, (client) => {
-			const context = Context.make(DrizzlePostgresClient, client).pipe(Context.add(Client.SqlClient, client));
-			// The driver can reach the statement span only when Effect propagates it.
-			return client.config.metrics ? Context.add(context, Statement.SpanPropagationEnabled, true) : context;
-		}),
-	).pipe(Layer.provide(Reactivity.layer));
+	// The driver can reach the statement span only when Effect propagates it.
+	clientLayer(
+		DrizzlePostgresClient,
+		build,
+		(context, client) => client.config.metrics ? Context.add(context, Statement.SpanPropagationEnabled, true) : context,
+	);
 
 /** A layer over a pool that the caller owns. Closing the layer's scope leaves the pool open. */
 export const layerFromPool = (pool: Pool, options?: FromPoolOptions) =>

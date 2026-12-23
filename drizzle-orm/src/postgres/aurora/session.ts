@@ -42,9 +42,7 @@ export class PostgresAuroraSession<
 		shape?: ShapeSpec,
 	) {
 		const executor = async (params?: unknown[]) => {
-			const q = mode === 'arrays'
-				? this.client.query(query.sql, params ?? [], { mode: 'array', shape })
-				: this.client.query(query.sql, params ?? [], { mode: 'object', shape });
+			const q = this.client.execute(query.sql, params, { mode: mode === 'arrays' ? 'array' : 'object', shape });
 
 			if (mode === 'raw') return q;
 			return q.then((r) => r.rows);
@@ -67,7 +65,7 @@ export class PostgresAuroraSession<
 		return this.client.transaction({
 			deferrable: config?.deferrable,
 			isolation: config?.isolationLevel,
-			readOnly: config?.accessMode === 'read only',
+			readOnly: config?.accessMode === undefined ? undefined : config.accessMode === 'read only',
 		}, async (clTx) => {
 			const session = new PostgresAuroraSession(clTx, this.dialect, this.relations, this.options);
 			const tx = new PostgresAuroraTransaction<TRelations>(

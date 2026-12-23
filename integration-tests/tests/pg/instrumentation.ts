@@ -8,9 +8,9 @@ import {
 import { neon, neonConfig, type NeonQueryFunction, Pool as NeonPool } from '@neondatabase/serverless';
 
 import { createPool as createPostgresPool } from '@drizzle-team/postgres';
-import { createPool as createAuroraClient } from '@drizzle-team/postgres/aurora';
+import { client as createAuroraClient } from '@drizzle-team/postgres/aurora';
 import { client as createHttpClient } from '@drizzle-team/postgres/http';
-import { createPool as createPostgresNeonHttpClient } from '@drizzle-team/postgres/neon-http';
+import { client as createPostgresNeonHttpClient } from '@drizzle-team/postgres/neon-http';
 import { createPool as createPostgresNeonWsPool } from '@drizzle-team/postgres/neon-ws';
 import { createPool as createPostgresPglitePool } from '@drizzle-team/postgres/pglite';
 import { createProvider, requireEnv } from '@drizzle/test-utils';
@@ -389,10 +389,11 @@ export const preparePostgresNeonHttpClient = async (name: string) => {
 	const url = new URL(process.env['NEON_CONNECTION_STRING']!);
 	url.pathname = `/${db}`;
 	await ensureLocalNeonDatabase(url);
-	const client = createPostgresNeonHttpClient({
+	const config = {
 		url: url.toString(),
 		...localNeonHttpOptions(url.toString()),
-	});
+	};
+	const client = createPostgresNeonHttpClient(config);
 
 	await resetSchemas(async (sql) => (await client.query(sql, [])).rows as any[]);
 	await client.query(`SET TIME ZONE 'UTC';`, []);
@@ -406,7 +407,7 @@ export const preparePostgresNeonHttpClient = async (name: string) => {
 		return client.transaction(statements.map((sql) => ({ sql }))).then((results) => [results] as any);
 	};
 
-	return { client, query, batch, database: db };
+	return { client, config, query, batch, database: db };
 };
 
 export const preparePglite = async () => {

@@ -496,6 +496,7 @@ test.concurrent.for(
 
 // The expressions are written in the form that the database prints, because push skips a generated column
 // whose expression is printed in another form.
+// https://github.com/drizzle-team/drizzle-orm/issues/6750
 test.concurrent('a not null generated column added to an existing table gets NOT NULL', async ({ db }) => {
 	const from = { users: cockroachTable('users', { name: text() }) };
 	const to = {
@@ -512,6 +513,7 @@ test.concurrent('a not null generated column added to an existing table gets NOT
 	await expect(db.query(`INSERT INTO "users" ("name") VALUES (NULL);`)).rejects.toThrow();
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6750
 test.concurrent('a generated column that becomes not null gets SET NOT NULL', async ({ db }) => {
 	const from = {
 		users: cockroachTable('users', { name: text(), nameLower: text().generatedAlwaysAs(sql`lower(name)`) }),
@@ -530,6 +532,7 @@ test.concurrent('a generated column that becomes not null gets SET NOT NULL', as
 	await expect(db.query(`INSERT INTO "users" ("name") VALUES (NULL);`)).rejects.toThrow();
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6750
 test.concurrent('a nullable column that becomes a not null generated column gets NOT NULL one time', async ({ db }) => {
 	const from = { users: cockroachTable('users', { name: text(), nameLower: text() }) };
 	const to = {

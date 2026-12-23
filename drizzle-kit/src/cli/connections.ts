@@ -1733,12 +1733,10 @@ export const connectToMySQL = async (
 					row: (...args: any[]) => any;
 				};
 				const originalRowHandler = query.row;
-				let packets = 0;
 				const wrappedRowListener = (
 					packet: { buffer: Buffer; isEOF: () => {}; length: () => number; start: number },
 					connection: any,
 				) => {
-					packets += 1;
 					if (firstDataAt === 0n) {
 						firstDataAt = process.hrtime.bigint();
 						// First packet also contains some bytes before row data starts

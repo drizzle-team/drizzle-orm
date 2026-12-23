@@ -86,17 +86,11 @@ export class PostgresHttpSession<
 		shape?: ShapeSpec,
 	) {
 		const executor = async (params?: unknown[]) => {
-			const q = mode === 'arrays'
-				? this.client.query(
-					query.sql,
-					params ?? [],
-					{ mode: 'array', shape, authToken: this.options.authToken },
-				)
-				: this.client.query(
-					query.sql,
-					params ?? [],
-					{ mode: 'object', shape, authToken: this.options.authToken },
-				);
+			const q = this.client.execute(query.sql, params, {
+				mode: mode === 'arrays' ? 'array' : 'object',
+				shape,
+				authToken: this.options.authToken,
+			});
 
 			if (mode === 'raw') return q;
 			return q.then((r) => r.rows);

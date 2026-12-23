@@ -161,16 +161,17 @@ export interface TransformMarker {
 	readonly __transform: true;
 	readonly id: number;
 	readonly type: TypeSpec;
-	readonly fn: (v: never) => unknown;
+	readonly fn: (v: unknown) => unknown;
 }
 // The id is part of a connection's mapper cache key, so it must be unique across every copy of this
 // package in the process (the standalone one and the one bundled in drizzle-orm), not only within one copy.
 const transformIdKey = Symbol.for('@drizzle/postgres:transformId');
-export function Transform<T extends TypeSpec, R>(type: T, fn: (v: never) => R): TransformMarker {
+// oxlint-disable-next-line typescript/no-explicit-any -- `any`: the value's type follows `type` and the config, which no type here gives, so a callback's own parameter type is taken as it is written
+export function Transform<T extends TypeSpec, R>(type: T, fn: (v: any) => R): TransformMarker {
 	const ids = globalThis as unknown as Record<symbol, number | undefined>;
 	const id = ids[transformIdKey] ?? 0;
 	ids[transformIdKey] = id + 1;
-	return { __transform: true, id, type, fn: fn as (v: never) => unknown };
+	return { __transform: true, id, type, fn };
 }
 export const isTransformMarker = (x: unknown): x is TransformMarker =>
 	typeof x === 'object' && x !== null && (x as { __transform?: unknown }).__transform === true;

@@ -52,6 +52,10 @@ console.log(result.rows)
 await db.end()
 ```
 
+`query()` and `execute()` take the params, then the options: `db.query('select $1::int4 as n', [1], { mode: 'object' })`.
+The options can also come in place of the params, holding them as `params`: `db.query('select now()', { mode: 'object' })`
+or `db.query('select $1::int4 as n', { params: [1], mode: 'object' })`. Every entry takes both forms.
+
 `n8` (bigint) comes back as a native JS `BigInt`, and `amount` (numeric) comes back as a
 string, since both types can exceed the range a JS number can represent without losing
 precision. `int8: 'string'` in the config returns bigint as its exact digits instead (what `pg`
@@ -79,7 +83,7 @@ nothing is sent. The type of a `pool.transaction()` callback argument is plain `
 import { createPool } from '@drizzle-team/postgres'
 
 const pool = createPool({ host: '127.0.0.1', port: 54329, user: 'postgres', password: 'postgres', database: 'testdb' })
-await pool.query('select pg_sleep(10)', [], { timeout: 1000 }) // rejects with code QUERY_TIMEOUT
+await pool.query('select pg_sleep(10)', { timeout: 1000 }) // rejects with code QUERY_TIMEOUT
 ```
 
 A single connection from `connect()` cannot cancel. Its types do not accept `timeout` or `signal`, and
@@ -181,13 +185,19 @@ PGlite is one Postgres backend with one session, and the entry adapts to that:
 - `pg.query()` and `pg.transaction()` on the same instance stay out of the driver's transactions, and the
   driver's statements stay out of theirs. Calling one from inside the other's transaction waits forever.
 - A running statement can't be interrupted. Canceling a query closes the connection once its turn comes.
+- There is no other session to take a `snapshot` from, and PGlite takes no COPY data over its wire protocol:
+  the pool's types leave out `snapshot`, `copyFrom()` and `copyMany()`, and a `COPY … FROM STDIN` query
+  rejects with `0A000`. `copyTo()` works.
+- PGlite runs no statement timer, and an idle or transaction timeout that fires ends its only backend:
+  `statement_timeout`, `idle_in_transaction_session_timeout` and `transaction_timeout` throw when set in the
+  config or in `options`.
 
 ## Effect
 
 `@drizzle-team/postgres/effect` implements Effect's `SqlClient` on top of the Drizzle Postgres pool, and its layers
 include the transport of each runtime. `/effect/neon-ws` and `/effect/pglite` provide the same client over Neon's
 WebSocket proxy and PGlite, `/effect/aurora` is a `SqlClient` over the Aurora Data API, and `/effect/http` and
-`/effect/neon-http` run statements and one-request transactions over HTTP. See
+`/effect/neon-http` are `SqlClient`s over HTTP, without transactions written as code. See
 [src/effect/README.md](src/effect/README.md) for setup, runtimes and examples.
 
 ## Kysely

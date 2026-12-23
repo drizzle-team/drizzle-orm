@@ -5,3 +5,5 @@ import * as DrizzlePostgresClient from './core-client.ts';
 import * as DrizzlePostgresTransport from './DrizzlePostgresTransport.ts';
 
 export { DrizzlePostgresClient, DrizzlePostgresTransport };
+export { parseConnectionString } from '../url.ts';
+export * from './api-wire.ts';

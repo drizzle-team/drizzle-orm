@@ -18,13 +18,26 @@ import type { CodegenCol } from '../../src/decode.ts';
 import { encodeParam, quoteIdent, quoteLiteral } from '../../src/encode.ts';
 import { geometry } from '../../src/geometry.ts';
 import * as entry from '../../src/index.ts';
-import { connect, Connection, createPool, defineType, PgError, type PoolConfig, replication } from '../../src/index.ts';
+import {
+	connect,
+	Connection,
+	ConnectTimeoutError,
+	createPool,
+	defineType,
+	isConnectFailed,
+	isConnectionLost,
+	PgError,
+	type PoolConfig,
+	replication,
+	rollbackError,
+} from '../../src/index.ts';
 import { W } from '../../src/protocol.ts';
 import type { Suite } from '../common/context.ts';
 import { runCommonTests } from '../common/index.ts';
 import { bunRunner } from '../helpers/bun-runner.ts';
 import { LOCAL_CONFIG, REMOTE, SERVER_CA_PATH, TEST_CONFIG, TEST_TIMEOUT, VARIANT } from '../helpers/db.ts';
 import { DECODE_CASES, DECODE_SQL } from '../helpers/decode-options-cases.ts';
+import { dropProxy } from '../helpers/drop-proxy.ts';
 
 const url = REMOTE
 	? TEST_CONFIG.url
@@ -1159,6 +1172,142 @@ function nodeTests(suite: Suite): void {
 			} finally {
 				await pool.end();
 			}
+		});
+	});
+
+	// https://github.com/drizzle-team/drizzle-orm/issues/6709
+	suite.describe('node: connect failures and failed rollbacks', () => {
+		// What a failed connect and a failed ROLLBACK look like to the caller: a connect failure is marked, so it can be
+		// told from a query that failed on its connection, and a failed ROLLBACK goes with the error that caused it.
+		const { caught, describe, expect, test, testConnect, testPool } = suite;
+
+		describe('connect failures', () => {
+			test('a refused connect is marked as a connect failure', async () => {
+				const err = await caught(() => testConnect({ host: '127.0.0.1', port: 59999, connectTimeout: 3000 }));
+				expect((err as { code?: string }).code).toBe('ECONNREFUSED');
+				expect(isConnectFailed(err)).toBe(true);
+				expect(isConnectionLost(err)).toBe(false);
+			});
+
+			test("a connect timeout is a ConnectTimeoutError with the code 'ETIMEDOUT', marked as a connect failure", async () => {
+				const sockets = new Set<net.Socket>();
+				const silent = net.createServer((s) => sockets.add(s.on('error', () => {})));
+				await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r));
+				try {
+					const port = (silent.address() as net.AddressInfo).port;
+					const err = await caught(() => testConnect({ host: '127.0.0.1', port, connectTimeout: 300 }));
+					expect(err).toBeInstanceOf(ConnectTimeoutError);
+					expect(err).toMatchObject({ code: 'ETIMEDOUT', timeout: 300, message: 'connect timeout after 300ms' });
+					expect(isConnectFailed(err)).toBe(true);
+				} finally {
+					for (const s of sockets) s.destroy();
+					await new Promise<void>((r) => silent.close(() => r()));
+				}
+			});
+
+			test('a login the server rejects is a PgError marked as a connect failure', async () => {
+				const err = await caught(() => testConnect({ password: 'wrong' }));
+				expect(err).toBeInstanceOf(PgError);
+				expect((err as PgError).code).toBe('28P01');
+				expect(isConnectFailed(err)).toBe(true);
+			});
+
+			test('a pool query is a connect failure with reconnect off, and when the pool gives up waiting', async () => {
+				const off = createPool({ host: '127.0.0.1', port: 59999, reconnect: false });
+				const waiting = createPool({ host: '127.0.0.1', port: 59999, reconnect: { acquireTimeoutMs: 300 } });
+				try {
+					const refused = await caught(() => off.query('select 1'));
+					expect((refused as { code?: string }).code).toBe('ECONNREFUSED');
+					expect(isConnectFailed(refused)).toBe(true);
+					const gaveUp = await caught(() => waiting.query('select 1'));
+					expect((gaveUp as Error).message).toMatch(/waiting for the database to recover/);
+					expect(isConnectFailed(gaveUp)).toBe(true);
+				} finally {
+					await off.end();
+					await waiting.end();
+				}
+			});
+
+			test('a query that fails on its connection is no connect failure', async () => {
+				const pool = testPool();
+				try {
+					expect(isConnectFailed(await caught(() => pool.query('select 1 / 0')))).toBe(false);
+				} finally {
+					await pool.end();
+				}
+			});
+		});
+
+		describe('failed rollbacks', () => {
+			test("a ROLLBACK that fails leaves the callback's error thrown, with the ROLLBACK's error attached", async () => {
+				const proxy = await dropProxy(/rollback/i);
+				const pool = testPool({ host: '127.0.0.1', port: proxy.port, reconnect: false });
+				try {
+					const boom = new Error('boom');
+					const err = await caught(() =>
+						pool.transaction(async (tx) => {
+							await tx.query('select 1');
+							throw boom;
+						})
+					);
+					expect(err).toBe(boom);
+					expect(proxy.dropped).toBe(1);
+					expect(isConnectionLost(rollbackError(boom))).toBe(true);
+					// the connection is dropped, and the pool serves the next query on a new one
+					expect((await pool.query('select 7')).rows).toEqual([[7]]);
+				} finally {
+					await pool.end();
+					await proxy.close();
+				}
+			});
+
+			test("a ROLLBACK TO SAVEPOINT that fails goes with the nested callback's error", async () => {
+				const proxy = await dropProxy(/rollback to savepoint/i);
+				const pool = testPool({ host: '127.0.0.1', port: proxy.port, reconnect: false });
+				try {
+					const inner = new Error('inner');
+					await caught(() =>
+						pool.transaction(async (tx) => {
+							expect(await caught(() => tx.transaction(async () => Promise.reject(inner)))).toBe(inner);
+						})
+					);
+					expect(proxy.dropped).toBe(1);
+					expect(isConnectionLost(rollbackError(inner))).toBe(true);
+				} finally {
+					await pool.end();
+					await proxy.close();
+				}
+			});
+
+			test('a ROLLBACK that succeeds attaches nothing', async () => {
+				const pool = testPool();
+				try {
+					const boom = new Error('boom');
+					expect(await caught(() => pool.transaction(async () => Promise.reject(boom)))).toBe(boom);
+					expect(rollbackError(boom)).toBeUndefined();
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test('a ROLLBACK on a connection that was already lost attaches nothing: it can only fail', async () => {
+				const pool = testPool({ reconnect: false });
+				const killer = testPool();
+				try {
+					const err = await caught(() =>
+						pool.transaction(async (tx) => {
+							const pid = ((await tx.query('select pg_backend_pid()')).rows[0] as unknown as number[])[0];
+							await killer.query('select pg_terminate_backend($1)', [pid]);
+							await tx.query('select pg_sleep(1)');
+						})
+					);
+					expect(isConnectionLost(err)).toBe(true);
+					expect(rollbackError(err)).toBeUndefined();
+				} finally {
+					await pool.end();
+					await killer.end();
+				}
+			});
 		});
 	});
 

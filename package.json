@@ -23,6 +23,7 @@
 	},
 	"devDependencies": {
 		"@drizzle/tsc7": "workspace:*",
+		"@oxlint/plugins": "1.99.0",
 		"bun-types": "catalog:",
 		"concurrently": "^8.2.1",
 		"dprint": "^0.50.2",
@@ -33,7 +34,7 @@
 		"glob": "catalog:",
 		"husky": "^9.1.7",
 		"lint-staged": "^16.2.4",
-		"oxlint": "1.28.0",
+		"oxlint": "1.99.0",
 		"recast": "^0.23.9",
 		"resolve-tspaths": "^0.8.16",
 		"rolldown": "1.2.5",

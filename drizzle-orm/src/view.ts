@@ -1,7 +1,8 @@
 import { entityKind, is } from '~/entity.ts';
 import type { SelectResult } from '~/query-builders/select.types.ts';
 import type { ColumnsSelection, SQL, SQLChunk } from '~/sql/sql.ts';
-import { IsAlias, OriginalName, Qualifier, TableColumns, TableName, TableSchema } from '~/table.utils.ts';
+import type { Qualifier } from '~/table.utils.ts';
+import { IsAlias, OriginalName, TableColumns, TableName, TableSchema } from '~/table.utils.ts';
 import type { Equal, Update } from '~/utils.ts';
 import { ViewBaseConfig } from '~/view-common.ts';
 

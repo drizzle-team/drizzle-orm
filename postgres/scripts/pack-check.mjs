@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { forbiddenImport } from './entry-imports.mjs';
 
 const tgz = process.argv[2];
 if (!tgz) {
@@ -48,6 +49,48 @@ const privateMembers = entries.filter((p) => p.endsWith('.d.ts')).flatMap((p) =>
 		.filter(({ line }) => /^\s*(?:private|protected)\s/.test(line))
 		.map(({ line, index }) => `${p}:${index + 1}: ${line.trim()}`)
 );
+
+// What each entry loads, per export condition, by its static imports: nothing another runtime or an optional library
+// provides (scripts/entry-imports.mjs), and no import cycle among the shipped files
+const pkgRoot = path.join(extracted, 'package');
+const manifest = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'));
+const importsOf = new Map();
+const staticImports = (file) => {
+	let found = importsOf.get(file);
+	if (found) return found;
+	const code = fs.readFileSync(file, 'utf8');
+	found = [...code.matchAll(/(?:^|[;\n])\s*(?:import|export)\s*(?:[\w*\s{},$]*?\s*from\s*)?["']([^"']+)["']/g)].map((
+		m,
+	) => m[1]);
+	importsOf.set(file, found);
+	return found;
+};
+const importProblems = new Set();
+const cycles = new Set();
+for (const [entry, target] of Object.entries(manifest.exports)) {
+	const targets = typeof target === 'string' ? { default: target } : target;
+	for (const [condition, file] of Object.entries(targets)) {
+		if (condition === 'types' || !file.endsWith('.js')) continue;
+		const done = new Set();
+		const walk = (f, stack) => {
+			if (stack.includes(f)) {
+				cycles.add([...stack.slice(stack.indexOf(f)), f].map((x) => path.relative(pkgRoot, x)).join(' -> '));
+				return;
+			}
+			if (done.has(f)) return;
+			done.add(f);
+			for (const spec of staticImports(f)) {
+				if (spec.startsWith('.')) {
+					walk(path.resolve(path.dirname(f), spec), [...stack, f]);
+					continue;
+				}
+				const why = forbiddenImport(entry, condition, spec);
+				if (why) importProblems.add(`${entry} (${condition}) loads ${spec} via ${path.relative(pkgRoot, f)}: ${why}`);
+			}
+		};
+		walk(path.join(pkgRoot, file), []);
+	}
+}
 fs.rmSync(extracted, { recursive: true, force: true });
 
 const problems = [
@@ -56,6 +99,8 @@ const problems = [
 	...maps.map((p) => `source map shipped: ${p}`),
 	...orphans.map((p) => `orphaned dist file, no matching src: ${p}`),
 	...missing.map((r) => `missing required entry: ${r}`),
+	...importProblems,
+	...[...cycles].map((c) => `import cycle: ${c}`),
 	...(hasDist ? [] : ['tarball contains no dist/ files']),
 ];
 
