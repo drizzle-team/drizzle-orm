@@ -124,6 +124,11 @@ packageExtensions:
     dependencies:
       drizzle-orm: 0.45.4
 
+# The drizzle-kit build ships the agent skill that this repo develops. An empty list keeps pnpm from asking to link it
+# into .claude/skills.
+skills:
+  dirs: []
+
 peerDependencyRules:
   allowedVersions:
     # tsconfck (via vite-tsconfig-paths) still declares typescript ^5; it only reads tsconfig files

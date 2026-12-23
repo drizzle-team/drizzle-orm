@@ -46,7 +46,7 @@
 		"vite-tsconfig-paths": "catalog:",
 		"vitest": "catalog:"
 	},
-	"packageManager": "pnpm@12.18.0",
+	"packageManager": "pnpm@12.29.0",
 	"engines": {
 		"node": ">=24"
 	},
