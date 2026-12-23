@@ -1,7 +1,7 @@
 // Temp: DateStyle pinning against live Neon (direct + -pooler; TCP, WebSocket, HTTP) on a throwaway
 // database whose defaults are German / iso_8601.   NEON_URL='postgresql://…-pooler…/db13?…' bun tmp/neon-live-datestyle.ts
 import { connect as tcp } from '../src/index.ts';
-import { connect as http } from '../src/neon-http.ts';
+import { client as http } from '../src/neon-http.ts';
 import { connect as ws } from '../src/neon-ws.ts';
 
 const pooled = new URL(process.env.NEON_URL!);

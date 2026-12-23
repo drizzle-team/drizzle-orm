@@ -1,11 +1,11 @@
 // Temp: what does the neon-http driver return for a timestamptz in raw/buffer mode?
 //   NEON_HTTP_URL='postgres://postgres:postgres@db.localtest.me:54327/main' bun tmp/neon-tz-raw.ts
-import { connect } from '../src/neon-http.ts';
+import { client } from '../src/neon-http.ts';
 import { neonHttpConfig } from '../test/helpers/neon.ts';
 
 const url = process.env.NEON_HTTP_URL;
 if (!url) throw new Error('set NEON_HTTP_URL');
-const db = await connect(neonHttpConfig(url));
+const db = client(neonHttpConfig(url));
 const sql = "select '2024-02-03 12:34:56.789+00'::timestamptz as tz";
 
 const buffer = await db.query(sql, [], { mode: 'buffer' });

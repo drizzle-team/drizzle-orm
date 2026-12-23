@@ -183,12 +183,12 @@ export function dollarToNamed(sql: string): string {
 	return out;
 }
 
-/** The client, its query and batch SQL written with `$n`, its transactions' clients too */
+/** The client, its query, execute and batch SQL written with `$n`, its transactions' clients too */
 function withDollarParams(client: AuroraClient): AuroraClient {
 	return new Proxy(client, {
 		get(target, key, receiver) {
 			const value = Reflect.get(target, key, receiver);
-			if (key === 'query' || key === 'batch') {
+			if (key === 'query' || key === 'execute' || key === 'batch') {
 				return (sql: string, ...rest: unknown[]) => (value as Function).call(target, dollarToNamed(sql), ...rest);
 			}
 			if (key === 'begin' || key === 'transaction') {
