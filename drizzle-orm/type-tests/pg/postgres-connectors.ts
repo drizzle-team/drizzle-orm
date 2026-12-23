@@ -1,11 +1,12 @@
 // Result types of the Drizzle Postgres connectors' own methods: batch and pipeline on the async connector
 // (drizzle-orm/postgres), batch, pipeline and the bulk writes on the Effect one (drizzle-orm/postgres/effect), and
 // the Effect Aurora and HTTP branches (drizzle-orm/postgres/effect/aurora, drizzle-orm/postgres/effect/http, drizzle-orm/postgres/effect/neon-http).
-import type { BatchMetrics, Pool } from '#postgres';
+import type { BatchMetrics } from '#postgres';
 import { DrizzleAuroraClient } from '#postgres/effect/aurora';
 import type { DrizzlePostgresClient } from '#postgres/effect/core';
 import { DrizzlePostgresHttpClient } from '#postgres/effect/http';
-import { createPool as createPglitePool, type PGliteLike } from '#postgres/pglite';
+import { DrizzlePostgresNeonHttpClient } from '#postgres/effect/neon-http';
+import { createPool as createPglitePool, type PGliteLike, type PGlitePool } from '#postgres/pglite';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import type * as Result from 'effect/Result';
@@ -117,16 +118,16 @@ declare const pg: PGliteLike;
 {
 	// on an instance of its own (in memory, a data directory, PGlite's options) or the caller's: a pool on it
 	const inMemory = drizzlePostgresPglite();
-	Expect<Equal<typeof inMemory.$client, Pool>>;
+	Expect<Equal<typeof inMemory.$client, PGlitePool>>;
 	drizzlePostgresPglite('memory://');
 	drizzlePostgresPglite('./data', { logger: true });
 	drizzlePostgresPglite({ connection: { dataDir: 'memory://', debug: 1 } });
 	const onInstance = drizzlePostgresPglite({ connection: pg });
-	Expect<Equal<typeof onInstance.$client, Pool>>;
+	Expect<Equal<typeof onInstance.$client, PGlitePool>>;
 
 	// the caller's pool, kept as $client
 	const ownPool = drizzlePostgresPglite({ client: createPglitePool(pg, { prepare: false }) });
-	Expect<Equal<typeof ownPool.$client, Pool>>;
+	Expect<Equal<typeof ownPool.$client, PGlitePool>>;
 
 	// @ts-expect-error - a PGlite instance is a `connection`, not a `client`
 	drizzlePostgresPglite({ client: pg });
@@ -294,7 +295,7 @@ declare const adb: PostgresAuroraDrizzle.EffectPostgresAuroraDatabase;
 			typeof dbEffect,
 			Effect.Effect<
 				PostgresHttpDrizzle.EffectPostgresHttpDatabase<{}> & {
-					$client: DrizzlePostgresHttpClient.DrizzlePostgresHttpClient;
+					$client: DrizzlePostgresHttpClient.DrizzlePostgresHttpClient & import('effect/sql/SqlClient').SqlClient;
 				},
 				never,
 				DrizzlePostgresHttpClient.DrizzlePostgresHttpClient | import('~/effect-core/logger.ts').EffectLogger
@@ -365,7 +366,7 @@ declare const ndb: PostgresNeonHttpDrizzle.EffectPostgresNeonHttpDatabase;
 		Equal<
 			Effect.Success<typeof dbEffect>,
 			PostgresNeonHttpDrizzle.EffectPostgresNeonHttpDatabase<{}> & {
-				$client: DrizzlePostgresHttpClient.DrizzlePostgresHttpClient;
+				$client: DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient & import('effect/sql/SqlClient').SqlClient;
 			}
 		>
 	>;
