@@ -252,11 +252,10 @@ export const preparePostgresDB = async (
 
 			if (await hasBundledClient()) {
 				humanLog(withStyle.info(`Using 'drizzle-orm/postgres' driver for database querying`));
-				const { createPool } = await import('drizzle-orm/postgres/aurora');
-				const { drizzle } = await import('drizzle-orm/postgres/aurora');
+				const { client: auroraClient, drizzle } = await import('drizzle-orm/postgres/aurora');
 				const { migrate } = await import('drizzle-orm/postgres/aurora/migrator');
 
-				const client = createPool({
+				const client = auroraClient({
 					database: credentials.database,
 					resourceArn: credentials.resourceArn,
 					secretArn: credentials.secretArn,
