@@ -1,4 +1,4 @@
-import { ast, parseAst } from 'open-grammar/postgres/query';
+import { ast, parseAst, readNames } from 'open-grammar/postgres/query';
 import type { possibleIntervals } from '../../utils';
 import {
 	hasTimeZoneSuffix,
@@ -22,6 +22,7 @@ import {
 	parseParams,
 	unescapeFromSqlDefault,
 } from '../grammar';
+import type { TextNamesReader } from '../grammar';
 import type { Column, DiffEntities, Index, PostgresDDL, PostgresEntities } from './ddl';
 import type { Import } from './typescript';
 
@@ -2014,12 +2015,20 @@ export const wrapRecord = (it: Record<string, string>) => {
 	};
 };
 
-/*
-	CHECK (((email)::text <> 'test@gmail.com'::text))
-	Where (email) is column in table
-*/
-export const parseCheckDefinition = (value: string): string => {
-	return value.replace(/^CHECK\s*\(\(/, '').replace(/\)\)\s*$/, '');
+// The names in a SQL text of the schema, for `dependencyReader`. A text of a table is one expression or one
+// column of an index, and the other texts are view definitions. A text with a syntax error gives no names.
+export const namesOfText: TextNamesReader = (text, isOfTable) =>
+	readNames(isOfTable ? 'expression' : 'query', text) ?? { relations: [], columns: [], sequences: [] };
+
+// The columns of table `schema`.`table` that a CHECK expression names, in the order of the expression.
+export const columnsOfCheck = (
+	value: string,
+	ddl: { columns: { list: (where: { schema: string; table: string }) => { name: string }[] } },
+	schema: string,
+	table: string,
+): string[] => {
+	const columns = new Set(ddl.columns.list({ schema, table }).map((it) => it.name));
+	return [...new Set(namesOfText(value, true).columns.flat())].filter((it) => columns.has(it));
 };
 
 export const parseViewDefinition = (value: string | null | undefined): string | null => {
@@ -2184,24 +2193,6 @@ export const splitIndexExpressionsForPush = (ddl: PostgresDDL) => {
 			where: { schema: index.schema, name: index.name },
 		});
 	}
-};
-
-export const existsInViewDef = (
-	view1: { name: string; schema: string },
-	view2: { name: string; schema: string; definition: string | null },
-) => {
-	const candidates = view1.schema !== 'public'
-		? [
-			`${view1.schema}"."${view1.name}`, // "schema"."view"
-			`${view1.schema}."${view1.name}`, // schema."view"
-			`${view1.schema}".${view1.name}`, // "schema".view
-			`${view1.schema}.${view1.name}`, // schema.view
-		]
-		: [
-			view1.name, // bare view name
-		];
-
-	return candidates.some((candidate) => view2.definition?.includes(candidate));
 };
 
 export const defaults = {

@@ -2587,6 +2587,23 @@ test('compound indexe', async () => {
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/5193
+test('introspect a check with NO INHERIT', async () => {
+	await db.query(`CREATE TABLE people (id integer, b integer, CONSTRAINT people_b CHECK (b <> 1) NO INHERIT);`);
+
+	const filter = prepareEntityFilter('postgresql', {
+		tables: undefined,
+		schemas: undefined,
+		entities: undefined,
+		extensions: undefined,
+	}, []);
+	const { checks } = await fromDatabaseForDrizzle(db, filter, () => {}, {
+		table: '__drizzle_migrations',
+		schema: 'drizzle',
+	});
+
+	expect(checks.map((it) => it.value)).toStrictEqual(['(b <> 1)']);
+});
+
 test('check definition', async () => {
 	const table1 = pgTable(
 		'table1',
