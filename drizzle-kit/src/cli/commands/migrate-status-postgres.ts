@@ -1,13 +1,14 @@
 import chalk from 'chalk';
-import { readPgMigrationFiles } from 'drizzle-orm/migrator';
-import { getMigrationsToRun, type MigrationMeta } from 'drizzle-orm/migrator.utils';
+import { getMigrationsToRun } from 'drizzle-orm/migrator.utils';
+import type { PgMigrationMeta } from 'drizzle-orm/postgres/pro-migrations/migration-program';
+import { readPgMigrationFiles } from 'drizzle-orm/postgres/pro-migrations/utils';
 import { readFileSync } from 'fs';
 import { stringWidth } from 'hanji/utils';
 import { join } from 'path';
 import type { DB } from '../../utils';
 import { humanLog } from '../views';
 
-/** A row of the pg migrations table, version 2 (`pg-program.ts`) */
+/** A row of the pg migrations table. Only `migrate --pro` writes the last three columns */
 export interface MigrationRow {
 	id: number;
 	name: string | null;
@@ -40,14 +41,14 @@ const fit = (text: string, width: number) => {
  */
 export const failureLines = (
 	path: string,
-	migration: MigrationMeta,
+	migration: PgMigrationMeta,
 	index: number | undefined,
 	failed: { statement: string | null; error: string | null },
 	width: number,
 ): string[] => {
 	// No index: which statement failed isn't known (`migrate`, its text is in the migration more than once), so `at:`
 	// shows the file without a line
-	const statement = index === undefined ? undefined : migration.sql[index];
+	const statement = index === undefined ? undefined : migration.sql[index]?.statement;
 	// The file can have changed since: the statement fixed, for the next `migrate` to retry
 	const changed = statement !== undefined && statement !== failed.statement;
 
@@ -57,7 +58,9 @@ export const failureLines = (
 		if (statement !== undefined) {
 			const file = readFileSync(path, 'utf8');
 			let from = 0;
-			for (const previous of migration.sql.slice(0, index)) from = file.indexOf(previous, from) + previous.length;
+			for (const { statement: previous } of migration.sql.slice(0, index)) {
+				from = file.indexOf(previous, from) + previous.length;
+			}
 			const start = file.indexOf(statement.trimStart(), from);
 			if (start !== -1) line = file.slice(0, start).split('\n').length;
 		}
@@ -105,8 +108,11 @@ export const readMigrationRows = async (
 	);
 	if (columns.length === 0) return [];
 
-	const appliedStatements = columns.find((it) => it.column_name === 'applied_statements');
-	if (!appliedStatements) return 'old_format';
+	const has = (column: string) => columns.some((it) => it.column_name === column);
+	if (!has('name')) return 'old_format';
+
+	// Without `--pro` the table doesn't have these columns, and a row in it is an applied migration
+	const optional = (column: string) => has(column) ? identifier(column) : `null as ${identifier(column)}`;
 
 	const rows = await db.query<Omit<MigrationRow, 'applied_statements'> & { applied_statements: string | null }>(
 		`select
@@ -115,9 +121,9 @@ export const readMigrationRows = async (
 			${identifier('hash')},
 			${identifier('created_at')},
 			${identifier('applied_at')},
-			${identifier('error')},
-			${identifier('error_statement')},
-			${identifier('applied_statements')}
+			${optional('error')},
+			${optional('error_statement')},
+			${optional('applied_statements')}
 		from ${identifier(schema)}.${identifier(table)} order by ${identifier('id')}`,
 	);
 
@@ -146,7 +152,10 @@ export const handle = async (
 	const local = readPgMigrationFiles({ migrationsFolder: config.migrationsFolder });
 	// In the order `migrate` runs them, by folder name. A partially applied one continues after its last applied
 	// statement, and `migrate` stops at the first one that fails
-	const pending = getMigrationsToRun({ localMigrations: local, dbMigrations: rows });
+	const pending = getMigrationsToRun({
+		localMigrations: local,
+		dbMigrations: rows.filter((it) => !it.applied_statements),
+	});
 	const isPending = new Set(pending.map((it) => it.name));
 
 	const dbRowOf = new Map(rows.map((it) => [it.name, it]));

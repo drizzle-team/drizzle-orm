@@ -1,6 +1,7 @@
 import chalk from 'chalk';
+import type { MigrationLogger } from 'drizzle-orm/postgres/pro-migrations/logger';
 import { Prompt, render, SelectState, TaskView } from 'hanji';
-import { stripAnsi } from 'hanji/utils';
+import { stringWidth, stripAnsi } from 'hanji/utils';
 import { inspect } from 'node:util';
 import type {
 	SchemaError as CockroachSchemaError,
@@ -1817,20 +1818,41 @@ export class MigrateProgress extends TaskView {
 	}
 }
 
+/** `text` without what doesn't fit in `width` columns */
+const cutToWidth = (text: string, width: number) => {
+	let cut = '';
+	let used = 0;
+	for (const char of text) {
+		const next = stringWidth(char);
+		if (used + next > width - 1) return `${cut}…`;
+		cut += char;
+		used += next;
+	}
+	return cut;
+};
+
 /**
- * Like MigrateProgress, but lists the migration folders: each applied one with a tick, the running one
- * with the spinner, and the one that failed with a cross.
+ * Like MigrateProgress, but lists the migration folders: each applied one with a tick, the running one with the
+ * spinner, and the one that failed with a cross. Under each of them are its statements, and under a statement what the
+ * migrator tells of it: the progress of a concurrent index.
+ *
+ * It is the logger of drizzle-orm's `postgres/pro-migrations`, which calls it while the migrations run. With `log`
+ * (no terminal: CI, a pipe) nothing is redrawn: everything goes to `log` as it happens, and only the result is rendered
  */
-export class MigratePgProgress extends TaskView {
+export class MigratePgProProgress extends TaskView implements MigrationLogger {
 	private readonly spinner: Spinner = new Spinner('⣷⣯⣟⡿⢿⣻⣽⣾'.split(''));
 	private timeout: NodeJS.Timeout | undefined;
-	private pending: number | undefined;
-	private readonly applied: string[] = [];
-	private current: string | undefined;
+	private total: number | undefined;
+	private readonly applied: { name: string; lines: string[] }[] = [];
+	private current: { name: string; lines: string[] } | undefined;
+	/** The progress of the running statement: one line, replaced by the next one */
+	private live: string | undefined;
 	private failureInfo: string[] | undefined;
 
-	constructor() {
+	constructor(private readonly log?: MigrationLogger) {
 		super();
+		if (log) return;
+
 		this.timeout = setInterval(() => {
 			this.spinner.tick();
 			this.requestLayout();
@@ -1839,20 +1861,45 @@ export class MigratePgProgress extends TaskView {
 		this.on('detach', () => clearInterval(this.timeout));
 	}
 
-	/** How many folders are about to run. */
-	setPending(count: number) {
-		this.pending = count;
+	/** The folders that are about to run */
+	pending(names: string[]) {
+		this.total = names.length;
+		this.log?.pending(names);
 	}
 
-	/** A folder starts running. The next spinner tick shows it. */
+	/** A folder starts running. The next spinner tick shows it */
 	start(name: string) {
-		this.current = name;
+		this.current = { name, lines: [] };
+		this.log?.start(name);
 	}
 
-	/** The running folder was applied. */
-	finish() {
+	statement(statement: string) {
+		this.current?.lines.push(`    -> ${statement.trim().replace(/\s+/g, ' ')}`);
+		this.log?.statement(statement);
+	}
+
+	progress(text: string, last: boolean) {
+		this.live = last ? undefined : `       ${text}`;
+		if (last) this.current?.lines.push(`       ${text}`);
+		this.log?.progress(text, last);
+	}
+
+	note(text: string) {
+		this.current?.lines.push(`       ${text}`);
+		this.log?.note(text);
+	}
+
+	/** The running folder was applied */
+	done() {
 		if (this.current) this.applied.push(this.current);
 		this.current = undefined;
+		this.log?.done();
+	}
+
+	/** The running folder failed. It stays the current one, for the rejected view to show */
+	failed(error: string) {
+		this.live = undefined;
+		this.log?.failed(error);
 	}
 
 	/**
@@ -1863,11 +1910,63 @@ export class MigratePgProgress extends TaskView {
 		this.failureInfo = lines;
 	}
 
+	/** The applied folders with their statements. `log` has them already */
+	private appliedLines() {
+		if (this.log) return [];
+		return this.applied.flatMap(({ name, lines }) => [`[${chalk.green('✓')}] ${name}`, ...this.fit(lines)]);
+	}
+
+	/** Statements cut to the terminal's width. What the migrator tells of a statement is kept whole */
+	private fit(lines: string[]) {
+		const width = process.stdout.columns || 200;
+		return lines.map((line) => line.startsWith('    ->') ? cutToWidth(line, width) : line);
+	}
+
+	/**
+	 * What fits in the terminal while the migrations run. hanji redraws by going up over the lines it wrote last, and it
+	 * can't go up over the ones that have scrolled away, so a higher view would be added again with every frame
+	 */
+	private renderPending(): string {
+		const spin = this.spinner.value();
+		if (!this.current) return `[${spin}] applying migrations...`;
+
+		const width = process.stdout.columns || 200;
+		const height = Math.max((process.stdout.rows || 24) - 1, 5);
+		const more = (count: number) => `    ${chalk.dim(`… ${count} more`)}`;
+
+		const { name, lines } = this.current;
+		const header = `[${spin}] ${cutToWidth(`${name} (${this.applied.length + 1}/${this.total})`, width - 4)}`;
+		const running = this.live === undefined ? lines : [...lines, this.live];
+
+		// The running folder's name stays, with its latest lines
+		if (running.length + 1 >= height) {
+			const shown = running.slice(-(height - 2));
+			return [header, more(running.length - shown.length), ...shown.map((line) => cutToWidth(line, width))].join('\n');
+		}
+
+		const above = this.applied.flatMap((it) => [{ name: it.name }, ...it.lines]);
+		const room = height - running.length - 1;
+		const shown = above.length > room ? above.slice(above.length - room + 1) : above;
+		return [
+			...(shown.length < above.length ? [more(above.length - shown.length)] : []),
+			...shown.map((line) =>
+				typeof line === 'string'
+					? cutToWidth(line, width)
+					: `[${chalk.green('✓')}] ${cutToWidth(line.name, width - 4)}`
+			),
+			header,
+			...running.map((line) => cutToWidth(line, width)),
+		].join('\n');
+	}
+
 	render(status: 'pending' | 'done' | 'rejected', error?: Error): string {
-		const lines = this.applied.map((name) => `[${chalk.green('✓')}] ${name}`);
+		if (status === 'pending') return this.log ? '' : this.renderPending();
+
+		const lines = this.appliedLines();
 
 		if (status === 'rejected') {
-			lines.push(`[${chalk.red('✗')}] ${this.current ? `${this.current} failed:` : 'Error during migration:'}`);
+			lines.push(`[${chalk.red('✗')}] ${this.current ? `${this.current.name} failed:` : 'Error during migration:'}`);
+			if (this.current && !this.log) lines.push(...this.fit(this.current.lines));
 
 			if (this.failureInfo?.length) lines.push(...this.failureInfo);
 			else {
@@ -1883,18 +1982,8 @@ export class MigratePgProgress extends TaskView {
 			return blocks.join('\n\n') + '\n';
 		}
 
-		if (status === 'pending') {
-			const spin = this.spinner.value();
-			lines.push(
-				this.current
-					? `[${spin}] ${this.current} (${this.applied.length + 1}/${this.pending})`
-					: `[${spin}] applying migrations...`,
-			);
-			return lines.join('\n');
-		}
-
 		lines.push(
-			this.pending === 0
+			this.total === 0
 				? `[${chalk.green('✓')}] No pending migrations`
 				: `[${chalk.green('✓')}] migrations applied successfully!`,
 		);

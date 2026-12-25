@@ -1,8 +1,9 @@
 import { test as brotest } from '@drizzle-team/brocli';
 import { PGlite } from '@electric-sql/pglite';
-import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/migrator.utils';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate as pgliteMigrate } from 'drizzle-orm/pglite/migrator';
+import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/postgres/pro-migrations/migration-program';
+import { migrate as proMigrate } from 'drizzle-orm/postgres/pro-migrations/pglite';
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { stringWidth, stripAnsi } from 'hanji/utils';
 import { tmpdir } from 'os';
@@ -412,15 +413,13 @@ describe('migrate on PGlite', () => {
 			join(migrationsFolder, '20260101000000_first', 'migration.sql'),
 			'CREATE TABLE "users" ("id" int);\n',
 		);
-		// Version 1 of the table, as drizzle-orm before the no-transaction migrations creates it
+		// Version 0 of the table, without the names of the migrations
 		await client.exec(`
 		CREATE SCHEMA "drizzle";
 		CREATE TABLE "drizzle"."__drizzle_migrations" (
 			"id" serial PRIMARY KEY,
 			"hash" text NOT NULL,
-			"created_at" bigint,
-			"name" text,
-			"applied_at" timestamp with time zone
+			"created_at" bigint
 		);
 	`);
 
@@ -439,7 +438,7 @@ describe('migrate on PGlite', () => {
 		expect(lines).toStrictEqual(['[i] The migrations table has an old format']);
 	});
 
-	test('migrate --status: a failed migration without a transaction points to the line of the failed statement', async () => {
+	test('migrate --pro --status: a failed migration without a transaction points to the line of the failed statement', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -457,7 +456,7 @@ describe('migrate on PGlite', () => {
 				'',
 			].join('\n'),
 		);
-		await expect(pgliteMigrate(drizzle({ client }), { migrationsFolder })).rejects.toThrow();
+		await expect(proMigrate(client, { migrationsFolder, logger: false })).rejects.toThrow();
 
 		const config = createConfig(
 			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
@@ -484,7 +483,7 @@ describe('migrate on PGlite', () => {
 		]);
 	});
 
-	test('migrate --status: a failed first statement is on the line after the no-transaction directive', async () => {
+	test('migrate --pro --status: a failed first statement is on the line after the no-transaction directive', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -499,7 +498,7 @@ describe('migrate on PGlite', () => {
 				'',
 			].join('\n'),
 		);
-		await expect(pgliteMigrate(drizzle({ client }), { migrationsFolder })).rejects.toThrow();
+		await expect(proMigrate(client, { migrationsFolder, logger: false })).rejects.toThrow();
 
 		const config = createConfig(
 			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
@@ -526,7 +525,7 @@ describe('migrate on PGlite', () => {
 		]);
 	});
 
-	test('migrate --status: a long failed statement is cut to the width of the output', async () => {
+	test('migrate --pro --status: a long failed statement is cut to the width of the output', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -535,7 +534,7 @@ describe('migrate on PGlite', () => {
 			join(migrationsFolder, '20260101000000_first', 'migration.sql'),
 			[NO_TRANSACTION_DIRECTIVE, statement, ''].join('\n'),
 		);
-		await expect(pgliteMigrate(drizzle({ client }), { migrationsFolder })).rejects.toThrow();
+		await expect(proMigrate(client, { migrationsFolder, logger: false })).rejects.toThrow();
 
 		const config = createConfig(
 			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
@@ -556,7 +555,7 @@ describe('migrate on PGlite', () => {
 		expect(lines.map((line) => stringWidth(line)).filter((width) => width > 200)).toStrictEqual([]);
 	});
 
-	test('migrate --status: a failed statement that changed in the file since', async () => {
+	test('migrate --pro --status: a failed statement that changed in the file since', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -571,7 +570,7 @@ describe('migrate on PGlite', () => {
 				'',
 			].join('\n'),
 		);
-		await expect(pgliteMigrate(drizzle({ client }), { migrationsFolder })).rejects.toThrow();
+		await expect(proMigrate(client, { migrationsFolder, logger: false })).rejects.toThrow();
 		// The failed statement fixed, for the next migrate to retry
 		writeFileSync(
 			path,
@@ -605,7 +604,7 @@ describe('migrate on PGlite', () => {
 		]);
 	});
 
-	test('migrate --status: a failed statement that was deleted from the file since', async () => {
+	test('migrate --pro --status: a failed statement that was deleted from the file since', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -622,7 +621,7 @@ describe('migrate on PGlite', () => {
 				'',
 			].join('\n'),
 		);
-		await expect(pgliteMigrate(drizzle({ client }), { migrationsFolder })).rejects.toThrow();
+		await expect(proMigrate(client, { migrationsFolder, logger: false })).rejects.toThrow();
 		// Statement 3 taken out of the file, to skip it: the next migrate has nothing left to run
 		writeFileSync(
 			path,
@@ -661,7 +660,7 @@ describe('migrate on PGlite', () => {
 		]);
 	});
 
-	test('migrate --status: a migration that stopped partway without an error', async () => {
+	test('migrate --pro --status: a migration that stopped partway without an error', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -681,7 +680,7 @@ describe('migrate on PGlite', () => {
 				'',
 			].join('\n'),
 		);
-		await expect(pgliteMigrate(drizzle({ client }), { migrationsFolder })).rejects.toThrow();
+		await expect(proMigrate(client, { migrationsFolder, logger: false })).rejects.toThrow();
 		// As the table is after the process was killed between two statements (a deploy timeout, Ctrl+C): the applied
 		// statements are recorded, and no statement got to fail
 		await client.exec('UPDATE "drizzle"."__drizzle_migrations" SET "error" = NULL, "error_statement" = NULL;');
@@ -750,7 +749,7 @@ describe('migrate on PGlite', () => {
 		]);
 	});
 
-	test('migrate --status: a multi-line statement and a multi-line error are each shown on one line', async () => {
+	test('migrate --pro --status: a multi-line statement and a multi-line error are each shown on one line', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -766,7 +765,7 @@ describe('migrate on PGlite', () => {
 				'',
 			].join('\n'),
 		);
-		await expect(pgliteMigrate(drizzle({ client }), { migrationsFolder })).rejects.toThrow();
+		await expect(proMigrate(client, { migrationsFolder, logger: false })).rejects.toThrow();
 
 		const config = createConfig(
 			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
@@ -822,7 +821,7 @@ describe('migrate on PGlite', () => {
 		]);
 	});
 
-	test('migrate --status: a file with CRLF line breaks gives the same line', async () => {
+	test('migrate --pro --status: a file with CRLF line breaks gives the same line', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -840,7 +839,7 @@ describe('migrate on PGlite', () => {
 				'',
 			].join('\r\n'),
 		);
-		await expect(pgliteMigrate(drizzle({ client }), { migrationsFolder })).rejects.toThrow();
+		await expect(proMigrate(client, { migrationsFolder, logger: false })).rejects.toThrow();
 
 		const config = createConfig(
 			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
@@ -867,7 +866,7 @@ describe('migrate on PGlite', () => {
 		]);
 	});
 
-	test('migrate: applies the pending folders', async () => {
+	test('migrate --pro: applies the pending folders', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -885,7 +884,7 @@ describe('migrate on PGlite', () => {
 			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
 			prefix,
 		);
-		const res = await brotest(migrate, `--config=${config.name}`);
+		const res = await brotest(migrate, `--config=${config.name} --pro`);
 		unlinkSync(config.path);
 		if (res.type !== 'handler') assert.fail(res.type, 'handler');
 
@@ -893,15 +892,20 @@ describe('migrate on PGlite', () => {
 		const exit = vi.spyOn(process, 'exit').mockImplementation((() => {}) as typeof process.exit);
 		await migrate.handler!({ ...res.options, credentials: { driver: 'pglite', client } } as never);
 
-		// hanji clears and writes its view again on every render: the last write is what stays on the screen
-		const output = stripAnsi(String(write.mock.calls.at(-1)![0]));
-		expect(output).toBe(
-			['[✓] 20260101000000_first', '[✓] 20260102000000_second', '[✓] migrations applied successfully!', ''].join('\n'),
-		);
+		// Without a terminal (vitest's output) the folders are logged as they run, and the result is written last
+		const writes = write.mock.calls.map(([chunk]) => stripAnsi(String(chunk)));
+		console.log(writes);
+		expect(writes).toContain('\n  20260101000000_first (1 of 2)\n');
+		expect(writes).toContain('    -> CREATE TABLE "users" ("id" int);\n');
+		expect(writes).toContainEqual(expect.stringMatching(/^ {2}-- ok \(.+\)\n$/));
+		expect(writes).toContain('\n  20260102000000_second (2 of 2)\n');
+		expect(writes).toContain('    -> CREATE TABLE "posts" ("id" int);\n');
+		expect(writes).toContainEqual(expect.stringMatching(/^ {2}-- ok \(.+\)\n$/));
+		expect(writes.at(-1)).toBe('[✓] migrations applied successfully!\n');
 		expect(exit).not.toHaveBeenCalled();
 	});
 
-	test('migrate: nothing pending', async () => {
+	test('migrate --pro: nothing pending', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -915,7 +919,7 @@ describe('migrate on PGlite', () => {
 			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
 			prefix,
 		);
-		const res = await brotest(migrate, `--config=${config.name}`);
+		const res = await brotest(migrate, `--config=${config.name} --pro`);
 		unlinkSync(config.path);
 		if (res.type !== 'handler') assert.fail(res.type, 'handler');
 
@@ -928,7 +932,7 @@ describe('migrate on PGlite', () => {
 		expect(exit).not.toHaveBeenCalled();
 	});
 
-	test('migrate: a failed statement is shown as --status shows it, with the database error after it', async () => {
+	test('migrate --pro: a failed statement is shown as --status shows it, with the database error after it', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -950,7 +954,7 @@ describe('migrate on PGlite', () => {
 			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
 			prefix,
 		);
-		const res = await brotest(migrate, `--config=${config.name}`);
+		const res = await brotest(migrate, `--config=${config.name} --pro`);
 		unlinkSync(config.path);
 		if (res.type !== 'handler') assert.fail(res.type, 'handler');
 
@@ -962,7 +966,6 @@ describe('migrate on PGlite', () => {
 		// The failure, then the database's error as a block of its own, after one blank line
 		const [failure, cause] = output.split('\n\n');
 		expect(failure!.split('\n')).toStrictEqual([
-			'[✓] 20260101000000_first',
 			'[✗] 20260102000000_second failed:',
 			'  -- SQL:   CREATE TABLE "users" ("id" int);',
 			`  -- at:    ${path}:3`,
@@ -974,7 +977,7 @@ describe('migrate on PGlite', () => {
 		expect(exit).toHaveBeenCalledWith(1);
 	});
 
-	test('migrate: a failed statement without a transaction, whose text is in the migration twice, is on its own line', async () => {
+	test('migrate --pro: a failed statement without a transaction, whose text is in the migration twice, is on its own line', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -996,7 +999,7 @@ describe('migrate on PGlite', () => {
 			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
 			prefix,
 		);
-		const res = await brotest(migrate, `--config=${config.name}`);
+		const res = await brotest(migrate, `--config=${config.name} --pro`);
 		unlinkSync(config.path);
 		if (res.type !== 'handler') assert.fail(res.type, 'handler');
 
@@ -1015,7 +1018,7 @@ describe('migrate on PGlite', () => {
 		expect(exit).toHaveBeenCalledWith(1);
 	});
 
-	test('migrate: a failed statement in a transaction, whose text is in the migration twice, is shown without a line', async () => {
+	test('migrate --pro: a failed statement in a transaction, whose text is in the migration twice, is shown without a line', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -1032,7 +1035,7 @@ describe('migrate on PGlite', () => {
 			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
 			prefix,
 		);
-		const res = await brotest(migrate, `--config=${config.name}`);
+		const res = await brotest(migrate, `--config=${config.name} --pro`);
 		unlinkSync(config.path);
 		if (res.type !== 'handler') assert.fail(res.type, 'handler');
 
@@ -1051,7 +1054,7 @@ describe('migrate on PGlite', () => {
 		expect(exit).toHaveBeenCalledWith(1);
 	});
 
-	test('migrate: an error that is not a failed statement keeps its own text', async () => {
+	test('migrate --pro: an error that is not a failed statement keeps its own text', async () => {
 		const migrationsFolder = mkdtempSync(join(tmpdir(), 'dk-migrate-'));
 		folders.push(migrationsFolder);
 		mkdirSync(join(migrationsFolder, '20260101000000_first'));
@@ -1066,7 +1069,7 @@ describe('migrate on PGlite', () => {
 				'',
 			].join('\n'),
 		);
-		await expect(pgliteMigrate(drizzle({ client }), { migrationsFolder })).rejects.toThrow();
+		await expect(proMigrate(client, { migrationsFolder, logger: false })).rejects.toThrow();
 		// The applied statement 1 edited: the migration can't continue after it
 		writeFileSync(
 			path,
@@ -1083,7 +1086,7 @@ describe('migrate on PGlite', () => {
 			{ dialect: 'postgresql', driver: 'pglite', dbCredentials: { url: 'memory://' }, out: migrationsFolder },
 			prefix,
 		);
-		const res = await brotest(migrate, `--config=${config.name}`);
+		const res = await brotest(migrate, `--config=${config.name} --pro`);
 		unlinkSync(config.path);
 		if (res.type !== 'handler') assert.fail(res.type, 'handler');
 

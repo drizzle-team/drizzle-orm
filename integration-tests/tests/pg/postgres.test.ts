@@ -14,9 +14,11 @@ import {
 } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePostgres, PostgresDatabase } from 'drizzle-orm/postgres';
 import { migrate } from 'drizzle-orm/postgres/migrator';
+import { migrate as migratePro, resolveMigration } from 'drizzle-orm/postgres/pro-migrations';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres';
-import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/migrator';
+import { drizzle as drizzleOrm045 } from 'orm045/node-postgres';
+import { migrate as migrateOrm045 } from 'orm045/node-postgres/migrator';
+import { Pool } from 'pg';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import {
@@ -36,8 +38,9 @@ import {
 } from './all-types';
 import { tests } from './common';
 import { preparedNameTests } from './common-prepared-names';
-import { postgresTest as test } from './instrumentation';
+import { databaseUrl, postgresTest as test } from './instrumentation';
 import { tests as migratorTests } from './migrator';
+import { proTests } from './migrator-pro';
 import { type BulkDrizzle, bulkTests } from './postgres-bulk';
 import { usersMigratorTable, usersTable } from './schema';
 import {
@@ -81,7 +84,22 @@ preparedNameTests(test);
 // drizzle-orm 0.45 has no `drizzle-orm/postgres`: no upgrade from version 0
 migratorTests(test, {
 	migrate,
-	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
+proTests(test, {
+	connection: ({ database }) => databaseUrl('PG_CONNECTION_STRING', database!),
+	migrate: migratePro,
+	resolveMigration,
+	normalMigrate: migrate,
+	// 0.45 has no `drizzle-orm/postgres`: its `node-postgres` made the tables that users upgrade from
+	migrateV0: async (_, config, database) => {
+		const pool = new Pool({ connectionString: databaseUrl('PG_CONNECTION_STRING', database!) });
+		try {
+			await migrateOrm045(drizzleOrm045({ client: pool }), config);
+		} finally {
+			await pool.end();
+		}
+	},
+	progress: true,
 });
 
 bulkTests(test, { name: 'pool', drizzle: drizzlePostgres as BulkDrizzle });

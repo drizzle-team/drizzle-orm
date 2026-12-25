@@ -1,6 +1,6 @@
 import { PgliteClient } from '@effect/sql-pglite';
 import { assert, expect, expectTypeOf } from '@effect/vitest';
-import type { Results } from '@electric-sql/pglite';
+import { PGlite, type Results } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
 import { postgis } from '@electric-sql/pglite-postgis';
 import {
@@ -20,8 +20,6 @@ import * as Layer from 'effect/Layer';
 import * as Predicate from 'effect/Predicate';
 import * as Result from 'effect/Result';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import * as PgDrizzleRc6 from 'ormRc6/effect-pglite';
-import { migrate as migrateOrmRc6 } from 'ormRc6/effect-pglite/migrator';
 import { randomString } from '~/utils';
 import { push } from './effect-common';
 import { DB, runCommonEffectPgTests } from './effect-common';
@@ -70,11 +68,7 @@ const createDB = <
 const TestLive = Layer.merge(PgClientLive, DBLive.pipe(Layer.provide(PgClientLive)));
 const usedSchema = 'effect_pg_test';
 
-// drizzle-orm 0.45 has no `effect-pglite`. rc.6 runs on the layer's own `PgliteClient`
-effectMigratorTests(TestLive, {
-	migrate,
-	migrateV1: (config) => PgDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
-});
+effectMigratorTests(TestLive, { migrate });
 
 runCommonEffectPgTests({
 	testLayer: TestLive,

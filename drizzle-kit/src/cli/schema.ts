@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dialects } from '../utils/schemaValidator';
+import { type Dialect, dialects } from '../utils/schemaValidator';
 import '../@types/utils';
 import type { MigrationConfig, MigratorInitFailResponse } from 'drizzle-orm/migrator';
 import { type CheckWarning, schemaWarnings } from '../migrations/check-schema';
@@ -80,6 +80,15 @@ export const statusToExitCode = (status: EnvelopeStatus): 0 | 1 | 2 => {
 	}
 };
 
+// `--pro` is for what only drizzle-orm's `postgres/pro-migrations` can run
+const assertProOption = (command: 'generate' | 'migrate' | 'push', dialect: Dialect, pro: boolean | undefined) => {
+	if (!pro || dialect === 'postgresql') return;
+	throw new UnsupportedCommandCliError(command, '--pro is supported only for postgresql.', {
+		dialect,
+		option: 'pro',
+	});
+};
+
 export const prepareGenerate = async (opts: GenerateOptionsInput) => {
 	const output = opts.output ?? outputFormat();
 	const interactive = output === 'text' && !!process.stdin.isTTY;
@@ -87,7 +96,7 @@ export const prepareGenerate = async (opts: GenerateOptionsInput) => {
 	const from = assertCollisions(
 		'generate',
 		opts,
-		['name', 'custom', 'ignoreConflicts', 'fixConflicts', 'explain', 'output', 'hints', 'hintsFile'],
+		['name', 'custom', 'ignoreConflicts', 'fixConflicts', 'explain', 'output', 'hints', 'hintsFile', 'pro'],
 		['driver', 'breakpoints', 'schema', 'out', 'dialect'],
 	);
 	if (opts.explain && opts.custom) {
@@ -111,6 +120,7 @@ export const runGenerate = async (
 
 	const dialect = config.dialect;
 	assertConflictOptions('generate', dialect, config);
+	assertProOption('generate', dialect, config.pro);
 
 	if (usesDeltaFormat(dialect)) {
 		const { generateMigration } = await import('./commands/generate-delta');
@@ -157,7 +167,7 @@ export const preparePush = async (opts: PushOptionsInput) => {
 	const from = assertCollisions(
 		'push',
 		opts,
-		['force', 'verbose', 'strict', 'explain', 'output', 'hints', 'hintsFile'],
+		['force', 'verbose', 'strict', 'explain', 'output', 'hints', 'hintsFile', 'pro'],
 		[
 			'schema',
 			'dialect',
@@ -185,7 +195,7 @@ export const preparePush = async (opts: PushOptionsInput) => {
 		);
 	}
 
-	return preparePushConfig(opts, from);
+	return { ...(await preparePushConfig(opts, from)), ...(opts.pro && { pro: opts.pro }) };
 };
 
 export const runPush = async (
@@ -204,7 +214,9 @@ export const runPush = async (
 		migrations,
 		filenames,
 		hints,
+		pro,
 	} = config;
+	assertProOption('push', dialect, pro);
 
 	if (dialect === 'mysql') {
 		const { handle } = await import('./commands/push-mysql');
@@ -261,6 +273,7 @@ export const runPush = async (
 			explain,
 			migrations,
 			hints,
+			pro,
 		);
 	} else if (dialect === 'sqlite' || dialect === 'turso') {
 		const { connectToSQLite, connectToTursoRemote: connectToLibSQL } = await import('./connections');
@@ -342,6 +355,9 @@ const optionIgnoreConflicts = boolean('ignore-conflicts').desc(
 );
 const optionHints = string().desc('Inline JSON array of hints');
 const optionHintsFile = string('hints-file').desc('Path to a JSON file containing a hints array');
+const optionPro = boolean('pro').desc(
+	'Run migrations in Pro mode; Ability to run migration without transactions (postgresql only)',
+);
 const optionOutput = string('output').enum('text', 'json').desc('Output format').default('text');
 
 export const generateOptions = {
@@ -367,6 +383,7 @@ export const generateOptions = {
 	output: optionOutput,
 	hints: optionHints,
 	hintsFile: optionHintsFile,
+	pro: optionPro,
 } as const satisfies Record<string, GenericBuilderInternals>;
 
 export const generate = command({
@@ -381,12 +398,37 @@ export const generate = command({
 	},
 });
 
+/** `--resolve=<name>` or `--resolve=<name>:<statement>`, where the statement is its number in the file, from 1 */
+const parseResolveOption = (
+	value: string,
+	{ dialect, pro, status }: { dialect: Dialect; pro?: boolean; status?: boolean },
+) => {
+	const fail = (message: string) => new UnsupportedCommandCliError('migrate', message, { dialect, option: 'resolve' });
+	if (!pro) throw fail('--resolve can be used only with --pro.');
+	if (status) throw fail('--resolve cannot be used with --status.');
+
+	const [, migration, statement] = /^([^:]+)(?::([1-9]\d*))?$/.exec(value) ?? [];
+	if (!migration) {
+		throw fail(
+			`Invalid --resolve value "${value}". Use --resolve=<name> for a whole migration, or `
+				+ '--resolve=<name>:<statement> for one statement, by its number in the file, from 1.',
+		);
+	}
+	return { migration, statement: statement === undefined ? undefined : Number(statement) };
+};
+
 export const migrate = command({
 	name: 'migrate',
 	options: {
 		config: optionConfig,
 		ignoreConflicts: optionIgnoreConflicts,
 		status: boolean('status').desc('Show applied and pending migrations without running them (postgresql only)'),
+		pro: boolean('pro').desc(
+			"Migrate with drizzle-orm's 'postgres/pro-migrations', on the Drizzle Postgres client (postgresql only)",
+		),
+		resolve: string('resolve').desc(
+			'Record a migration, or one statement of it, as applied without running it: <name> or <name>:<statement number> (only with --pro)',
+		),
 	},
 	transform: async (opts) => {
 		const migrateConf = await prepareMigrateConfig(opts.config);
@@ -396,13 +438,15 @@ export const migrate = command({
 				ignoreConflicts: opts.ignoreConflicts,
 			}),
 			...(opts.status && { status: opts.status }),
+			...(opts.pro && { pro: opts.pro }),
+			...(opts.resolve !== undefined && { resolve: opts.resolve }),
 		};
 	},
 	handler: async (opts) => {
 		await assertOrmCoreVersion();
 		await assertPackages('drizzle-orm');
 		assertV3OutFolder(opts.out);
-		const { dialect, schema, table, out, credentials, ignoreConflicts, status } = opts;
+		const { dialect, schema, table, out, credentials, ignoreConflicts, status, pro, resolve } = opts;
 
 		if (status && dialect !== 'postgresql') {
 			throw new UnsupportedCommandCliError('migrate', '--status is supported only for postgresql.', {
@@ -410,6 +454,8 @@ export const migrate = command({
 				option: 'status',
 			});
 		}
+		assertProOption('migrate', dialect, pro);
+		const resolveTarget = resolve === undefined ? undefined : parseResolveOption(resolve, { dialect, pro, status });
 
 		assertConflictOptions('migrate', dialect, { ignoreConflicts });
 		// A status only reads, so it also works on a folder with conflicts
@@ -446,10 +492,17 @@ export const migrate = command({
 					assertUnreachable(driver);
 				}
 			}
-			const { preparePostgresDB } = await import('./connections');
-			const { migrateSteps, query } = await preparePostgresDB(credentials);
-
 			const migrateConfig = { migrationsFolder: out, migrationsTable: table, migrationsSchema: schema };
+
+			if (pro && !status) {
+				const { handle, resolve } = await import('./commands/migrate-pro-postgres');
+				if (resolveTarget) await resolve(credentials, migrateConfig, resolveTarget);
+				else await handle(credentials, migrateConfig);
+				return;
+			}
+
+			const { preparePostgresDB } = await import('./connections');
+			const { migrate, query } = await preparePostgresDB(credentials);
 
 			if (status) {
 				const { handle } = await import('./commands/migrate-status-postgres');
@@ -457,8 +510,7 @@ export const migrate = command({
 				return;
 			}
 
-			const { handle } = await import('./commands/migrate-postgres');
-			await handle(migrateSteps, { query }, migrateConfig);
+			await renderWithTask(new MigrateProgress(), migrate(migrateConfig));
 		} else if (dialect === 'mysql') {
 			const { connectToMySQL } = await import('./connections');
 			const { migrate } = await connectToMySQL(credentials);
@@ -576,6 +628,7 @@ export const pushOptions = {
 		.default(false),
 	hints: optionHints,
 	hintsFile: optionHintsFile,
+	pro: optionPro,
 } as const satisfies Record<string, GenericBuilderInternals>;
 
 export const push = command({

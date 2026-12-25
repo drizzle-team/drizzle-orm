@@ -22,7 +22,7 @@ export function formatToMillis(dateStr: string): number {
 	return Date.UTC(year, month, day, hour, minute, second);
 }
 
-export function getMigrationsToRun<T extends MigrationMeta>(params: {
+export function getMigrationsToRun<T extends Pick<MigrationMeta, 'name'>>(params: {
 	localMigrations: T[];
 	dbMigrations: { id: number; hash: string; created_at: string; name: string | null }[];
 }): T[] {
@@ -82,7 +82,7 @@ export interface MigrationRowMatch<TRow> {
  */
 export function matchMigrationRows<TRow extends { id: unknown; hash: string; created_at: unknown }>(
 	dbRows: TRow[],
-	localMigrations: MigrationMeta[],
+	localMigrations: Pick<MigrationMeta, 'name' | 'hash' | 'folderMillis'>[],
 ): MigrationRowMatch<TRow>[] {
 	localMigrations.sort((a, b) =>
 		a.folderMillis !== b.folderMillis ? a.folderMillis - b.folderMillis : (a.name ?? '').localeCompare(b.name ?? '')
@@ -93,7 +93,7 @@ export function matchMigrationRows<TRow extends { id: unknown; hash: string; cre
 		const stringified = String(row.created_at);
 		return Number(stringified.substring(0, stringified.length - 3) + '000');
 	};
-	const used = new Set<MigrationMeta>();
+	const used = new Set<(typeof localMigrations)[number]>();
 	const matches = new Map<TRow, MigrationRowMatch<TRow>>();
 	// The 0.x migrator had no lock, so two deploys at the same time could both insert the row of one migration. Such
 	// copies have the same created_at and hash
@@ -105,7 +105,7 @@ export function matchMigrationRows<TRow extends { id: unknown; hash: string; cre
 			&& (!sameHash || (row.hash && m.hash === row.hash))
 			&& (!sameSecond || m.folderMillis === secondOf(row))
 		);
-	const matchAll = (find: (row: TRow) => MigrationMeta | undefined) => {
+	const matchAll = (find: (row: TRow) => (typeof localMigrations)[number] | undefined) => {
 		for (const row of dbRows) {
 			if (matches.has(row)) continue;
 			const migration = find(row);

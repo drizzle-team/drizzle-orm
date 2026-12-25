@@ -28,8 +28,6 @@ import {
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { drizzle as drizzleOrm045 } from 'orm045/aws-data-api/pg';
 import { migrate as migrateOrm045 } from 'orm045/aws-data-api/pg/migrator';
-import { drizzle as drizzleOrmRc6 } from 'ormRc6/aws-data-api/pg';
-import { migrate as migrateOrmRc6 } from 'ormRc6/aws-data-api/pg/migrator';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import { tests } from '../common';
@@ -91,16 +89,6 @@ describe('aws-data-api/pg', () => {
 		migrateV0: (client, config, database) =>
 			migrateOrm045(
 				drizzleOrm045({
-					client,
-					database: database!,
-					resourceArn: credentials.resourceArn,
-					secretArn: credentials.secretArn,
-				}),
-				config,
-			),
-		migrateV1: (client, config, database) =>
-			migrateOrmRc6(
-				drizzleOrmRc6({
 					client,
 					database: database!,
 					resourceArn: credentials.resourceArn,

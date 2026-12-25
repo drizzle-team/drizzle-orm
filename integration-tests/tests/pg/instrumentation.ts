@@ -304,21 +304,28 @@ export const prepareNeonHttpClient = async (name: string) => {
 	return { client, query, batch, database: db };
 };
 
-export const prepareHttpClient = async (db: string) => {
-	const gateway = requireEnv('PG_HTTP_GATEWAY_URL');
+/** The url of a test's database on the server that the environment variable names */
+export const databaseUrl = (env: 'PG_CONNECTION_STRING' | 'NEON_CONNECTION_STRING', database: string) => {
+	const url = new URL(process.env[env]!);
+	url.pathname = `/${database}`;
+	return url.toString();
+};
 
-	const url = new URL(process.env['PG_CONNECTION_STRING']!);
-	url.pathname = `/${db}`;
-	const connectionString = url.toString();
-
-	const client = createHttpClient({
-		url: gateway,
+/** The gateway's client config for a database: the gateway takes it from the connection string header */
+export const httpGatewayConfig = (database: string) => {
+	const connectionString = databaseUrl('PG_CONNECTION_STRING', database);
+	return {
+		url: requireEnv('PG_HTTP_GATEWAY_URL'),
 		fetch: ((input: any, init: any) => {
 			const headers = new Headers(init?.headers);
 			headers.set('Neon-Connection-String', connectionString);
 			return fetch(input, { ...init, headers });
 		}) as any,
-	});
+	};
+};
+
+export const prepareHttpClient = async (db: string) => {
+	const client = createHttpClient(httpGatewayConfig(db));
 
 	await client.query('drop schema if exists public, "mySchema" cascade;', []);
 	await client.query('create schema public', []);

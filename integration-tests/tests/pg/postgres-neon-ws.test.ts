@@ -5,9 +5,8 @@ import { boolean, getTableConfig, integer, jsonb, pgTable, serial, text, timesta
 import type { PostgresDatabase } from 'drizzle-orm/postgres';
 import { migrate } from 'drizzle-orm/postgres/migrator';
 import { drizzle as drizzleNeonWs } from 'drizzle-orm/postgres/neon-ws';
+import { migrate as migratePro, resolveMigration } from 'drizzle-orm/postgres/pro-migrations/neon-ws';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/migrator';
-import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres/neon-ws';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import {
@@ -26,8 +25,9 @@ import {
 } from './all-types';
 import { tests } from './common';
 import { preparedNameTests } from './common-prepared-names';
-import { localNeonWsOptions, postgresNeonWsTest as test } from './instrumentation';
+import { databaseUrl, localNeonWsOptions, postgresNeonWsTest as test } from './instrumentation';
 import { tests as migratorTests } from './migrator';
+import { proTests } from './migrator-pro';
 import { type BulkDrizzle, bulkTests } from './postgres-bulk';
 import { usersMigratorTable } from './schema';
 import {
@@ -74,7 +74,16 @@ preparedNameTests(test);
 // drizzle-orm 0.45 has no `postgres/neon-ws`
 migratorTests(test, {
 	migrate,
-	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
+proTests(test, {
+	connection: ({ database }) => {
+		const url = databaseUrl('NEON_CONNECTION_STRING', database!);
+		return { url, ...localNeonWsOptions(url) };
+	},
+	migrate: migratePro,
+	resolveMigration,
+	normalMigrate: migrate,
+	progress: true,
 });
 
 bulkTests(test, { name: 'neon_ws', drizzle: drizzleNeonWs as BulkDrizzle });
