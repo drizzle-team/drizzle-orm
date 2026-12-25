@@ -98,6 +98,15 @@ export type MysqlEntities = NonNullable<MysqlDDL['$entities']>;
 export type MysqlEntity = MysqlEntities[keyof MysqlEntities];
 export type DiffEntities = { [K in keyof MysqlEntities]: Alter<MysqlEntities[K]> };
 
+export const fromEntities = (entities: MysqlEntity[]) => {
+	const ddl = createDDL();
+	for (const it of entities) {
+		ddl.entities.push(it);
+	}
+
+	return ddl;
+};
+
 export type Table = MysqlEntities['tables'];
 export type Column = MysqlEntities['columns'];
 export type Index = MysqlEntities['indexes'];
