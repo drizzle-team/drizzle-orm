@@ -1,18 +1,5 @@
 import chalk from 'chalk';
 import { render } from 'hanji';
-import type {
-	CheckConstraint,
-	CockroachEntities,
-	Column,
-	Enum,
-	ForeignKey,
-	Index,
-	Policy,
-	PrimaryKey,
-	Schema,
-	Sequence,
-	View,
-} from '../../dialects/cockroach/ddl';
 import { interimToDDL } from '../../dialects/cockroach/ddl';
 import { ddlDiff } from '../../dialects/cockroach/diff';
 import { fromDrizzleSchema, prepareFromSchemaFiles } from '../../dialects/cockroach/drizzle';
@@ -24,7 +11,7 @@ import { isInteractive, outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
 import { highlightSQL } from '../highlighter';
 import type { HintsHandler } from '../hints';
-import { resolver } from '../prompts';
+import { resolverOf } from '../prompts';
 import { Select } from '../selector-ui';
 import type { CockroachCredentials } from '../validations/cockroach';
 import type { EntitiesFilterConfig } from '../validations/common';
@@ -107,17 +94,7 @@ export const handle = async (
 	const { sqlStatements, statements: jsonStatements, groupedStatements } = await ddlDiff(
 		ddl1,
 		ddl2,
-		resolver<Schema>('schema', hints),
-		resolver<Enum>('enum', hints),
-		resolver<Sequence>('sequence', hints),
-		resolver<Policy>('policy', hints),
-		resolver<CockroachEntities['tables']>('table', hints),
-		resolver<Column>('column', hints),
-		resolver<View>('view', hints),
-		resolver<Index>('index', hints),
-		resolver<CheckConstraint>('check', hints),
-		resolver<PrimaryKey>('primary_key', hints),
-		resolver<ForeignKey>('foreign key', hints),
+		resolverOf(hints),
 		'push',
 		metadata,
 	);

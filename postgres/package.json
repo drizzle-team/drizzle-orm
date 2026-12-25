@@ -32,6 +32,9 @@
 	"main": "./dist/index.js",
 	"module": "./dist/index.js",
 	"types": "./dist/index.d.ts",
+	"sideEffects": [
+		"./dist/buffer-polyfill.js"
+	],
 	"exports": {
 		".": {
 			"types": "./dist/index.d.ts",
@@ -58,11 +61,17 @@
 		},
 		"./replication": {
 			"types": "./dist/replication.d.ts",
-			"default": "./dist/replication.js"
+			"workerd": "./dist/replication-cf.js",
+			"deno": "./dist/replication-deno.js",
+			"bun": "./dist/replication-node.js",
+			"node": "./dist/replication-node.js"
 		},
 		"./cdc": {
 			"types": "./dist/cdc.d.ts",
-			"default": "./dist/cdc.js"
+			"workerd": "./dist/cdc-cf.js",
+			"deno": "./dist/cdc-deno.js",
+			"bun": "./dist/cdc-node.js",
+			"node": "./dist/cdc-node.js"
 		},
 		"./neon-ws": {
 			"types": "./dist/neon-ws.d.ts",
@@ -177,7 +186,7 @@
 	},
 	"peerDependencies": {
 		"@electric-sql/pglite": ">=0.3.0",
-		"effect": ">=4.1.3"
+		"effect": ">=4.2.0"
 	},
 	"peerDependenciesMeta": {
 		"@electric-sql/pglite": {
@@ -189,6 +198,7 @@
 	},
 	"scripts": {
 		"build": "tsdown",
+		"pack": "node ../scripts/pack.mjs",
 		"prepublishOnly": "bun run typecheck && bun run build && bun run verify:publish",
 		"verify:publish": "node scripts/verify-publish.mjs",
 		"typecheck": "tsc --noEmit",
@@ -198,16 +208,17 @@
 		"test:serial": "bun test test/unit test/integration",
 		"test:unit": "bun test test/unit",
 		"test:integration": "bun test --parallel=5 --path-ignore-patterns=test/integration/replication.test.ts test/integration; s=$?; bun run test:replication && exit $s",
-		"test:pglite": "DRIZZLE_POSTGRES_TEST_TRANSPORT=pglite bun test --parallel=5 test/integration/query test/integration/effect-transactions.test.ts",
-		"test:pool": "bun test --parallel=5 test/integration/pool.test.ts test/integration/pool-idle.test.ts test/integration/pool-tx-guard.test.ts test/integration/query/pool-batch.test.ts test/unit/pool-fatal-transport.test.ts",
+		"test:pglite": "bun test --parallel=2 test/integration/pglite.test.ts test/integration/effect-pglite.test.ts",
+		"test:pool": "bun test test/integration/node.test.ts -t '^(pool|pool-idle|pool-tx-guard|query/pool-batch) ' && bun test test/unit/node.test.ts -t '^reconnect pool|transport errors no retry'",
 		"test:slow": "SLOW_TESTS=1 bun test test/integration/replication.test.ts -t 'idle managed'",
 		"test:cf": "vitest run --config test/cf/vitest.config.ts",
+		"test:deno": "deno test --no-check --allow-net --allow-env --allow-read --allow-sys test/deno",
 		"test:neon-ws": "bun test test/integration/neon-ws.test.ts",
 		"test:neon-pooler": "bun test test/integration/neon-pooler.test.ts",
-		"test:neon-http": "bun test test/integration/neon-http.test.ts test/integration/neon-http-parity.test.ts",
+		"test:neon-http": "bun test test/integration/neon-http.test.ts",
 		"test:aurora": "bun test test/unit/aurora.test.ts",
-		"test:aurora:live": "bun test test/integration/aurora.test.ts test/integration/aurora-parity.test.ts",
-		"test:query": "bun test --parallel=5 test/integration/query",
+		"test:aurora:live": "bun test test/integration/aurora.test.ts test/integration/effect-aurora.test.ts",
+		"test:query": "bun test test/integration/node.test.ts -t '^query/'",
 		"test:query:interp": "DRIZZLE_POSTGRES_VARIANT=interpreted bun run test:query",
 		"test:query:both": "bun run test:query && bun run test:query:interp",
 		"test:smoke": "bun test/smoke.ts",
@@ -229,30 +240,30 @@
 		"bench:query-decode": "bun bench/query-decode.bench.ts"
 	},
 	"devDependencies": {
-		"@arethetypeswrong/cli": "^0.18.5",
-		"@cloudflare/vitest-pool-workers": "^0.5.2",
-		"@electric-sql/pglite": "^0.5.15",
+		"@arethetypeswrong/cli": "catalog:",
+		"@cloudflare/vitest-plugin": "^1.11.3",
+		"@electric-sql/pglite": "catalog:",
 		"@mitata/counters": "^0.0.8",
 		"@prisma/adapter-pg": "7.10.1",
 		"@prisma/driver-adapter-utils": "7.10.1",
 		"@prisma/orm-family-sql": "8.0.0-rc.23",
 		"@prisma/orm-target-postgres": "8.0.0-rc.23",
-		"@types/bun": "latest",
-		"@types/node": "^24.7.2",
-		"@types/pg": "^8.20.0",
+		"@types/bun": "catalog:",
+		"@types/node": "catalog:",
+		"@types/pg": "catalog:",
 		"cli-highlight": "^2.1.11",
-		"effect": "4.1.4",
-		"fast-check": "^4.8.0",
+		"effect": "catalog:",
+		"fast-check": "catalog:",
 		"kysely": "0.29.8",
 		"mitata": "^1.0.34",
-		"pg": "^8.22.0",
-		"pkg-pr-new": "0.0.88",
-		"postgres": "^3.4.9",
-		"prettier": "^3.9.1",
-		"publint": "^0.3.23",
-		"tsdown": "^0.22.3",
-		"typescript": "^5",
-		"vitest": "~2.1.9",
-		"wrangler": "^3.90.0"
+		"pg": "catalog:",
+		"pkg-pr-new": "catalog:",
+		"postgres": "catalog:",
+		"prettier": "catalog:",
+		"publint": "catalog:",
+		"tsdown": "catalog:",
+		"typescript": "catalog:",
+		"vitest": "catalog:",
+		"wrangler": "catalog:"
 	}
 }

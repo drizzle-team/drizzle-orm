@@ -4,7 +4,17 @@ import { OriginalColumn } from './column-common.ts';
 import type { AnyColumn } from './column.ts';
 import { Column } from './column.ts';
 import { entityKind, is } from './entity.ts';
-import { chunkKindOf, chunkKinds, isChunk, isSQLWrapper, type Name, SQL, sql } from './sql/sql.ts';
+import {
+	chunkKindOf,
+	chunkKinds,
+	isChunk,
+	isSQLWrapper,
+	JsonArray,
+	JsonObject,
+	type Name,
+	SQL,
+	sql,
+} from './sql/sql.ts';
 import type { Subquery } from './subquery.ts';
 import { Qualifier, Table } from './table.ts';
 import { ViewBaseConfig } from './view-common.ts';
@@ -42,31 +52,62 @@ export class ViewSelectionAliasProxyHandler<TSelection extends Record<string, un
 		return is(value, this);
 	}
 
-	constructor(protected view: View, protected selection: TSelection, private ignoreColumnAlias?: boolean) {}
+	constructor(
+		protected view: View,
+		protected selection: TSelection,
+		private alias: string,
+		private ignoreColumnAlias?: boolean,
+		private columnHandler?: ColumnTableAliasProxyHandler<Column>,
+	) {}
 
-	private memo: WeakMap<object, any> | undefined;
-	private columnHandler: ColumnTableAliasProxyHandler<Column> | undefined;
+	/** Results by prop - handler is bound to a single selection, which returns new field instances on each access */
+	private memo: Map<string | symbol, any> | undefined;
+
+	/** Handler for nested selection */
+	private nested<TNested extends Record<string, unknown>>(selection: TNested): ViewSelectionAliasProxyHandler<TNested> {
+		return new ViewSelectionAliasProxyHandler(
+			this.view,
+			selection,
+			this.alias,
+			this.ignoreColumnAlias,
+			this.columnHandler ??= new ColumnTableAliasProxyHandler(this.view, this.ignoreColumnAlias),
+		);
+	}
 
 	get(selection: TSelection, prop: string | symbol): any {
+		const memo = this.memo ??= new Map();
+		let result = memo.get(prop);
+		if (result !== undefined) return result;
+
 		const value = selection[prop as keyof TSelection];
 		if (typeof value !== 'object' || value === null) return value;
 
-		const memo = this.memo ??= new WeakMap();
-		let result = memo.get(value);
-		if (result !== undefined) return result;
-
-		if (isChunk(value, chunkKindOf(value), chunkKinds.column)) {
+		const kind = chunkKindOf(value);
+		if (isChunk(value, kind, chunkKinds.column)) {
 			result = new Proxy(
 				value,
 				this.columnHandler ??= new ColumnTableAliasProxyHandler(this.view, this.ignoreColumnAlias),
 			);
+		} else if (isChunk(value, kind, chunkKinds.aliased)) {
+			// Referenced by its alias - rebind to the view's alias
+			result = value.bindToOrigin(this.alias);
+		} else if (isChunk(value, kind, chunkKinds.jsonObject)) {
+			result = new JsonObject(
+				new Proxy(value.selection, this.nested(value.selection)) as typeof value.selection,
+				value.alias,
+				this.alias,
+			);
+		} else if (isChunk(value, kind, chunkKinds.jsonArray)) {
+			const holder = { item: value.item };
+			result = new JsonArray(new Proxy(holder, this.nested(holder)).item, value.alias, this.alias);
 		} else if (isSQLWrapper(value)) {
 			result = value;
 		} else {
-			result = new Proxy(value as Record<string, unknown>, this);
+			const nested = value as Record<string, unknown>;
+			result = new Proxy(nested, this.nested(nested));
 		}
 
-		memo.set(value, result);
+		memo.set(prop, result);
 		return result;
 	}
 }
@@ -86,6 +127,12 @@ export class TableAliasProxyHandler<T extends Table | View> implements ProxyHand
 	/** For other props, columns & qualifier are hot paths and defined in their own variables due to performance benefits */
 	private memo: WeakMap<object, any> | undefined;
 	private columnHandler: ColumnTableAliasProxyHandler<Column> | undefined;
+	/** Whether the target is a view - handler is bound to a single target */
+	private isView: boolean | undefined;
+	/** Aliased config of the view, its selection is the source of view's fields */
+	private viewConfig: View[typeof ViewBaseConfig] | undefined;
+	/** Aliased fields of the view by name */
+	private viewFields: ViewSelectionAliasProxyHandler<Record<string, unknown>> | undefined;
 
 	get(target: T, prop: string | symbol, receiver: any): any {
 		if (prop === Qualifier) {
@@ -108,28 +155,24 @@ export class TableAliasProxyHandler<T extends Table | View> implements ProxyHand
 			const columns = (target as Table)[Table.Symbol.Columns];
 			if (!columns) return columns;
 
-			return isChunk(target, chunkKindOf(target), chunkKinds.view)
+			this.isView ??= isChunk(target, chunkKindOf(target), chunkKinds.view);
+			return this.isView
 				? this.aliasSelection(columns, receiver)
 				: this.getProxiedColumns(columns, receiver);
 		}
 
-		if (prop === ViewBaseConfig) {
-			const config = (<View> target)[ViewBaseConfig];
-			const memo = this.memo ??= new WeakMap();
-			let result = memo.get(config);
-			if (result === undefined) {
-				memo.set(
-					config,
-					result = {
-						...config,
-						name: this.alias,
-						isAlias: true,
-						selectedFields: this.aliasSelection(config.selectedFields, receiver),
-					},
-				);
-			}
+		if (prop === ViewBaseConfig) return this.getViewConfig(<View> target, receiver);
 
-			return result;
+		if (
+			typeof prop === 'string' && prop !== '_'
+			&& (this.isView ??= isChunk(target, chunkKindOf(target), chunkKinds.view))
+		) {
+			return (this.viewFields ??= new ViewSelectionAliasProxyHandler(
+				receiver,
+				target as unknown as Record<string, unknown>,
+				this.alias,
+				this.ignoreColumnAlias,
+			)).get(target as unknown as Record<string, unknown>, prop);
 		}
 
 		const value = target[prop as keyof typeof target];
@@ -149,6 +192,18 @@ export class TableAliasProxyHandler<T extends Table | View> implements ProxyHand
 		return value;
 	}
 
+	private getViewConfig(target: View, receiver: any): View[typeof ViewBaseConfig] {
+		if (this.viewConfig) return this.viewConfig;
+
+		const config = target[ViewBaseConfig];
+		return this.viewConfig = {
+			...config,
+			name: this.alias,
+			isAlias: true,
+			selectedFields: this.aliasSelection(config.selectedFields, receiver),
+		};
+	}
+
 	private aliasColumn(column: AnyColumn, receiver: any): AnyColumn {
 		return new Proxy(
 			column,
@@ -162,7 +217,10 @@ export class TableAliasProxyHandler<T extends Table | View> implements ProxyHand
 		if (result === undefined) {
 			memo.set(
 				selection,
-				result = new Proxy(selection, new ViewSelectionAliasProxyHandler(receiver, selection, this.ignoreColumnAlias)),
+				result = new Proxy(
+					selection,
+					new ViewSelectionAliasProxyHandler(receiver, selection, this.alias, this.ignoreColumnAlias),
+				),
 			);
 		}
 
@@ -206,9 +264,7 @@ export class SubquerySelectionAliasProxyHandler<TSelection extends Record<string
 		if (isChunk(value, kind, chunkKinds.column)) {
 			result = new Proxy(value, this.columnHandler ??= new ColumnTableAliasProxyHandler(this.subquery as any, true));
 		} else if (isChunk(value, kind, chunkKinds.aliased)) {
-			result = value.clone();
-			result.isSelectionField = true;
-			result.origin = this.alias;
+			result = value.bindToOrigin(this.alias);
 		} else {
 			result = value;
 		}
@@ -337,6 +393,12 @@ export function aliasedTableSQL(table: Table): SQL {
 	const schema = table[Table.Symbol.Schema];
 	const name = sql.identifier(table[Table.Symbol.OriginalName]);
 	return schema ? sql`${sql.identifier(schema)}.${name} ${table}` : sql`${name} ${table}`;
+}
+
+export function aliasedViewSQL(view: View): SQL {
+	const { schema, originalName } = view[ViewBaseConfig];
+	const name = sql.identifier(originalName);
+	return schema ? sql`${sql.identifier(schema)}.${name} ${view}` : sql`${name} ${view}`;
 }
 
 export function aliasedColumn<T extends Column>(column: T, alias: string): T {

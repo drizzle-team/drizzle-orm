@@ -3,7 +3,7 @@
 // FROM row encoding (text + binary), and the PG array-literal writers. The decode direction
 // lives in decode.ts; ELEM_OID (array OID -> element OID) is shared from there.
 import { addBrand } from './brand.ts';
-import { ELEM_OID } from './decode.ts';
+import { ARRAY_OID, ELEM_OID, TYPE_NAME_OID } from './decode.ts';
 import { type ParamsEncoder, W, Writer } from './protocol.ts'; // protocol.ts only type-imports from here -> no runtime cycle
 
 export interface EncodedParam {
@@ -545,7 +545,7 @@ export function compileParamPlan(oids: readonly number[]): ParamsEncoder | null 
 }
 
 // ---- JIT param encoder ('jit' tier, needs eval) -------------------------------------------
-// When the param shape is known upfront (declared `params`, or cached ParameterDescription OIDs on
+// When the param shape is known upfront (declared `paramTypes`, or cached ParameterDescription OIDs on
 // prepared reuse), a per-statement codegen'd encoder collapses the entire Bind+Execute+Sync into two
 // constant memcpys (the framing — portal/statement/format-codes/counts/result-format never change) and
 // inlines the FAST scalar columns straight-line (no per-value closure dispatch, no loop). It is
@@ -679,7 +679,7 @@ export interface RawParams {
 	readonly values: readonly (Uint8Array | null)[];
 }
 /** Wrap pre-encoded parameter bytes for query(sql, rawParams({...}), opts). Combine with
- *  `params: ['text','int8']` to pin the OIDs in Parse, and mode:'wire' for a no-conversion
+ *  `paramTypes: ['text','int8']` to pin the OIDs in Parse, and mode:'wire' for a no-conversion
  *  gateway path. Only the formats/values length relationship is validated — the caller owns
  *  the bytes' correctness, exactly as with 'wire' on the way back. */
 export function rawParams(spec: { formats?: readonly number[]; values: readonly (Uint8Array | null)[] }): RawParams {
@@ -699,15 +699,14 @@ export const isRawParams = (x: unknown): x is RawParams =>
  *  literal (encodeParam/encodeValueInto do the same — NOT JSON), other objects as JSON text).
  *  Shared by @drizzle-team/postgres/neon-http and @drizzle-team/postgres/http.
  *
- *  `declaredOid` is the param's DECLARED type when the caller pinned one (`types: [...]`): a declared
+ *  `declaredOid` is the param's DECLARED type when the caller pinned one (`paramTypes: [...]`): a declared
  *  json/jsonb wins over the value's shape, so a JS array bound to a json param goes out as JSON text —
  *  exactly what the wire path's binEncoderFor(114/3802) does. */
 export function encodeJsonParam(v: unknown, declaredOid?: number): unknown {
 	if (v == null) return null;
 	if (declaredOid === 114 || declaredOid === 3802) return typeof v === 'string' ? v : JSON.stringify(v); // declared json/jsonb: a string is already-serialized json
-	if (v instanceof Uint8Array) {
-		return '\\x' + (Buffer.isBuffer(v) ? v : Buffer.from(v.buffer, v.byteOffset, v.byteLength)).toString('hex'); // bytea as hex text
-	}
+	const bytes = bytesOf(v);
+	if (bytes) return '\\x' + bytes.toString('hex'); // bytea as hex text
 	if (v instanceof Date) return v.toISOString();
 	if (typeof v === 'bigint') return v.toString();
 	if (Array.isArray(v)) return arrayLiteral(v); // PG array literal '{a,b}'; JSON.stringify here yields 22P02 "malformed array literal"
@@ -715,15 +714,304 @@ export function encodeJsonParam(v: unknown, declaredOid?: number): unknown {
 	if (typeof v === 'string' && v.indexOf('\0') !== -1) {
 		throw new Error('parameter contains NUL byte (0x00), which PostgreSQL text values cannot represent');
 	}
+	if (typeof v === 'number' && !Number.isFinite(v)) return String(v); // NaN / Infinity / -Infinity: JSON has no such number
 	return v; // number | string | boolean
 }
 
 /** encodeJsonParam over a whole param list. Use this instead of `params.map(encodeJsonParam)` — map
  *  would pass the INDEX as `declaredOid`. `oids` (from resolveParamTypes) is optional and positional. */
-export const encodeJsonParams = (params: readonly unknown[], oids?: readonly number[]): unknown[] =>
-	params.map((v, i) => encodeJsonParam(v, oids?.[i]));
+export function encodeJsonParams(params: readonly unknown[], oids?: readonly number[]): unknown[] {
+	const out: unknown[] = new Array(params.length);
+	for (let i = 0; i < params.length; i++) out[i] = encodeJsonParam(params[i], oids?.[i]);
+	return out;
+}
+
+/** encodeJsonParams for Neon's SQL-over-HTTP endpoint, numbers and booleans as the text the wire driver sends:
+ *  - the proxy (Rust) reads a JSON number into an f64 with a parser that is not exact on every build (the local proxy
+ *    reads -8.745826235956843e-195 as …844e-195), while String(n) is what Postgres reads back exactly
+ *  - the proxy binds a JSON boolean as 'true'/'false', the wire driver as 't'/'f': `$1::text` read differently, and
+ *    `$1::jsonb` parsed one and refused the other */
+export function encodeNeonHttpParams(params: readonly unknown[], oids?: readonly number[]): unknown[] {
+	const out = encodeJsonParams(params, oids);
+	for (let i = 0; i < out.length; i++) {
+		const v = out[i];
+		if (typeof v === 'number') out[i] = String(v);
+		else if (typeof v === 'boolean') out[i] = v ? 't' : 'f';
+	}
+	return out;
+}
+
+// A NUL can't be in Postgres text, and the protocol ends the statement at it
+const noNul = (s: string, what: string): string => {
+	if (s.indexOf('\0') !== -1) throw new Error(`@drizzle-team/postgres: ${what} contains a NUL byte (0x00)`);
+	return s;
+};
+
+/** `s` as a SQL string literal, as drizzle-orm's PgDialect.escapeString writes it */
+export const quoteLiteral = (s: string): string => "'" + noNul(s, 'a string literal').replace(/'/g, "''") + "'";
+
+/** `s` as a quoted SQL identifier. Backslashes mean nothing in an identifier. */
+export const quoteIdent = (s: string): string => '"' + noNul(s, 'an identifier').replace(/"/g, '""') + '"';
+
+/** A possibly schema-qualified table name (`schema.table`) with each part quoted */
+export const quoteTable = (name: string): string => name.split('.').map(quoteIdent).join('.');
 
 /** `set transaction snapshot '…'` — the id is quoted as a literal. */
 export function setTransactionSnapshotSql(snapshot: string): string {
-	return `set transaction snapshot '${snapshot.replace(/'/g, "''")}'`;
+	return 'set transaction snapshot ' + quoteLiteral(snapshot);
+}
+
+// ---- declared param types written into the SQL, for transports whose protocol can't carry them ----
+
+// pg_type.typname by OID, from the Data API's name map (the first name of an OID is its typname); an array type is
+// its element's name with a leading `_`. "char" (18) needs its quotes: bare `char` is bpchar(1).
+const TYPE_NAME: Record<number, string> = {};
+for (const name in TYPE_NAME_OID) TYPE_NAME[TYPE_NAME_OID[name]!] ??= name === 'char' ? '"char"' : name;
+for (const el in ARRAY_OID) {
+	const name = TYPE_NAME[+el];
+	if (name) TYPE_NAME[ARRAY_OID[el]!] = name === '"char"' ? '"_char"' : '_' + name;
+}
+
+function typeNameOf(oid: number): string {
+	const name = TYPE_NAME[oid];
+	if (name === undefined) {
+		throw new Error(
+			`@drizzle/postgres: declared param type OID ${oid} has no name this client knows — over HTTP a declared type is sent as a cast; declare it by its alias`,
+		);
+	}
+	return name;
+}
+
+/** `sql` with each placeholder of a declared param wrapped in `(…::type)`: for transports whose protocol
+ *  can't carry param types. The parentheses keep a subscript or field access after the placeholder working:
+ *  `$1::type[1]` would read `[1]` as array bounds of the type, `CAST($1 AS type)[1]` is a syntax error. The
+ *  server then reads the param as that type, as Parse with declared types does. */
+export function castDeclaredParams(
+	sql: string,
+	oids: readonly number[],
+	placeholder: (sql: string, i: number) => { length: number; index: number } | undefined,
+): string {
+	const names = oids.map(typeNameOf);
+	return rewritePlaceholders(
+		sql,
+		placeholder,
+		(text, index) => (index < names.length ? `(${text}::${names[index]})` : undefined),
+	);
+}
+
+/** `sql` with its `$n` placeholders as the Data API's positional `:pN` ones */
+export const dollarToNamed = (sql: string): string =>
+	rewritePlaceholders(sql, dollarPlaceholder, (_, index) => ':p' + (index + 1));
+
+/** `sql` with each placeholder `replace` gives text for replaced by it. `placeholder` matches one at `sql[i]` and
+ *  returns its length and 0-based param index, or undefined. Literals, quoted identifiers, comments and dollar-quoted
+ *  strings are left as they are. */
+function rewritePlaceholders(
+	sql: string,
+	placeholder: (sql: string, i: number) => { length: number; index: number } | undefined,
+	replace: (text: string, index: number) => string | undefined,
+): string {
+	let out = '';
+	let from = 0;
+	for (let i = 0; i < sql.length;) {
+		const ch = sql[i]!;
+		let end = -1; // where a literal, quoted identifier or comment starting here ends
+		if (ch === "'") {
+			const escapes = (sql[i - 1] === 'E' || sql[i - 1] === 'e') && !/[\w$]/.test(sql[i - 2] ?? '');
+			end = i + 1;
+			for (; end < sql.length; end++) {
+				if (escapes && sql[end] === '\\') end++;
+				else if (sql[end] === "'") {
+					if (sql[end + 1] === "'") end++;
+					else break;
+				}
+			}
+			end++;
+		} else if (ch === '"') {
+			const close = sql.indexOf('"', i + 1);
+			end = close < 0 ? sql.length : close + 1;
+		} else if (ch === '-' && sql[i + 1] === '-') {
+			const nl = sql.indexOf('\n', i);
+			end = nl < 0 ? sql.length : nl + 1;
+		} else if (ch === '/' && sql[i + 1] === '*') {
+			let depth = 1;
+			end = i + 2;
+			while (end < sql.length && depth > 0) {
+				if (sql[end] === '/' && sql[end + 1] === '*') {
+					depth++;
+					end += 2;
+				} else if (sql[end] === '*' && sql[end + 1] === '/') {
+					depth--;
+					end += 2;
+				} else end++;
+			}
+		} else if (ch === '$' && !/[\w$]/.test(sql[i - 1] ?? '')) {
+			const tag = /^\$(?:[A-Za-z_][\w]*)?\$/.exec(sql.slice(i, i + 64));
+			if (tag) {
+				const close = sql.indexOf(tag[0], i + tag[0].length);
+				end = close < 0 ? sql.length : close + tag[0].length;
+			}
+		}
+		if (end !== -1) {
+			i = end;
+			continue;
+		}
+		const p = placeholder(sql, i);
+		const replaced = p && replace(sql.slice(i, i + p.length), p.index);
+		if (replaced !== undefined) {
+			out += sql.slice(from, i) + replaced;
+			i += p!.length;
+			from = i;
+		} else i += p ? p.length : 1;
+	}
+	return from === 0 ? sql : out + sql.slice(from);
+}
+
+/** A `$n` placeholder at `sql[i]`. */
+export function dollarPlaceholder(sql: string, i: number): { length: number; index: number } | undefined {
+	if (sql[i] !== '$' || /[\w$]/.test(sql[i - 1] ?? '')) return undefined;
+	const m = /^\d+/.exec(sql.slice(i + 1, i + 12));
+	return m ? { length: 1 + m[0].length, index: +m[0] - 1 } : undefined;
+}
+
+// ---- the RDS Data API (/aurora): params as its typed SqlParameters ----
+// bind(): explicit typed params -> Data API SqlParameter. name present => :name, else positional :pN
+export type BindType =
+	| 'int'
+	| 'bigint'
+	| 'float'
+	| 'numeric'
+	| 'text'
+	| 'bool'
+	| 'uuid'
+	| 'json'
+	| 'date'
+	| 'time'
+	| 'timestamp'
+	| 'bytea';
+export interface Bound {
+	readonly __postgresBind: true;
+	type: BindType;
+	value: unknown;
+	name?: string;
+}
+const isBound = (v: unknown): v is Bound => !!v && typeof v === 'object' && (v as Bound).__postgresBind === true;
+const mk = (type: BindType) => (value: unknown, name?: string): Bound => ({ __postgresBind: true, type, value, name });
+
+/** Declare a typed bind parameter for the Data API. `bind(value, type, name?)` or `bind.<type>(value, name?)`;
+ *  pass a `name` to target a `:name` placeholder, otherwise it binds positionally as `:p1`, `:p2`, … */
+export const bind = Object.assign(
+	(value: unknown, type: BindType, name?: string): Bound => ({ __postgresBind: true, type, value, name }),
+	{
+		int: mk('int'),
+		bigint: mk('bigint'),
+		float: mk('float'),
+		numeric: mk('numeric'),
+		text: mk('text'),
+		bool: mk('bool'),
+		uuid: mk('uuid'),
+		json: mk('json'),
+		date: mk('date'),
+		time: mk('time'),
+		timestamp: mk('timestamp'),
+		bytea: mk('bytea'),
+	},
+);
+
+type FieldValue =
+	| { longValue: number }
+	| { stringValue: string }
+	| { doubleValue: number }
+	| { booleanValue: boolean }
+	| { blobValue: string }
+	| { isNull: true };
+export interface SqlParameter {
+	name: string;
+	typeHint?: string;
+	value: FieldValue;
+}
+
+const toB64 = (v: unknown): string => (Buffer.isBuffer(v) ? v : Buffer.from(v as Uint8Array)).toString('base64');
+const tsText = (
+	v: unknown,
+): string => (v instanceof Date ? v.toISOString().replace('T', ' ').replace('Z', '') : String(v));
+const longOrString = (
+	v: bigint,
+): FieldValue => (Number.isSafeInteger(Number(v)) ? { longValue: Number(v) } : { stringValue: v.toString() });
+
+function encodeBound(b: Bound, name: string): SqlParameter {
+	switch (b.type) {
+		case 'int':
+			return { name, value: { longValue: Number(b.value) } };
+		case 'bigint':
+			return { name, value: longOrString(typeof b.value === 'bigint' ? b.value : BigInt(b.value as string | number)) };
+		case 'float':
+			return { name, value: { doubleValue: Number(b.value) } };
+		case 'numeric':
+			return { name, typeHint: 'DECIMAL', value: { stringValue: String(b.value) } };
+		case 'text':
+			return { name, value: { stringValue: String(b.value) } };
+		case 'bool':
+			return { name, value: { booleanValue: !!b.value } };
+		case 'uuid':
+			return { name, typeHint: 'UUID', value: { stringValue: String(b.value) } };
+		case 'json':
+			return {
+				name,
+				typeHint: 'JSON',
+				value: { stringValue: typeof b.value === 'string' ? b.value : JSON.stringify(b.value) },
+			};
+		case 'date':
+			return { name, typeHint: 'DATE', value: { stringValue: String(b.value) } };
+		case 'time':
+			return { name, typeHint: 'TIME', value: { stringValue: String(b.value) } };
+		case 'timestamp':
+			return { name, typeHint: 'TIMESTAMP', value: { stringValue: tsText(b.value) } };
+		case 'bytea':
+			return { name, value: { blobValue: toB64(b.value) } };
+	}
+}
+
+// raw JS value -> Field (the convenience fallback; bind() is the explicit path)
+function encodeRaw(v: unknown, name: string): SqlParameter {
+	if (v == null) return { name, value: { isNull: true } };
+	if (typeof v === 'boolean') return { name, value: { booleanValue: v } };
+	if (typeof v === 'bigint') return { name, value: longOrString(v) };
+	if (typeof v === 'number') {
+		// NaN and ±Infinity have no JSON number: as a numeric's text, which reads into a float column too
+		if (!Number.isFinite(v)) return { name, typeHint: 'DECIMAL', value: { stringValue: String(v) } };
+		return { name, value: Number.isInteger(v) ? { longValue: v } : { doubleValue: v } };
+	}
+	const bytes = bytesOf(v);
+	if (bytes) return { name, value: { blobValue: bytes.toString('base64') } }; // any byte array is bytea, as on every entry
+	if (v instanceof Date) return { name, typeHint: 'TIMESTAMP', value: { stringValue: tsText(v) } };
+	// Untyped '{…}' literal: the server infers the array type. JSON here is a 22P02 "malformed array literal".
+	if (Array.isArray(v)) return { name, value: { stringValue: arrayLiteral(v) } };
+	if (typeof v === 'object') return { name, typeHint: 'JSON', value: { stringValue: JSON.stringify(v) } };
+	return { name, value: { stringValue: String(v) } };
+}
+
+// A value whose type is declared (`paramTypes: [...]`): its Postgres text, which the placeholder's cast reads as that type
+function encodeDeclared(v: unknown, name: string, oid: number): SqlParameter {
+	if (v == null) return { name, value: { isNull: true } };
+	const bytes = bytesOf(v);
+	if (bytes) return { name, value: { blobValue: bytes.toString('base64') } };
+	return { name, value: { stringValue: String(encodeJsonParam(v, oid)) } };
+}
+
+/** Map a positional params array (raw values and/or `bind()` markers) to Data API SqlParameters. A `bind`
+ *  with an explicit name binds `:name`; everything else binds positionally as `:p{index+1}`. `oids`: the
+ *  declared types of the positional params, if any. */
+export function toParameters(params: readonly unknown[], oids?: readonly number[]): SqlParameter[] {
+	const out: SqlParameter[] = new Array(params.length);
+	for (let i = 0; i < params.length; i++) {
+		const p = params[i];
+		const name = 'p' + (i + 1);
+		out[i] = isBound(p)
+			? encodeBound(p, p.name ?? name)
+			: oids
+			? encodeDeclared(p, name, oids[i]!)
+			: encodeRaw(p, name);
+	}
+	return out;
 }

@@ -570,7 +570,11 @@ export const rows = (prefix = ''): Record<string, Row> => {
 			family: 'view',
 			needs: ['schema'],
 			isCreate: true,
-			statement: { type: 'create_view', view: { schema, name: view, definition: 'SELECT 1 AS "x"' } } as any,
+			statement: {
+				type: 'create_view',
+				view: { schema, name: view, definition: 'SELECT 1 AS "x"' },
+				dependencies: { tables: [], views: [], sequences: [], columns: [] },
+			} as any,
 		},
 		drop_view: {
 			family: 'view',

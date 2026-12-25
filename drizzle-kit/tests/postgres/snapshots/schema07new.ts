@@ -1,5 +1,16 @@
 import { sql } from 'drizzle-orm';
-import { check, index, integer, pgSchema, pgTable, text, uniqueIndex, uuid, vector } from 'drizzle-orm/pg-core';
+import {
+	check,
+	index,
+	integer,
+	pgSchema,
+	pgTable,
+	text,
+	timestamp,
+	uniqueIndex,
+	uuid,
+	vector,
+} from 'drizzle-orm/pg-core';
 
 export const docs = pgTable(
 	'docs',
@@ -8,6 +19,7 @@ export const docs = pgTable(
 		product: text().notNull(),
 		rank: integer().notNull(),
 		embedding: vector({ dimensions: 3 }),
+		createdAt: timestamp({ precision: 3, withTimezone: true }),
 	},
 	(t) => [
 		index('docs_embedding_hnsw').using('hnsw', t.embedding.op('vector_cosine_ops')).with({

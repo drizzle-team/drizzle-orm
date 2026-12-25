@@ -45,6 +45,9 @@ services:
       - "127.0.0.1:${DRIZZLE_PORT_NEON_POSTGRES:-54327}:5432"
       # The proxy's port: it runs in this container's network namespace (network_mode below).
       - "${DRIZZLE_PORT_NEON_PROXY:-4444}:4444"
+      # The WebSocket proxy's Postgres (TCP) port: on Neon the host of a connection string, where a CancelRequest
+      # goes, since a WebSocket session's cancel key is the proxy's and only the proxy can route it.
+      - "127.0.0.1:${DRIZZLE_PORT_NEON_PROXY_TCP:-54328}:4433"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d main"]
       interval: 2s
@@ -87,6 +90,17 @@ services:
       neon-postgres:
         condition: service_healthy
 
+  # Where the proxies keep their cancel keys: without it the proxy logs "cancellation handler is not available" and
+  # drops every CancelRequest, so an aborted query runs on to its end. Neon's own proxies share one the same way.
+  neon-redis:
+    image: redis:7.4-alpine
+    network_mode: service:neon-postgres
+    mem_limit: 64m
+    command: redis-server --bind 127.0.0.1 --port 6379 --save '' --appendonly no
+    depends_on:
+      neon-postgres:
+        condition: service_healthy
+
   neon-proxy:
     # main, pinned: a third-party image that runs in CI.
     image: ghcr.io/timowilhelm/local-neon-http-proxy@sha256:cd2ae14edf2feafbc3330492de5c80506f77274c3bd013154cdef697bdeb768a
@@ -95,8 +109,14 @@ services:
     network_mode: service:neon-postgres
     environment:
       PG_CONNECTION_STRING: postgres://postgres:postgres@localhost:6432/main # through pgbouncer
+      PG_DIRECT_CONNECTION_STRING: postgres://postgres:postgres@localhost:5432/main
     # The image's start.sh, plus the proxy's rate limiters raised: they allow ~300 connections per second per
     # endpoint, which the test suites exceed once pgbouncer makes each one cheap (5,000 requests in 5 s).
+    # Two proxies, as Caddy routes by path: /sql (HTTP) goes through pgbouncer, for the per-request connections
+    # above; /v2 (WebSocket) goes straight to Postgres, as Neon's own compute does. A WebSocket is one long session,
+    # so pgbouncer saves it nothing, and it changes what the session sees: it drops the startup `options`
+    # (DateStyle and the rest, ignore_startup_parameters), hides the backends behind its pool, and answers
+    # cancel requests itself. The second proxy takes its own TCP, management and metrics ports.
     entrypoint: # replaces the image's ./start.sh entrypoint
       - bash
       - -c
@@ -107,11 +127,37 @@ services:
           -c "CREATE SCHEMA IF NOT EXISTS neon_control_plane" \
           -c "CREATE TABLE IF NOT EXISTS neon_control_plane.endpoints (endpoint_id VARCHAR(255) PRIMARY KEY, allowed_ips VARCHAR(255))"
         ./neon-proxy -c server.pem -k server.key --auth-backend=postgres --auth-endpoint="$$PG_CONNECTION_STRING" --wss=0.0.0.0:4445 \
+          --redis-auth-type=plain --redis-plain=redis://127.0.0.1:6379 \
           --endpoint-rps-limit=1000000@1s --wake-compute-limit=1000000@1s &
-        caddy run --config ./Caddyfile --adapter caddyfile &
+        ./neon-proxy -c server.pem -k server.key --auth-backend=postgres --auth-endpoint="$$PG_DIRECT_CONNECTION_STRING" \
+          --wss=127.0.0.1:4446 --proxy=0.0.0.0:4433 --mgmt=127.0.0.1:7010 --http=127.0.0.1:7011 \
+          --redis-auth-type=plain --redis-plain=redis://127.0.0.1:6379 \
+          --endpoint-rps-limit=1000000@1s --wake-compute-limit=1000000@1s &
+        cat > /tmp/Caddyfile <<'CADDY'
+        :4444 {
+        	@ws path /v2*
+        	reverse_proxy @ws https://localhost:4446 {
+        		transport http {
+        			tls_trusted_ca_certs /app/server.pem
+        			tls_server_name db.localtest.me
+        		}
+        		header_up Host db.localtest.me:4446
+        	}
+        	reverse_proxy https://localhost:4445 {
+        		transport http {
+        			tls_trusted_ca_certs /app/server.pem
+        			tls_server_name db.localtest.me
+        		}
+        		header_up Host db.localtest.me:4445
+        	}
+        }
+        CADDY
+        caddy run --config /tmp/Caddyfile --adapter caddyfile &
         wait -n
     depends_on:
       neon-postgres:
         condition: service_healthy
       neon-pgbouncer:
+        condition: service_started
+      neon-redis:
         condition: service_started

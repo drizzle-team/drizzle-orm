@@ -56,7 +56,7 @@ class StatementNames {
 }
 const UNNAMED: Opts = { mode: 'object' };
 
-/** The result PostgresDialect reads. `command` is whatever Postgres reported ('CREATE TABLE', …); the type
+/** The result PostgresDialect reads. `command` is the command tag's first word ('CREATE' for CREATE TABLE, …); the type
  *  lists the ones Kysely inspects, as Kysely's own PostgresQueryResult does. */
 export interface KyselyQueryResult<R> {
 	command: 'UPDATE' | 'DELETE' | 'INSERT' | 'SELECT' | 'MERGE' | 'COMMIT' | 'ROLLBACK';
@@ -84,11 +84,11 @@ export class KyselyClient {
 		if (q instanceof KyselyCursor) return q._attach(this);
 		const opts = this.#names ? this.#names.opts(q) : UNNAMED;
 		const held = this.#held;
-		if (held) return held.conn.query(q, params as unknown[], opts);
+		if (held) return held.conn.execute(q, params as unknown[], opts);
 		if (NEEDS_SESSION.test(q)) {
-			return this._hold().then((h) => h.conn.query(q, params as unknown[], opts));
+			return this._hold().then((h) => h.conn.execute(q, params as unknown[], opts));
 		}
-		return this.#pool.query(q, params as unknown[], opts);
+		return this.#pool.execute(q, params as unknown[], opts);
 	}
 
 	/** Return the lease. `destroy` (Kysely passes it after a failed ROLLBACK) closes a held connection

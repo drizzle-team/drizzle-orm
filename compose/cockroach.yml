@@ -8,7 +8,7 @@ services:
       - "${DRIZZLE_PORT_COCKROACH:-26257}:26257"
       - "${DRIZZLE_PORT_COCKROACH_CONSOLE:-18080}:8080" # web console
     healthcheck:
-      test: ["CMD", "bash", "-lc", "nc -z 127.0.0.1 26257"]
+      test: ["CMD", "cockroach", "sql", "--insecure", "--host=localhost:26257", "-e", "SELECT 1"]
       interval: 2s
       timeout: 3s
       retries: 60

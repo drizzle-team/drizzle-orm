@@ -5,9 +5,7 @@ import { PgAsyncDatabase } from '~/pg-core/async/db.ts';
 import { PgDialect } from '~/pg-core/dialect.ts';
 import type { PgTransactionConfig } from '~/pg-core/session.ts';
 import type { PgTable } from '~/pg-core/table.ts';
-import type { DrizzlePgConfig } from '~/pg-core/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
 import { postgresCodecs } from './codecs.ts';
 import type {
 	PostgresBatchItem,
@@ -26,6 +24,7 @@ import type {
 } from './session.ts';
 import { PostgresSession } from './session.ts';
 import { createShapeGenerator } from './shape.ts';
+import type { DrizzlePostgresConfig } from './utils.ts';
 
 export class PostgresDatabase<
 	TRelations extends AnyRelations = EmptyRelations,
@@ -43,9 +42,9 @@ export class PostgresDatabase<
 	}
 
 	/**
-	 * Runs multiple queries at once in transaction
+	 * Runs multiple queries at once in a transaction, in one round trip
 	 *
-	 * Failing query will throw, stop remaining queries and roll back entire batch
+	 * A failing query throws, stops the remaining queries and rolls back the entire batch
 	 *
 	 * Takes query builders, prepared queries, and prepared queries with bound placeholder values. Prepared items
 	 * run under their statement name, so they are parsed once per connection:
@@ -61,6 +60,8 @@ export class PostgresDatabase<
 	 * ```
 	 *
 	 * With `metrics` on, the response also carries the driver's telemetry for the batch as `response.metrics`.
+	 *
+	 * Inside `db.transaction`, use `tx.batch`: it runs in a savepoint on the transaction's connection
 	 */
 	async batch<U extends PostgresBatchItem, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -78,11 +79,10 @@ export class PostgresDatabase<
 	}
 
 	/**
-	 * Pipelines queries back-to-back on a single pooled connection, without a transaction
+	 * Pipelines queries back-to-back on a single connection (one of the pool's when `db` is on a pool), without a transaction
 	 *
-	 * Never throws because of a failing query
-	 *
-	 * Failing query does not stop or roll back the others
+	 * Never throws because of a failing query: one outcome per query, in input order. A failing query does not stop or
+	 * roll back the others
 	 *
 	 * Takes the same items as `batch`:
 	 *
@@ -96,6 +96,8 @@ export class PostgresDatabase<
 	 * ]);
 	 * // each is `{ status: 'fulfilled', value }` or `{ status: 'rejected', reason }`
 	 * ```
+	 *
+	 * Not available in transactions
 	 */
 	async pipeline<U extends PostgresBatchItem, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -106,9 +108,8 @@ export class PostgresDatabase<
 	/**
 	 * Runs queries concurrently, fanned out across pooled connections, without a transaction
 	 *
-	 * Never throws because of a failing query
-	 *
-	 * Failing query does not stop or roll back the others
+	 * Never throws because of a failing query: one outcome per query, in input order. A failing query does not stop or
+	 * roll back the others
 	 *
 	 * Takes the same items as `batch`:
 	 *
@@ -122,6 +123,8 @@ export class PostgresDatabase<
 	 * ]);
 	 * // each is `{ status: 'fulfilled', value }` or `{ status: 'rejected', reason }`
 	 * ```
+	 *
+	 * Only supported on connection pools: on a single connection it throws. Not available in transactions
 	 */
 	async parallel<U extends PostgresBatchItem, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -184,14 +187,13 @@ export function construct<
 	TClient extends PostgresClient = PostgresClient,
 >(
 	client: TClient,
-	config: DrizzlePgConfig<TRelations> = {},
+	config: DrizzlePostgresConfig<TRelations> = {},
 ): PostgresDatabase<TRelations> & {
 	$client: PostgresClient extends TClient ? Pool : TClient;
 } {
 	const codecs = config.codecs ?? postgresCodecs;
 	const dialect = new PgDialect({
 		codecs,
-		useJitMappers: jitCompatCheck(config.jit),
 		shapeGenerator: createShapeGenerator(codecs),
 	});
 	let logger;

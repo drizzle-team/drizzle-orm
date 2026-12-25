@@ -1,7 +1,7 @@
 // Date/timestamp text that isn't ISO (another DateStyle) throws a clear error on every text path (jit and
 // interpreted scalars, array elements, :ms targets) instead of decoding to an Invalid Date. ±infinity is
 // still an Invalid Date, and a :string target still returns the text. The live server side (startup
-// DateStyle, SET datestyle mid-session, Neon HTTP) is test/integration/datestyle.test.ts.
+// DateStyle, SET datestyle mid-session, Neon HTTP) is 'datestyle' in test/common/index.ts.
 import { describe, expect, test } from 'bun:test';
 import { styleStartupParams, viaNeonProxy } from '../../src/connection.ts';
 import { buildDecoders, type CodegenCol, tagArrayCol } from '../../src/decode.ts';
@@ -95,6 +95,20 @@ describe('startup style parameters', () => {
 		});
 		expect(styleStartupParams('endpoint=ep-x', false, true)).toEqual({
 			options: 'endpoint=ep-x -c DateStyle=ISO -c IntervalStyle=postgres',
+		});
+	});
+
+	test("the session timeouts are startup parameters, and -c settings through Neon's proxy", () => {
+		const settings = { statement_timeout: '4500', idle_in_transaction_session_timeout: undefined };
+		expect(styleStartupParams(undefined, false, false, settings)).toEqual({
+			options: undefined,
+			DateStyle: 'ISO',
+			IntervalStyle: 'postgres',
+			statement_timeout: '4500',
+			idle_in_transaction_session_timeout: undefined,
+		});
+		expect(styleStartupParams('-c search_path=x', false, true, settings)).toEqual({
+			options: '-c search_path=x -c DateStyle=ISO -c IntervalStyle=postgres -c statement_timeout=4500',
 		});
 	});
 

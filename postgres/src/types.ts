@@ -23,6 +23,10 @@ export interface PostgresSocket {
 	/** The IP address of the peer. If a transport opened the socket, a cancel request dials it; see
 	 *  `TransportTarget.address`. */
 	readonly remoteAddress?: string;
+	/** The server runs in this process (PGlite). The driver then sets no server-side session timeout: one that
+	 *  fires ends the only backend there is, and the guard it gives against a frozen client process is moot when
+	 *  the server is frozen with it. */
+	readonly inProcess?: boolean;
 }
 
 /** How a connection dials the server and cancels a running query. `connect` resolves to a connected,
@@ -52,12 +56,14 @@ export type TransportTarget = Pick<NormalizedConfig, 'host' | 'port' | 'path' | 
 	address?: string;
 };
 import type { NormalizedConfig } from './connection.ts';
+import type { JsonBigints } from './decode.ts';
+import type { RawParams } from './encode.ts';
+import type { LazyQuery } from './lazy-query.ts';
 import type { Plugin, QueryMetrics } from './plugin.ts';
 import type { ShapeMapper } from './shape.ts';
-import type { ParamType, ShapeSpec } from './spec.ts';
+import type { ParamType, ShapeEntries, ShapeOf, ShapeSpec } from './spec.ts';
 
-/** Row-shape of a query result. */
-/** 'wire' returns the statement's raw backend messages (Uint8Array[]) — the answer to "what did this
+/** Row-shape of a query result. 'wire' returns the statement's raw backend messages (Uint8Array[]) — the answer to "what did this
  *  statement return": {T,D,C,E,I} with framing intact, protocol acks (1/2/3/t), the nondeterministic
  *  'n', and connection-level events (Z/S/N/A/K) excluded. Entries are CONTIGUOUS RUNS of messages
  *  (concatenate for the stream) — entry count scales with socket chunks, never with rows. Resolves
@@ -77,10 +83,16 @@ export interface Field {
 	format: number;
 }
 
-export interface QueryResult<Row = unknown[]> {
+export interface QueryResult<Row = unknown> {
+	/** The result rows, in the form `mode` asks for. */
 	rows: Row[];
+	/** The result's column names, in order. Empty for a statement that returns no columns. */
 	columns: string[];
+	/** The row count from the command tag (`INSERT 0 3` -> 3); without one in the tag, the number of rows returned,
+	 *  else `null`. */
 	rowCount: number | null;
+	/** The command tag's first word (`'SELECT'`, `'INSERT'`, `'CREATE'` for `CREATE TABLE`…), or `null` when the
+	 *  server sent none (an empty query). */
 	command: string | null;
 	/** Per-query timings + sizes, present only when the query opted in with `{ metrics: true }`. */
 	metrics?: QueryMetrics;
@@ -116,27 +128,75 @@ export interface QueryDebug {
 	retriedErrors?: string[];
 }
 
-export interface ConnectConfig {
+// Re-declared to avoid emitting type as direct import from `tls` instead of `node:tls`
+export interface TlsOptions extends tls.ConnectionOptions {}
+
+/** The decode settings every entry takes, wire and stateless alike */
+export interface DecodeConfig {
+	/** Row-decode strategy for 'array'/'object' modes: 'jit' compiles a per-shape mapper with new Function
+	 *  (fastest, needs eval — Node/Bun/Deno); 'interpreted' resolves per-column decoders and loops (no eval —
+	 *  CSP / Cloudflare Workers); 'auto' (default) uses jit where eval is available, else interpreted. */
+	decode?: 'auto' | 'jit' | 'interpreted';
+	/** How date/timestamp/timestamptz columns decode by default: 'date' (default) = a JS Date (like
+	 *  pg/postgres.js); 'string' = the exact PG text, lossless (keeps µs, BC eras, 5-digit years, and
+	 *  infinity, none of which a JS Date can hold). Per-column `:string`/`:date`/`:ms` targets in a
+	 *  shape/queryTyped always override this. Note: Date is millisecond-precision. */
+	temporal?: 'date' | 'string';
+	/** How int8 (bigint) columns and int8[] elements decode by default: 'bigint' (default) = a JS BigInt,
+	 *  exact; 'string' = the exact digits, JSON-serialisable (what pg and postgres.js return); 'number' =
+	 *  a JS number, lossy above 2^53. Per-column targets in a shape/queryTyped always override this. */
+	int8?: 'bigint' | 'string' | 'number';
+	/** Decode every column to the exact text Postgres sent (a string, or null for NULL): no number,
+	 *  Date, JSON or array parsing, and on the wire entries no binary formats on prepared re-executions. For
+	 *  layers that run their own decoding on server text, such as `@drizzle-team/postgres/compat-prisma8`. A
+	 *  column with a target from a shape keeps it. */
+	textValues?: boolean;
+	/** Per-OID decoder overrides for the parsed ('array'/'object') modes. */
+	types?: Record<number, Decoder>;
+	/** How to decode integers inside ANY json/jsonb value that exceed 2^53 (which plain
+	 *  JSON.parse silently truncates). 'number' (default) = plain JSON.parse; 'string' /
+	 *  'bigint' = auto-preserve oversized integers as their exact string / BigInt, via the
+	 *  native JSON source-text reviver. Order-independent (works for jsonb). For a known
+	 *  shape, Json()/JsonArray() is faster — this is the zero-declaration safety net. */
+	jsonBigints?: JsonBigints;
+}
+
+export interface ConnectConfig extends DecodeConfig {
 	/** A `postgres://user:pass@host:port/db?sslmode=…` connection string. Its values are used as defaults;
 	 *  any explicit field below overrides the matching part of the URL. Also accepted as `connect(url)` /
-	 *  `createPool(url)`. Supports the sslmode/application_name/connect_timeout params + unix `?host=/path`. */
+	 *  `createPool(url)`. Supports the `sslmode`/`application_name`/`connect_timeout`/`options`/`channel_binding`/
+	 *  `pooler`/`pgbouncer`/`prepare` params, plus a unix-socket `?host=/path`. */
 	url?: string;
+	/** Alias for `url`. Setting both throws. */
+	connectionString?: string;
+	/** Default: `PGHOST`, else `'localhost'`. */
 	host?: string;
+	/** Default: `PGPORT`, else 5432. */
 	port?: number;
+	/** Default: `PGUSER`, else the OS user (`USER`/`USERNAME`/`LOGNAME`), else `'postgres'`. */
 	user?: string;
+	/** Default: `PGPASSWORD`, else none. */
 	password?: string;
+	/** Default: `PGDATABASE`, else the user name. */
 	database?: string;
-	/** `true`/`'require'` = encrypt (no CA verification); object = passed to tls.connect. */
-	ssl?: boolean | 'require' | 'verify-ca' | 'verify-full' | 'disable' | tls.ConnectionOptions;
+	/** TLS: `true`/`'require'` encrypt without verifying the server certificate; `'verify-ca'` verifies the chain but
+	 *  not the host name; `'verify-full'` verifies both; an object goes to `tls.connect` (verifying by default);
+	 *  `false`/`'disable'`/omitted connect in plaintext. The cf and deno entries can't skip verification: their
+	 *  runtimes verify whenever TLS is on. */
+	ssl?: boolean | 'require' | 'verify-ca' | 'verify-full' | 'disable' | TlsOptions;
+	/** Reported as `application_name` (default `'drizzle-postgres'`). */
 	applicationName?: string;
+	/** Fail a connection attempt that hasn't finished startup and auth in this many ms (default 30000). */
 	connectTimeout?: number;
 	/** Command-line options sent IN THE STARTUP PACKET (e.g. '-c search_path=app -c lock_timeout=2s'),
 	 *  like node-postgres' `options`. Server-applied at connection time, so `RESET ALL` RESTORES these
 	 *  values instead of wiping them — the fail-safe property session-level set_config lacks. */
 	options?: string;
-	/** Per-session statement_timeout in ms, sent as a startup parameter (survives RESET ALL). */
+	/** Per-session statement_timeout in ms, sent at startup (survives RESET ALL): as a startup parameter, or in
+	 *  `options` through Neon's proxy. A pooler that refuses startup settings (Neon's `-pooler` endpoints refuse
+	 *  them with 08P01) rejects the connection instead of dropping the timeout. */
 	statementTimeout?: number;
-	/** Per-session idle_in_transaction_session_timeout in ms, sent as a startup parameter. */
+	/** Per-session idle_in_transaction_session_timeout in ms, sent at startup like `statementTimeout`. */
 	idleInTransactionSessionTimeout?: number;
 	/** SCRAM channel-binding stance (URL `?channel_binding=`), libpq semantics. On the node TLS
 	 *  transport Drizzle Postgres speaks SCRAM-SHA-256-PLUS with RFC 5929 tls-server-end-point — under
@@ -161,37 +221,11 @@ export interface ConnectConfig {
 	/** Connect via a unix-domain socket at this path (e.g. /tmp/.s.PGSQL.5432) instead of
 	 *  host/port TCP — lower latency / higher throughput on the same machine; SSL is skipped. */
 	path?: string;
-	/** Row-decode strategy for 'array'/'object' modes: 'jit' compiles a per-shape mapper with new Function
-	 *  (fastest, needs eval — Node/Bun/Deno); 'interpreted' resolves per-column decoders and loops (no eval —
-	 *  CSP / Cloudflare Workers); 'auto' (default) uses jit where eval is available, else interpreted. */
-	decode?: 'auto' | 'jit' | 'interpreted';
-	/** Param-encode strategy when a binary plan applies (declared `params` or prepared reuse): 'jit'
+	/** Param-encode strategy when a binary plan applies (declared `paramTypes` or prepared reuse): 'jit'
 	 *  compiles a per-statement Bind+Execute+Sync encoder with new Function (fastest, needs eval); 'interpreted'
 	 *  uses the generic write-through plan (no eval — CSP / Cloudflare Workers); 'auto' (default) uses jit where
 	 *  eval is available, else interpreted. Byte-identical output either way; this only trades compile for speed. */
 	encode?: 'auto' | 'jit' | 'interpreted';
-	/** How date/timestamp/timestamptz columns decode by default: 'date' (default) = a JS Date (like
-	 *  pg/postgres.js); 'string' = the exact PG text, lossless (keeps µs, BC eras, 5-digit years, and
-	 *  infinity, none of which a JS Date can hold). Per-column `:string`/`:date`/`:ms` targets in a
-	 *  shape/queryTyped always override this. Note: Date is millisecond-precision. */
-	temporal?: 'date' | 'string';
-	/** How int8 (bigint) columns and int8[] elements decode by default: 'bigint' (default) = a JS BigInt,
-	 *  exact; 'string' = the exact digits, JSON-serialisable (what pg and postgres.js return); 'number' =
-	 *  a JS number, lossy above 2^53. Per-column targets in a shape/queryTyped always override this. */
-	int8?: 'bigint' | 'string' | 'number';
-	/** Decode every column to the exact text Postgres sent (a string, or null for NULL): no number,
-	 *  Date, JSON or array parsing, and no binary formats on prepared re-executions. For layers that run
-	 *  their own decoding on server text, such as `@drizzle-team/postgres/compat-prisma8`. A column with a
-	 *  target from a shape keeps it. */
-	textValues?: boolean;
-	/** Per-OID decoder overrides for the parsed ('array'/'object') modes. */
-	types?: Record<number, Decoder>;
-	/** How to decode integers inside ANY json/jsonb value that exceed 2^53 (which plain
-	 *  JSON.parse silently truncates). 'number' (default) = plain JSON.parse; 'string' /
-	 *  'bigint' = auto-preserve oversized integers as their exact string / BigInt, via the
-	 *  native JSON source-text reviver. Order-independent (works for jsonb). For a known
-	 *  shape, Json()/JsonArray() is faster — this is the zero-declaration safety net. */
-	jsonBigints?: 'number' | 'string' | 'bigint';
 	/** Use server-side NAMED prepared statements for `{ name }` queries and the reused-chunks builder.
 	 *  Set `false` behind a transaction-mode pooler (PgBouncer/Supavisor) where a named statement prepared
 	 *  on one backend may not exist on the next — every query then goes unnamed (Parse+Bind+Execute).
@@ -208,11 +242,12 @@ export interface ConnectConfig {
 	 *  and `pipeline` default to off, and a connection whose query was canceled is closed. A connection
 	 *  string can carry it as `?pooler=true`, or as `?pgbouncer=true`, the flag Prisma and Supabase use. */
 	pooler?: boolean;
-	/** Encode params in BINARY wire format for the fast types (int2/int4/int8, float8, bool,
-	 *  timestamp/timestamptz) when a named prepared statement is REUSED — the param OIDs are then
-	 *  known from the first round trip's ParameterDescription. A value whose JS type/range doesn't
-	 *  match its column falls back to text for that one value, so server semantics (including
-	 *  out-of-range errors) are unchanged. First executions always go out text. Default: on. */
+	/** Encode params in BINARY wire format for the fast types (bool, int2/int4/int8, float8, timestamp/timestamptz,
+	 *  json/jsonb, and arrays of bool, int2/int4/int8, float8, text/varchar, timestamp/timestamptz) once their
+	 *  types are known: from the query's declared `paramTypes` (first execution too, named or not), or, on a named
+	 *  statement's reuse, from the server's ParameterDescription. A value whose JS type/range doesn't match its
+	 *  column falls back to text for that one value, so server semantics (including out-of-range errors) are
+	 *  unchanged. Other params go out as text. Default: on. */
 	binaryParams?: boolean;
 	/** Pipeline independent queries on one connection: keep several in flight instead of waiting a round
 	 *  trip between each (N concurrently issued queries, e.g. `Promise.all`, take ~1 round trip). Results
@@ -232,8 +267,9 @@ export interface ConnectConfig {
 	 *  (`pool.query`, `pool.execute`) share connections instead of checking one out each; `false` turns
 	 *  that off too. */
 	pipeline?: boolean | { depth?: number | 'auto'; flush?: 'sync' | 'microtask' };
-	/** Auto-reconnect this connection after an unexpected drop (default off). Object
-	 *  tunes backoff (baseMs/maxMs) and maxRetries (null/omitted = retry forever). */
+	/** Auto-reconnect this connection after an unexpected drop (default off). The query in flight rejects (it is
+	 *  never replayed). The object tunes the backoff (`baseMs` 100, `maxMs` 5000 by default) and `maxRetries`
+	 *  (null/omitted = retry forever). A pool has its own `reconnect` (see PoolConfig). */
 	reconnect?: boolean | { baseMs?: number; maxMs?: number; maxRetries?: number };
 	/** Custom transport: return an already-connected duplex stream (bypasses net.connect
 	 *  and SSL). Enables unix sockets, alternative runtimes, and in-process testing.
@@ -246,8 +282,9 @@ export interface ConnectConfig {
 	 *  node's own TLSSocket already does, so `tls.connect({ socket })` works as-is.
 	 *  Without one of those, binding is impossible and `'require'` is refused at auth. */
 	socket?: () => PostgresSocket | Promise<PostgresSocket>;
-	/** Dials and cancels with this transport instead of the one that the Node entry registers for the
-	 *  whole process. A `socket` still takes precedence for dialing. */
+	/** Dials and cancels with this transport instead of the runtime entry's own (`@drizzle-team/postgres`, `/node`,
+	 *  `/cf`, `/deno`). `/core` has none, so its connections need this or a `socket`. A `socket` still takes
+	 *  precedence for dialing. */
 	transport?: Transport;
 	/** Telemetry/observability plugins (e.g. otel()/sentry() from '@drizzle-team/postgres/telemetry'). They subscribe
 	 *  to query + connection lifecycle hooks; enabling any plugin turns on per-query timing capture. */
@@ -290,7 +327,51 @@ export type BatchRunOptions = BatchOptions & {
 };
 
 /** The results of `pool.batch`, in input order. With `metrics` on, `metrics` holds the batch's telemetry. */
-export type BatchResult = QueryResult<never>[] & { metrics?: BatchMetrics };
+export type BatchResult = QueryResult<unknown>[] & { metrics?: BatchMetrics };
+
+/** A statement of `batch`, `pipeline` and `parallel` in object form: what `query(sql, params, options)` takes, in one
+ *  object. It runs as the lazy query of those arguments would, and costs no lazy query. */
+export interface BatchStatement {
+	sql: string;
+	params?: QueryParams;
+	/** As in query options; any mode but `'wire'`. */
+	mode?: 'array' | 'object' | 'buffer' | 'raw';
+	shape?: ShapeSpec | ShapeMapper;
+	paramTypes?: readonly ParamType[];
+	name?: string;
+	binary?: QueryOptions['binary'];
+	debug?: boolean;
+	metrics?: QueryOptions['metrics'];
+}
+
+/** A query that `batch`, `pipeline` and `parallel` take: a lazy query of any mode but `'wire'`, or a statement in
+ *  object form. */
+export type BatchQuery = LazyQuery<QueryResult<unknown>> | BatchStatement;
+
+/** The result of a `batch`, `pipeline` or `parallel` element: a lazy query's own, or an object's by its `mode` and
+ *  `shape`, as `query()` types them. drizzle-orm bundles a copy of these declarations, and a Pool of one copy is
+ *  identical to a Pool of the other only while nothing here reads `E` where a conditional narrowed it (an `infer`, or
+ *  `E['mode']` in a true branch, is the copy's own): the mode and shape are read in a false branch, and typed apart. */
+export type ElementResult<E> = E extends PromiseLike<unknown> ? Awaited<E>
+	: StatementResult<E[Extract<'mode', keyof E>], E[Extract<'shape', keyof E>]>;
+// `M`, `S`: the statement's `mode` and `shape`, `never` where it has none. Not distributive: a union of modes, or a mode
+// or shape that may be there or not, types its rows `unknown`, as `query()` does.
+type StatementResult<M, S> = [M] extends [never] ? ([S] extends [never] ? QueryResult<unknown[]>
+		: undefined extends S ? QueryResult<unknown>
+		: QueryResult<Record<string, unknown>>)
+	: [M] extends ['object'] ? QueryResult<Record<string, unknown>>
+	: [M] extends ['array'] ? QueryResult<unknown[]>
+	: [M] extends ['buffer'] ? QueryResult<(Buffer | null)[]>
+	: [M] extends ['raw'] ? QueryResult<Buffer>
+	: QueryResult<unknown>;
+/** The results of `batch(queries)`, each typed as its query's, in input order. */
+export type BatchResults<Q extends readonly unknown[]> = {
+	-readonly [K in keyof Q]: ElementResult<Q[K]>;
+};
+/** The outcomes of `pipeline(queries)` and `parallel(queries)`, each typed as its query's, in input order. */
+export type SettledResults<Q extends readonly unknown[]> = {
+	-readonly [K in keyof Q]: PromiseSettledResult<ElementResult<Q[K]>>;
+};
 
 /** Telemetry of one `pool.batch` call. It covers that call alone: the batch holds its connection the
  *  whole time, so nothing else's traffic is counted. */
@@ -325,7 +406,53 @@ export interface BatchMetrics {
  *  and the code that reads it must apply a default. */
 export interface ConnectionTypeConfig {
 	pooled: boolean;
+	/** `true`: the connection a `transaction()` callback is given (`TransactionConnection`). Its types leave out
+	 *  what needs a transaction of its own: `pipeline()`, transaction settings and batch options (a nested
+	 *  transaction or batch runs in a savepoint), `snapshot` and `atomic: false`. */
+	transaction?: boolean;
+	/** `true`: a connection to an in-process PGlite (`@drizzle-team/postgres/pglite`). Its types leave out what one
+	 *  in-process session can't do: `snapshot` (no second session to export one from), and COPY FROM STDIN
+	 *  (`copyFrom()`, `copyMany()`), as PGlite takes no COPY data over its wire protocol. */
+	inProcess?: boolean;
 }
+
+/** `Outside` on a connection, `Inside` on a transaction's (`TransactionConnection`): what a transaction's connection
+ *  can't take, which needs a transaction of its own, is `never` there. */
+export type OutsideTransaction<Config extends ConnectionTypeConfig, Outside, Inside = never> =
+	Config['transaction'] extends true ? Inside : Outside;
+
+/** `Server` on a connection to a server, `InProcess` on one to an in-process PGlite: what one in-process session
+ *  can't do is `never` there. */
+export type OnServer<Config extends Pick<ConnectionTypeConfig, 'inProcess'>, Server, InProcess = never> =
+	Config['inProcess'] extends true ? InProcess : Server;
+
+/** `snapshot` as a query of a connection of this kind takes it: a snapshot pins a transaction of its own, so a
+ *  transaction's connection takes none, and an in-process PGlite has no other session to export one from. */
+export type SnapshotOption<Config extends ConnectionTypeConfig> = OutsideTransaction<
+	Config,
+	OnServer<Config, Pick<QueryOptions, 'snapshot'>, {
+		/** PGlite runs one session: there is no other transaction to export a snapshot from. */
+		snapshot?: never;
+	}>,
+	{
+		/** A snapshot needs a fresh transaction: query outside the transaction. */
+		snapshot?: never;
+	}
+>;
+
+/** `TxOptions` as a connection of this kind takes them: no `snapshot` on an in-process PGlite. */
+export type TxSettings<Config extends Pick<ConnectionTypeConfig, 'inProcess'>> = OnServer<
+	Config,
+	TxOptions,
+	Exclude<TxOptions, { snapshot: string }>
+>;
+
+/** `BatchRunOptions` as a connection of this kind takes them: no `snapshot` on an in-process PGlite. */
+export type BatchSettings<Config extends Pick<ConnectionTypeConfig, 'inProcess'>> = OnServer<
+	Config,
+	BatchRunOptions,
+	Exclude<BatchRunOptions, { snapshot: string }>
+>;
 
 /** `timeout` and `signal` as a connection of this kind accepts them. */
 export type CancelOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> = Config['pooled'] extends false
@@ -337,6 +464,78 @@ export type CancelOptions<Config extends ConnectionTypeConfig = ConnectionTypeCo
 	}
 	: Pick<QueryOptions, 'timeout' | 'signal'>;
 
+/** `timeout`, `signal` and `cancel` as a query of a connection of this kind accepts them: a connection from `connect()`
+ *  cannot send a CancelRequest, so it takes `timeout` and `signal` only with `cancel: false`. */
+export type QueryCancelOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> = Config['pooled'] extends
+	false ? {
+		/** Canceling a query needs a pooled connection: create it with `createPool`, or pass `cancel: false`. */
+		timeout?: never;
+		/** Canceling a query needs a pooled connection: create it with `createPool`, or pass `cancel: false`. */
+		signal?: never;
+		cancel?: boolean;
+	} | (Pick<QueryOptions, 'timeout' | 'signal'> & { cancel: false })
+	: Pick<QueryOptions, 'timeout' | 'signal' | 'cancel'>;
+
+/** A query's params: values to encode, or pre-encoded Bind values. */
+export type QueryParams = readonly unknown[] | RawParams;
+
+/** What `query()` / `execute()` take after the SQL text, with options `O`: params then options, or the options alone,
+ *  which hold the params as `params`. */
+export type QueryArgs<O, P = QueryParams> = [params?: P, options?: O] | [options: O & { params?: P }];
+/** The same, with the options given: their `mode` or `shape` types the rows. */
+export type QueryArgsWith<O, P = QueryParams> = [params: P | undefined, options: O] | [options: O & { params?: P }];
+
+/** The options every result mode of `query()` / `execute()` takes. */
+type BaseQueryOptions<Config extends ConnectionTypeConfig> =
+	& Pick<QueryOptions, 'name' | 'paramTypes' | 'metrics' | 'trace'>
+	& SnapshotOption<Config>
+	& QueryCancelOptions<Config>;
+
+/** Options of a query with a declared `shape`, which types its rows as objects. */
+export type ShapeQueryOptions<K extends string, Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& { shape: ShapeOf<K> | ShapeEntries | ShapeMapper; mode?: 'object'; debug?: boolean };
+/** Options of a query whose rows are arrays (the default). A `shape` without a `mode` decodes rows to objects, so with
+ *  a shape the rows are arrays only by `mode: 'array'`. */
+export type ArrayQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& Pick<QueryOptions, 'binary' | 'debug'>
+	& ({ mode?: 'array'; shape?: undefined } | { mode: 'array'; shape?: ShapeSpec | ShapeMapper });
+/** Options of a query whose rows are objects. */
+export type ObjectQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& Pick<QueryOptions, 'shape' | 'binary' | 'debug'>
+	& { mode: 'object' };
+/** Options of a `'wire'` query: the statement's raw backend messages ({T,D,C,E,I}, framing intact) as contiguous runs.
+ *  Concatenate the entries for the byte stream; the entry count follows socket chunks, not rows. It resolves even
+ *  when the statement failed (the E frame is data): only connection-level failures reject. Nothing is decoded, so
+ *  it takes no `shape`, `binary` or `debug`. */
+export type WireQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& { mode: 'wire' };
+/** Options of a query whose rows are arrays of undecoded column bytes. */
+export type BufferQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& Pick<QueryOptions, 'binary' | 'debug'>
+	& { mode: 'buffer' };
+/** Options of a query whose rows are each row's undecoded DataRow bytes. */
+export type RawQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& Pick<QueryOptions, 'binary' | 'debug'>
+	& { mode: 'raw' };
+/** Options of a query whose `mode` is only known as `'array' | 'object'`: its rows are `unknown`. */
+export type DecodedQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& Pick<QueryOptions, 'shape' | 'binary' | 'debug'>
+	& { mode?: 'array' | 'object' };
+/** Options of a query whose `mode` is only known as a wider union, or as `ResultMode`. It takes no `shape` or `binary`,
+ *  which `'wire'` rejects. */
+export type AnyQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& Pick<QueryOptions, 'debug' | 'mode'>;
+/** The result of a query whose `mode` may be `'wire'`. */
+export type AnyQueryResult = QueryResult<unknown> | Uint8Array[];
+
 export interface QueryOptions {
 	/** Reuse a server-side prepared statement under this name (parse once, bind many). */
 	name?: string;
@@ -345,6 +544,8 @@ export interface QueryOptions {
 	 *  snapshot …; <query>; commit` — all pipelined into a single round trip. Rejects if the
 	 *  connection is already inside a transaction. The exporting transaction must still be open. */
 	snapshot?: string;
+	/** Row form: 'array' (default without a shape), 'object' (default with one), 'buffer' (raw cells), 'raw' (DataRow
+	 *  bodies) or 'wire' (the backend messages as bytes). */
 	mode?: ResultMode;
 	/** Declare the param types upfront — the input-side mirror of `shape`. Aliases ('int8',
 	 *  'timestamptz'), array forms ('int8[]', 'text[]'), or raw OIDs. Sent in Parse — pinning the
@@ -352,10 +553,12 @@ export interface QueryOptions {
 	 *  unnest batch path) encode BINARY from the FIRST execution, no ParameterDescription round
 	 *  trip needed. Works for unnamed statements too (transaction-pooler safe). Pass a stable
 	 *  array (module-scope constant) — resolution + plans are cached by array identity. */
-	params?: readonly ParamType[];
+	paramTypes?: readonly ParamType[];
 	/** Decode this query's result with a declared column shape (a `ShapeSpec` object, or a `Shape()` mapper —
-	 *  its `$cols` are reused). Enables typed/binary decode via the same cached jit/interpreted mapper the
-	 *  driver uses for every query; columns marked `format:'binary'` request the binary wire format. */
+	 *  its `$cols` are reused). Positional: entry i describes result column i, and its key names the row's field;
+	 *  `'unknown'` takes a column's type from the result. A declared type that differs from the column's converts
+	 *  where the value fits and throws where it doesn't. Implies `mode: 'object'` unless `mode` says otherwise.
+	 *  Types the driver reads faster in binary request the binary wire format. */
 	shape?: ShapeSpec | ShapeMapper;
 	/** Force the BINARY result wire format for EVERY column (manual/testing lever — the shape path picks
 	 *  binary per-column automatically). Decodes via each column's binary decoder from the RowDescription
@@ -384,23 +587,38 @@ export interface QueryOptions {
 	 *  queries. Where the pool doesn't share connections, the query gets one to itself anyway, and is then
 	 *  canceled on the server as without this option. */
 	cancel?: boolean;
-	/** Repropagate error to preserve link to original call stack */
+	/** Repropagate error to preserve link to original call stack. The link goes through the caller's `await` on
+	 *  the statement's promise: `await execute(...)` keeps it, while awaiting a lazy `query(...)` runs the statement
+	 *  from its `then`, which drops the caller. */
 	trace?: boolean;
 }
 
-export interface StreamOptions extends QueryOptions {
+/** Options for `stream()`: the query options that apply to rows as they arrive. `metrics` and `debug` ride on a
+ *  query's result, which a stream doesn't have, and 'wire' mode returns frames, not rows: a stream takes none of them. */
+export interface StreamOptions extends Omit<QueryOptions, 'metrics' | 'debug' | 'mode'> {
+	/** Row form: 'array' (default without a shape), 'object' (default with one), 'buffer' (each cell's raw bytes) or
+	 *  'raw' (each row as a DataRow body). */
+	mode?: Exclude<ResultMode, 'wire'>;
 	/** Rows buffered before the socket is paused for backpressure (default 200). */
 	highWaterMark?: number;
 }
+/** `stream()`'s options on a connection typed by `Config`: a snapshot only outside a transaction, and `timeout` / `signal`
+ *  only where a CancelRequest can be sent. */
+export type ConnectionStreamOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& Omit<StreamOptions, 'snapshot'>
+	& SnapshotOption<Config>
+	& QueryCancelOptions<Config>;
 
 export interface PoolConfig extends ConnectConfig {
+	/** The most connections the pool opens (default 10). */
 	max?: number;
 	/** Close a connection that has sat idle in the pool for this many ms (0/omitted = never evict).
 	 *  Also surfaced as `pool.options.idleTimeoutMillis` + a `'release'` event so Vercel's
 	 *  attachDatabasePool() can keep the function instance alive long enough to drain idle connections. */
 	idleTimeoutMillis?: number;
-	/** Single-flight reconnect on connection failure. `false` disables it (fail fast).
-	 *  Object tunes backoff (baseMs/maxMs) and how long an acquire waits for recovery.
+	/** Single-flight reconnect on connection failure (default on). `false` disables it (fail fast).
+	 *  The object tunes the backoff (`baseMs` 50, `maxMs` 2000 by default) and how long an acquire waits for
+	 *  recovery (`acquireTimeoutMs`, default 30000).
 	 *  `probeConnectTimeoutMs` bounds ONE probe attempt (default min(5s, acquireTimeoutMs/2), capped
 	 *  by connectTimeout): it must stay well under `acquireTimeoutMs`, or a single stalled attempt
 	 *  outlives every waiter and the breaker never re-evaluates. */
@@ -416,3 +634,22 @@ export interface PoolConfig extends ConnectConfig {
 	 *  backstop. Purely additive: it only ever rejects a call that was already a bug. */
 	txGuard?: boolean;
 }
+
+/** The result modes of an HTTP entry (`http`, `neon-http`, `aurora`): every mode but `'wire'`. */
+export type HttpResultMode = Exclude<ResultMode, 'wire'>;
+/** Options of an HTTP entry's query with a declared `shape`, over its request options `B`: rows are objects. */
+export type HttpShapeOptions<B, K extends string = string> =
+	& B
+	& { shape: ShapeOf<K> | ShapeEntries | ShapeMapper; mode?: 'object' };
+/** Options of an HTTP entry's query whose rows are arrays (the default). With a `shape`, only by `mode: 'array'`. */
+export type HttpArrayOptions<B> =
+	& B
+	& ({ mode?: 'array'; shape?: undefined } | { mode: 'array'; shape?: ShapeSpec | ShapeMapper });
+/** Options of an HTTP entry's query whose rows are objects. */
+export type HttpObjectOptions<B> = B & { mode: 'object'; shape?: ShapeSpec | ShapeMapper };
+/** Options of an HTTP entry's query whose rows are arrays of undecoded column bytes. */
+export type HttpBufferOptions<B> = B & { mode: 'buffer'; shape?: undefined };
+/** Options of an HTTP entry's query whose rows are each row's undecoded DataRow bytes. */
+export type HttpRawOptions<B> = B & { mode: 'raw'; shape?: undefined };
+/** Options of an HTTP entry's query whose `mode` is only known as a union: its rows are `unknown`. */
+export type HttpAnyOptions<B> = B & { mode?: HttpResultMode; shape?: ShapeSpec | ShapeMapper };

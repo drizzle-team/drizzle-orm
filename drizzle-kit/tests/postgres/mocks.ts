@@ -32,7 +32,6 @@ import {
 } from 'orm044/pg-core';
 import { configMigrations } from 'src/cli/validations/common';
 import type { Footprint } from 'src/commutativity/engine';
-import { normalizeDDL } from 'src/dialects/ddl-canonical';
 import type { Delta } from 'src/dialects/dialect';
 import {
 	createDDL,
@@ -42,14 +41,14 @@ import {
 	postgresToRelationsPull,
 	SchemaError,
 } from 'src/dialects/postgres/ddl';
-import { ddlDiff, ddlDiffDry } from 'src/dialects/postgres/diff';
+import { type ConcurrentlyResolver, ddlDiff, ddlDiffDry } from 'src/dialects/postgres/diff';
 import {
 	defaultFromColumn,
 	fromDrizzleSchema,
 	prepareFromSchemaFiles,
 	unwrapColumn,
 } from 'src/dialects/postgres/drizzle';
-import { applyDeltas } from 'src/dialects/postgres/reconstruct';
+import { applyDeltas } from 'src/migrations/reconstruct';
 import { mockResolver } from 'src/utils/mocks';
 import '../../src/@types/utils';
 import { connect } from '@drizzle-team/postgres/pglite';
@@ -75,15 +74,16 @@ import { DB } from 'src/utils';
 import 'zx/globals';
 import { relationsToTypeScript } from 'src/cli/commands/pull-common';
 import { EntitiesFilter, EntitiesFilterConfig } from 'src/cli/validations/common';
+import { findConflict } from 'src/commutativity/engine';
 import { extractPostgresExisting } from 'src/dialects/drizzle';
-import { footprintsOf, postgresCommutativity } from 'src/dialects/postgres/commutativity';
-import { isFootprint } from 'src/dialects/postgres/snapshot';
+import { footprintsOf } from 'src/dialects/postgres/commutativity';
 import { upToV8 } from 'src/dialects/postgres/versions';
 import { prepareEntityFilter } from 'src/dialects/pull-utils';
 import { diff as legacyDiff } from 'src/legacy/postgres-v7/pgDiff';
 import { serializePg } from 'src/legacy/postgres-v7/serializer';
+import { isFootprint } from 'src/migrations/delta-format';
 import { loadModule } from 'src/utils/utils-node';
-import { tsc } from 'tests/utils';
+import { expectDeltasRebuildState, tsc } from 'tests/utils';
 import { expect } from 'vitest';
 
 const tmpDir = 'tests/postgres/tmp';
@@ -164,13 +164,6 @@ export const drizzleToDDL = (
 
 export const apply = (base: PostgresDDL, deltas: Delta[]) => applyDeltas(base.clone(), deltas);
 
-// Checks that the deltas from ddlDiff turn `parent` into `next`. ddlDiff mutates both of its states, so
-// `parent` must be a copy taken before the call.
-const expectDeltasRebuildState = (parent: PostgresDDL, deltas: Delta[], next: PostgresDDL) => {
-	expect(normalizeDDL(apply(parent, deltas).entities.list()), 'the deltas from ddlDiff rebuild the new state')
-		.toStrictEqual(normalizeDDL(next.entities.list()));
-};
-
 // Checks the footprints in the form that a snapshot file holds, after a JSON round trip. Each one must pass the
 // snapshot validator.
 const expectValidFootprints = (footprints: Footprint[]) => {
@@ -178,11 +171,17 @@ const expectValidFootprints = (footprints: Footprint[]) => {
 	expect(stored.filter((it) => !isFootprint(it)), 'footprints that the validator rejects').toStrictEqual([]);
 };
 
+// Answers the CONCURRENTLY question as `concurrentlyResolver` does with hints: true for an index in `concurrently`, by
+// `schema.table.name` as the renames name it, false for any other
+export const mockConcurrentlyResolver = (concurrently: Set<string>): ConcurrentlyResolver => async ({ index }) =>
+	concurrently.has(`${index.schema}.${index.table}.${index.name}`);
+
 // 2 schemas -> 2 ddls -> diff
 export const diff = async (
 	left: PostgresSchema | PostgresDDL,
 	right: PostgresSchema | PostgresDDL,
 	renamesArr: string[],
+	concurrently: string[] = [],
 ) => {
 	const { ddl: ddl1, errors: err1 } = 'entities' in left && '_' in left
 		? { ddl: left as PostgresDDL, errors: [] }
@@ -198,29 +197,19 @@ export const diff = async (
 	const renames = new Set(renamesArr);
 
 	const parent = ddl1.clone();
-	const { sqlStatements, statements, groupedStatements, deltas } = await ddlDiff(
+	const { sqlStatements, statements, groupedStatements, deltas, noTransaction } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'default',
 		metadata,
+		true,
+		mockConcurrentlyResolver(new Set(concurrently)),
 	);
 	expectDeltasRebuildState(parent, deltas, ddl2);
 	const footprints = footprintsOf(groupedStatements);
 	expectValidFootprints(footprints);
-	return { sqlStatements, statements, footprints, groupedStatements, deltas, next: ddl2 };
+	return { sqlStatements, statements, footprints, groupedStatements, deltas, next: ddl2, noTransaction };
 };
 
 // init schema flush to db -> introspect db to ddl -> compare ddl with destination schema
@@ -238,6 +227,8 @@ export const push = async (config: {
 		schema?: string;
 		table?: string;
 	};
+	// The indexes to run CONCURRENTLY, by `schema.table.name`
+	concurrently?: string[];
 }) => {
 	const { db, to } = config;
 
@@ -288,21 +279,11 @@ export const push = async (config: {
 	const { sqlStatements, statements, groupedStatements, deltas } = await ddlDiff(
 		ddl1,
 		ddl2,
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
-		mockResolver(renames),
+		() => mockResolver(renames),
 		'push',
 		metadata,
+		true,
+		mockConcurrentlyResolver(new Set(config.concurrently ?? [])),
 	);
 	expectDeltasRebuildState(parent, deltas, ddl2);
 
@@ -338,19 +319,7 @@ export const push = async (config: {
 			const { sqlStatements, statements, deltas } = await ddlDiff(
 				ddl1,
 				ddl2,
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
-				mockResolver(renames),
+				() => mockResolver(renames),
 				'push',
 			);
 			expectDeltasRebuildState(parent, deltas, ddl2);
@@ -927,5 +896,5 @@ export async function conflictsFromSchema(
 	const { footprints: footprints1 } = await diff(parent.schema, child1.schema, []);
 	const { footprints: footprints2 } = await diff(parent.schema, child2.schema, []);
 
-	return postgresCommutativity.findConflict(footprints1, footprints2);
+	return findConflict(footprints1, footprints2);
 }

@@ -4,7 +4,7 @@ import { EffectDrizzleQueryError } from '~/effect-core/errors.ts';
 import type { SQL } from '~/sql/sql.ts';
 import { hasTelemetry } from '~/tracing.ts';
 import type { MigrationRunner } from '~/up-migrations/utils.ts';
-import { type QueryProgram, type QueryRuntime, runProgram, tracedSpan } from './core.ts';
+import { type ProgramRuntime, type QueryProgram, type QueryRuntime, runProgram, tracedSpan } from './core.ts';
 
 type AnyEffect = Effect.Effect<unknown, unknown, unknown>;
 
@@ -35,8 +35,18 @@ export const tracedEffectQueryRuntime: QueryRuntime = {
 	span: hasTelemetry ? tracedSpan : undefined,
 };
 
+const effectProgramRuntime: ProgramRuntime = {
+	...effectQueryRuntime,
+	match: (first, onSuccess, onFailure) =>
+		Effect.matchEffect(first as AnyEffect, {
+			onSuccess: (value) => lift(onSuccess(value)),
+			onFailure: (error) => lift(onFailure(error)),
+		}),
+	fail: (error) => Effect.fail(error),
+};
+
 export const runEffectProgram = <A, E = unknown, R = never>(body: () => QueryProgram<A>): Effect.Effect<A, E, R> =>
-	runProgram(effectQueryRuntime, body) as Effect.Effect<A, E, R>;
+	runProgram(effectProgramRuntime, body) as Effect.Effect<A, E, R>;
 
 export interface EffectMigrationSession {
 	execute(query: SQL): AnyEffect;
@@ -44,9 +54,18 @@ export interface EffectMigrationSession {
 	transaction(transaction: (tx: { execute(query: SQL): AnyEffect }) => AnyEffect): AnyEffect;
 }
 
-export const effectMigrationRunner = (session: EffectMigrationSession): MigrationRunner => ({
+export const effectErrorCause = (error: unknown): unknown => {
+	const cause = (error as { cause?: unknown } | null | undefined)?.cause;
+	return Cause.isCause(cause) ? Cause.squash(cause) : error;
+};
+
+export const effectMigrationRunner = (
+	session: EffectMigrationSession,
+	atomically?: MigrationRunner['atomically'],
+): MigrationRunner => ({
 	execute: (query) => session.execute(query),
 	objects: (query) => session.objects(query),
-	atomically: (statements) =>
-		session.transaction((tx) => Effect.forEach(statements, (statement) => tx.execute(statement), { discard: true })),
+	atomically: atomically
+		?? ((statements) =>
+			session.transaction((tx) => Effect.forEach(statements, (statement) => tx.execute(statement), { discard: true }))),
 });

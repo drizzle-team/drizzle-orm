@@ -10,7 +10,7 @@ import type { Subquery } from '~/subquery.ts';
 import { Table } from '~/table.ts';
 import { type Assume, orderSelectedFields, type ValueOrArray } from '~/utils.ts';
 import type { SQLiteColumn } from '../columns/common.ts';
-import type { SelectedFieldsFlat, SelectedFieldsOrdered } from './select.types.ts';
+import type { SelectedFieldsOrdered, SelectedFieldsReturning } from './select.types.ts';
 
 export interface SQLiteDeleteConfig {
 	where?: SQL | undefined;
@@ -101,7 +101,7 @@ export type SQLiteDeleteReturningAll<
 export type SQLiteDeleteReturning<
 	T extends AnySQLiteDeleteBase,
 	TDynamic extends boolean,
-	TSelectedFields extends SelectedFieldsFlat,
+	TSelectedFields extends SelectedFieldsReturning,
 > = SQLiteDeleteWithout<
 	SQLiteDeleteKind<
 		T['_']['hkt'],
@@ -261,11 +261,11 @@ export class SQLiteDeleteBase<
 	 * ```
 	 */
 	returning(): SQLiteDeleteReturningAll<this, TDynamic>;
-	returning<TSelectedFields extends SelectedFieldsFlat>(
+	returning<TSelectedFields extends SelectedFieldsReturning>(
 		fields: TSelectedFields,
 	): SQLiteDeleteReturning<this, TDynamic, TSelectedFields>;
 	returning(
-		fields: SelectedFieldsFlat = this.table[SQLiteTable.Symbol.Columns],
+		fields: SelectedFieldsReturning = this.table[SQLiteTable.Symbol.Columns],
 	): SQLiteDeleteReturning<this, TDynamic, any> | SQLiteDeleteReturningAll<this, TDynamic> {
 		this.config.returning = orderSelectedFields<SQLiteColumn>(fields, undefined, this.dialect.codecs);
 		return this as any;

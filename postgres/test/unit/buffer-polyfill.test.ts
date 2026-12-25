@@ -1,7 +1,7 @@
 // Verifies MiniBuffer (the edge/browser Buffer polyfill) is byte-for-byte faithful to native Buffer
 // across exactly the surface the driver uses. Run under Node/Bun where BOTH exist, comparing outputs.
 import { describe, expect, test } from 'bun:test';
-import { MiniBuffer } from '../../src/buffer-polyfill.ts';
+import { isCompatibleBuffer, MiniBuffer } from '../../src/mini-buffer.ts';
 
 const bytesEqual = (a: Uint8Array, b: Uint8Array) => {
 	expect([...a]).toEqual([...b]);
@@ -100,5 +100,104 @@ describe('MiniBuffer misc', () => {
 		const sub = MiniBuffer.from([0, 0, 1, 44]).subarray(2); // returns MiniBuffer w/ read methods
 		expect(sub).toBeInstanceOf(MiniBuffer);
 		expect(sub.readInt16BE(0)).toBe(300);
+	});
+});
+
+// The rest of the surface http, neon-http and aurora use, against native Buffer
+describe('MiniBuffer: the surface the HTTP entries use', () => {
+	const bytes = [0, 1, 0x7f, 0x80, 0xfe, 0xff, 0xde, 0xad, 0xbe, 0xef, 0x41];
+	test('base64 both ways, url-safe, unpadded, with whitespace', () => {
+		for (const n of [0, 1, 2, 3, 4, 5, 11]) {
+			const src = bytes.slice(0, n);
+			expect(MiniBuffer.from(src).toString('base64')).toBe(Buffer.from(src).toString('base64'));
+			expect(MiniBuffer.from(src).toString('base64url')).toBe(Buffer.from(src).toString('base64url'));
+		}
+		for (const s of ['3q2+7w==', '3q2+7w', '3q2-7w', ' 3q2+\n7w== ', '']) {
+			bytesEqual(MiniBuffer.from(s, 'base64'), Buffer.from(s, 'base64'));
+			expect(MiniBuffer.byteLength(s, 'base64')).toBe(Buffer.byteLength(s, 'base64'));
+		}
+		const big = new Uint8Array(100_000).map((_, i) => i * 7);
+		expect(MiniBuffer.from(big).toString('base64')).toBe(Buffer.from(big).toString('base64'));
+	});
+	test('write: encodings, offset, length, truncation without a partial character', () => {
+		const cases: [string, number?, number?, string?][] = [
+			['café 😀'],
+			['café 😀', 3],
+			['café 😀', 0, 6], // the 'é' or the emoji doesn't fit whole
+			['café 😀', 9],
+			['zz\xe9', 1, undefined, 'latin1'],
+			['deadbeef', 2, undefined, 'hex'],
+			['3q2+7w==', 0, 3, 'base64'],
+		];
+		for (const [s, o, l, e] of cases) {
+			const m = MiniBuffer.alloc(10);
+			const b = Buffer.alloc(10);
+			const args = (l === undefined ? (e === undefined ? [o] : [o, e]) : [o, l, e].filter((x) => x !== undefined)) as [
+				number,
+			];
+			expect((m.write as (s: string, ...a: unknown[]) => number)(s, ...(o === undefined ? [] : args)))
+				.toBe((b.write as (s: string, ...a: unknown[]) => number)(s, ...(o === undefined ? [] : args)));
+			bytesEqual(m, b);
+		}
+		const m = MiniBuffer.alloc(4);
+		const b = Buffer.alloc(4);
+		expect(m.write('abc', 'latin1')).toBe(b.write('abc', 'latin1'));
+		bytesEqual(m, b);
+	});
+	test('indexOf / includes: a byte, bytes, a string, offsets', () => {
+		const m = MiniBuffer.from('"fields":[1],"rows":[["a"]],"rows"');
+		const b = Buffer.from('"fields":[1],"rows":[["a"]],"rows"');
+		for (const needle of ['"rows":', '"fields":', 'nope', '', '"', 0x5b]) {
+			for (const from of [0, 1, 13, 14, -6, -100, 100]) {
+				const asBytes = typeof needle === 'string' ? Buffer.from(needle) : needle;
+				expect(m.indexOf(needle, from)).toBe(b.indexOf(needle, from));
+				expect(m.indexOf(asBytes as Uint8Array, from)).toBe(b.indexOf(asBytes, from));
+				expect(m.includes(needle, from)).toBe(b.includes(needle, from));
+			}
+		}
+	});
+	test('compare / equals / slicers / 8-bit, little-endian and unsigned 64-bit reads and writes', () => {
+		const m = MiniBuffer.from(bytes);
+		const b = Buffer.from(bytes);
+		const other = Buffer.from([0x7f, 0x80, 0x00]);
+		for (const r of [[0, 3, 2, 5], [0, 2, 2, 4], [1, 3, 0, 11], [0, 0, 0, 0]] as const) {
+			expect(m.compare(other, ...r)).toBe(b.compare(other, ...r));
+		}
+		expect(m.equals(Buffer.from(bytes))).toBe(true);
+		expect(m.equals(other)).toBe(false);
+		expect(m.utf8Slice(6, 11)).toBe((b as unknown as { utf8Slice(s: number, e: number): string }).utf8Slice(6, 11));
+		expect(m.latin1Slice(2, 6)).toBe((b as unknown as { latin1Slice(s: number, e: number): string }).latin1Slice(2, 6));
+		for (let o = 0; o < 3; o++) {
+			expect(m.readUInt8(o + 3)).toBe(b.readUInt8(o + 3));
+			expect(m.readInt8(o + 3)).toBe(b.readInt8(o + 3));
+			expect(m.readUInt32LE(o)).toBe(b.readUInt32LE(o));
+			expect(m.readBigUInt64BE(o)).toBe(b.readBigUInt64BE(o));
+		}
+		expect(MiniBuffer.from(bytes).readDoubleLE(1)).toBe(Buffer.from(bytes).readDoubleLE(1));
+		const mw = MiniBuffer.alloc(24);
+		const bw = Buffer.alloc(24);
+		expect(mw.writeBigUInt64BE(2n ** 64n - 2n, 0)).toBe(bw.writeBigUInt64BE(2n ** 64n - 2n, 0));
+		expect(mw.writeUInt32LE(0xdeadbeef, 8)).toBe(bw.writeUInt32LE(0xdeadbeef, 8));
+		expect(mw.writeDoubleLE(-1.5e300, 12)).toBe(bw.writeDoubleLE(-1.5e300, 12));
+		bytesEqual(mw, bw);
+	});
+});
+
+describe('isCompatibleBuffer: which globals the polyfill replaces', () => {
+	test('a full Buffer is kept; none, Uint8Array, and a partial shim are replaced', () => {
+		expect(isCompatibleBuffer(Buffer)).toBe(true);
+		expect(isCompatibleBuffer(MiniBuffer)).toBe(true);
+		expect(isCompatibleBuffer(undefined)).toBe(false);
+		expect(isCompatibleBuffer(Uint8Array)).toBe(false);
+		// `from` and `alloc`, none of the reads, writes or encodings
+		const Shim = Object.assign(function Shim() {}, {
+			from: (a: ArrayLike<number>) => Uint8Array.from(a),
+			alloc: (n: number) => new Uint8Array(n),
+		});
+		expect(isCompatibleBuffer(Shim)).toBe(false);
+		// one method short of the surface is enough
+		class AlmostBuffer extends MiniBuffer {}
+		Object.defineProperty(AlmostBuffer.prototype, 'readBigUInt64BE', { value: undefined });
+		expect(isCompatibleBuffer(AlmostBuffer)).toBe(false);
 	});
 });

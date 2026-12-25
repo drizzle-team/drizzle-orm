@@ -1824,3 +1824,8 @@ export const typeFor = (type: string, isEnum: boolean): SqlType => {
 	if (Inet.is(type)) return Inet;
 	return Custom;
 };
+
+// Keywords that a policy can list in place of a role. The convertor writes them without quotes, and the
+// conflict check skips them, because no schema can rename or drop them. Cockroach does not accept
+// `current_role` there, so the convertor quotes it as the name of a role.
+export const builtinPolicyRoles = ['current_user', 'session_user', 'public'];

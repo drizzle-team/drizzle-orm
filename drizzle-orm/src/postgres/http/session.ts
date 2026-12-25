@@ -25,7 +25,7 @@ export interface PostgresHttpRequestOptions {
 	 * Aborts a request that takes longer than this many milliseconds,
 	 * rejecting it with a `QUERY_TIMEOUT` error
 	 *
-	 * Applies to each request on it's own: when queries are sent as separate requests, every one gets the full timeout
+	 * Applies to each request on its own: when queries are sent as separate requests, every one gets the full timeout
 	 */
 	timeout?: number;
 	/** Aborts the in-flight request(s) when signalled */
@@ -55,6 +55,8 @@ export type PostgresHttpBatchOptions =
 export interface PostgresHttpSessionOptions {
 	logger?: Logger;
 	paramsInErrors?: boolean;
+	/** Sent with every request in place of the client's own token: set by `$withAuth` */
+	authToken?: string | (() => string | Promise<string>);
 }
 
 export class PostgresHttpSession<
@@ -65,10 +67,12 @@ export class PostgresHttpSession<
 	private logger: Logger;
 
 	constructor(
-		private client: HttpClient,
+		/** @internal */
+		readonly client: HttpClient,
 		dialect: PgDialect,
 		_relations: TRelations,
-		private options: PostgresHttpSessionOptions = {},
+		/** @internal */
+		readonly options: PostgresHttpSessionOptions = {},
 	) {
 		super(dialect);
 		this.logger = options.logger ?? new NoopLogger();
@@ -82,17 +86,11 @@ export class PostgresHttpSession<
 		shape?: ShapeSpec,
 	) {
 		const executor = async (params?: unknown[]) => {
-			const q = mode === 'arrays'
-				? this.client.query(
-					query.sql,
-					params ?? [],
-					{ mode: 'array', shape },
-				)
-				: this.client.query(
-					query.sql,
-					params ?? [],
-					{ mode: 'object', shape },
-				);
+			const q = this.client.execute(query.sql, params, {
+				mode: mode === 'arrays' ? 'array' : 'object',
+				shape,
+				authToken: this.options.authToken,
+			});
 
 			if (mode === 'raw') return q;
 			return q.then((r) => r.rows);
@@ -109,13 +107,18 @@ export class PostgresHttpSession<
 		);
 	}
 
+	/** `options` with this session's auth token, when `$withAuth` set one */
+	private withAuth<O extends object>(options: O | undefined): O | undefined {
+		return this.options.authToken === undefined ? options : { ...options, authToken: this.options.authToken } as O;
+	}
+
 	/** Atomic: runs all queries in one transaction, in a single request */
 	async batch<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(
 		queries: T,
 		options?: PostgresHttpBatchOptions,
 	): Promise<any[]> {
 		const { prepared, built } = buildHttpMulti(queries);
-		return this.client.batch(built, options).catch((e) => {
+		return this.client.batch(built, this.withAuth(options)).catch((e) => {
 			const index = (e as { failedQueryIndex?: unknown } | null)?.failedQueryIndex;
 			const query = typeof index === 'number' ? prepared[index] : undefined;
 			if (!query) throw e;
@@ -124,7 +127,7 @@ export class PostgresHttpSession<
 	}
 
 	/**
-	 * Non-atomic: pipelines all queries in a single request, each in it's own autocommit
+	 * Non-atomic: pipelines all queries in a single request, each in its own autocommit
 	 *
 	 * Never throws on a query failure: resolves with one `PromiseSettledResult` per query, in input order
 	 */
@@ -133,7 +136,7 @@ export class PostgresHttpSession<
 		options?: PostgresHttpRequestOptions,
 	): Promise<SettledQueryResult<any>[]> {
 		const { prepared, built } = buildHttpMulti(queries);
-		return this.client.pipeline(built, options).then((results) =>
+		return this.client.pipeline(built, this.withAuth(options)).then((results) =>
 			mapSettledResults(
 				prepared,
 				results,
@@ -143,7 +146,7 @@ export class PostgresHttpSession<
 	}
 
 	/**
-	 * Non-atomic: sends every query as it's own concurrent request
+	 * Non-atomic: sends every query as its own concurrent request
 	 *
 	 * Never throws on a query failure: resolves with one `PromiseSettledResult` per query, in input order
 	 */
@@ -152,7 +155,7 @@ export class PostgresHttpSession<
 		options?: PostgresHttpRequestOptions,
 	): Promise<SettledQueryResult<any>[]> {
 		const { prepared, built } = buildHttpMulti(queries);
-		return this.client.parallel(built, options).then((results) =>
+		return this.client.parallel(built, this.withAuth(options)).then((results) =>
 			mapSettledResults(
 				prepared,
 				results,

@@ -12,8 +12,10 @@ export function addBrand(target: abstract new(...args: any[]) => unknown, name: 
 	Object.defineProperty(target, Symbol.hasInstance, {
 		value(this: unknown, value: unknown): boolean {
 			if (nativeHasInstance.call(this, value)) return true;
-			// A user subclass inherits this method and keeps only the native check for its own class.
-			return this === target && value != null && (value as Record<symbol, unknown>)[key] === true;
+			// A user subclass inherits this method and keeps only the native check for its own class; a proxy of the
+			// class, which constructs its instances, checks the brand as the class does.
+			return (this as { prototype?: unknown }).prototype === target.prototype && value != null
+				&& (value as Record<symbol, unknown>)[key] === true;
 		},
 	});
 }

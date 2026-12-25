@@ -14,13 +14,13 @@ import { Collect, CollectNullable, Json, JsonArray, Nullable, Transform } from '
 import { getOriginalColumnFromAlias } from '~/alias.ts';
 import { Column } from '~/column.ts';
 import { is } from '~/entity.ts';
-import type { SelectedFieldsOrdered } from '~/operations.ts';
+import type { SelectedFieldsOrdered, SelectedJsonField, SelectedJsonFieldsOrdered } from '~/operations.ts';
 import type { PgCodecs, PostgresType } from '~/pg-core/codecs.ts';
 import type { PgColumn } from '~/pg-core/columns/common.ts';
 import type { PreparedQuerySelection } from '~/pg-core/dialect.ts';
 import { type DriverValueDecoder, noopDecoder } from '~/sql/sql.ts';
 import { Table } from '~/table.ts';
-import { getColumnFromDecoder, getColumns, orderSelectedFields } from '~/utils.ts';
+import { assertUnreachable, getColumnFromDecoder, getColumns, orderSelectedFields } from '~/utils.ts';
 import type { View } from '~/view.ts';
 
 type ShapeType = [element: string, as?: string];
@@ -104,7 +104,12 @@ type PlainItem = SelectedFieldsOrdered<Column>[number];
 type RelationalSelection = Extract<PreparedQuerySelection, { type: 'relational' }>['fields'];
 type RelationalItem = RelationalSelection[number];
 
-function getDecoder(item: PlainItem): DriverValueDecoder<any, any> {
+type JsonObjectItem = SelectedJsonField<Column>;
+type JsonNodeType = 'JsonObject' | 'JsonArray';
+
+function getDecoder(
+	item: Exclude<PlainItem | JsonObjectItem, { fieldType: JsonNodeType }>,
+): DriverValueDecoder<any, any> {
 	switch (item.fieldType) {
 		case 'Column':
 			return item.field;
@@ -112,8 +117,10 @@ function getDecoder(item: PlainItem): DriverValueDecoder<any, any> {
 			return item.field.decoder;
 		case 'SQL.Aliased':
 			return item.field.sql.decoder;
-		default:
+		case 'Subquery':
 			return item.field._.sql.decoder;
+		default:
+			return assertUnreachable(item, `Unknown selection field type: ${(item as PlainItem).fieldType}`);
 	}
 }
 
@@ -129,8 +136,11 @@ function getRqbDecoder(item: RelationalItem): DriverValueDecoder<any, any> {
 			return item.subqueryDecoder ?? noopDecoder;
 		case 'Nested':
 			return noopDecoder;
-		default:
+		case 'SQLWrapper':
+		case 'AggregatedField':
 			return item.field.getSQL().decoder;
+		default:
+			return assertUnreachable(item, `Unknown relational query field type: ${(item as RelationalItem).fieldType}`);
 	}
 }
 
@@ -146,8 +156,11 @@ function getRqbColumn(item: RelationalItem): Column | undefined {
 			return is(item.subqueryDecoder, Column) ? item.subqueryDecoder : undefined;
 		case 'Nested':
 			return undefined;
-		default:
+		case 'SQLWrapper':
+		case 'AggregatedField':
 			return getColumnFromDecoder(item.field);
+		default:
+			return assertUnreachable(item, `Unknown relational query field type: ${(item as RelationalItem).fieldType}`);
 	}
 }
 
@@ -231,7 +244,7 @@ type ShapeEntry = ShapeValue;
 
 interface PlainLeaf {
 	path: readonly string[];
-	leaf: WireSpec | TransformMarker;
+	leaf: WireSpec | TransformMarker | JsonMarker;
 }
 
 function assembleGroupBody(
@@ -283,12 +296,18 @@ function jsonSpecForColumn(column: Column | undefined, arrayDimensions: number |
 }
 
 function jsonLeafFor(item: RelationalItem): TypeSpec | TransformMarker {
-	const { field, codec, arrayDimensions } = item;
+	return jsonLeaf(item, getRqbDecoder(item), getRqbColumn(item));
+}
 
-	const mapFromJsonValue = (<{ mapFromJsonValue?: (value: unknown) => unknown }> field).mapFromJsonValue;
-	const decoder = getRqbDecoder(item);
+function jsonLeaf(
+	item: RelationalItem | Exclude<JsonObjectItem, { fieldType: JsonNodeType }>,
+	decoder: DriverValueDecoder<any, any>,
+	column: Column | undefined,
+): TypeSpec | TransformMarker {
+	const { codec, arrayDimensions } = item;
+
+	const mapFromJsonValue = (<{ mapFromJsonValue?: (value: unknown) => unknown }> decoder).mapFromJsonValue;
 	const isNoop = decoder.mapFromDriverValue.isNoop;
-	const column = getRqbColumn(item);
 
 	if (!mapFromJsonValue && !codec && isNoop) {
 		return jsonSpecForColumn(column, arrayDimensions);
@@ -322,6 +341,78 @@ function jsonSpecFor(selection: RelationalSelection): JsonSpec {
 	return spec;
 }
 
+interface JsonInternNode {
+	next?: Map<unknown, JsonInternNode>;
+	marker?: JsonMarker;
+}
+
+/**
+ * Structurally equal JSON nodes share a marker - JSON objects are usually built anew per query call,
+ * while shapes are memoized by their leaves' identity
+ */
+interface JsonInterner {
+	objects: JsonInternNode;
+	arrays: JsonInternNode;
+}
+
+function internStep(node: JsonInternNode, part: unknown): JsonInternNode {
+	const next = node.next ??= new Map();
+	let child = next.get(part);
+	if (child === undefined) next.set(part, child = {});
+	return child;
+}
+
+type JsonValueSpec = TypeSpec | JsonMarker | TransformMarker;
+
+function jsonValueSpecFor(item: JsonObjectItem, interner: JsonInterner | undefined): JsonValueSpec {
+	return isJsonNodeItem(item)
+		? jsonNodeSpecFor(item, interner)
+		: jsonLeaf(item, getDecoder(item as Exclude<JsonObjectItem, { fieldType: JsonNodeType }>), item.column);
+}
+
+function jsonObjectMarkerFor(
+	selection: SelectedJsonFieldsOrdered<Column>,
+	interner: JsonInterner | undefined,
+): JsonMarker {
+	const { length } = selection;
+	const values = new Array<JsonValueSpec>(length);
+	// Keys and values alternate along the path, so a key can't be mistaken for a value
+	let node = interner?.objects;
+	for (let i = 0; i < length; ++i) {
+		const item = selection[i]!;
+		const value = values[i] = jsonValueSpecFor(item, interner);
+		if (node) node = internStep(internStep(node, item.key), value);
+	}
+
+	if (node?.marker) return node.marker;
+
+	const spec: [string, JsonValueSpec][] = new Array(length);
+	for (let i = 0; i < length; ++i) spec[i] = [selection[i]!.key, values[i]!];
+	const marker = Json(spec);
+	if (node) node.marker = marker;
+	return marker;
+}
+
+function isJsonNodeItem<TItem extends PlainItem | JsonObjectItem>(
+	item: TItem,
+): item is TItem & ({ selection: SelectedJsonFieldsOrdered<Column> } | { element: JsonObjectItem }) {
+	return item.fieldType === 'JsonObject' || item.fieldType === 'JsonArray'
+		|| (item.fieldType === 'Subquery' && (!!item.selection || !!item.element));
+}
+
+function jsonNodeSpecFor(
+	item: { selection?: SelectedJsonFieldsOrdered<Column>; element?: JsonObjectItem },
+	interner: JsonInterner | undefined,
+): JsonMarker {
+	if (item.selection) return jsonObjectMarkerFor(item.selection, interner);
+
+	const element = jsonValueSpecFor(item.element!, interner);
+	if (!interner) return JsonArray(element);
+
+	const node = internStep(interner.arrays, element);
+	return node.marker ??= JsonArray(element);
+}
+
 function jsonMarkerFor(item: RelationalItem): JsonMarker {
 	const spec = jsonSpecFor(item.selection!);
 	return item.isArray ? JsonArray(spec) : Json(spec);
@@ -351,18 +442,28 @@ export function buildShape(
 	if (selection.type === 'relational') return relationalShape(selection.fields, codecs);
 
 	const { fields } = selection;
-	const leaves = new Array<WireSpec | TransformMarker>(fields.length);
+	const leaves = new Array<PlainLeafSpec>(fields.length);
 	for (let i = 0; i < fields.length; ++i) leaves[i] = plainLeaf(fields[i]!, codecs);
 	return plainShape(fields, leaves, nullableObjectPaths);
 }
 
-function plainLeaf(item: PlainItem, codecs: PgCodecs | undefined): WireSpec | TransformMarker {
-	return wireLeaf(getDecoder(item), item.column, item.codecOverride, item.arrayDimensions, codecs);
+type PlainLeafSpec = WireSpec | TransformMarker | JsonMarker;
+
+function plainLeaf(item: PlainItem, codecs: PgCodecs | undefined): PlainLeafSpec {
+	if (isJsonNodeItem(item)) return jsonNodeSpecFor(item, undefined);
+
+	return wireLeaf(
+		getDecoder(item as Exclude<PlainItem, { fieldType: JsonNodeType }>),
+		item.column,
+		item.codecOverride,
+		item.arrayDimensions,
+		codecs,
+	);
 }
 
 function plainShape(
 	fields: readonly PlainItem[],
-	leaves: readonly (WireSpec | TransformMarker)[],
+	leaves: readonly PlainLeafSpec[],
 	nullableObjectPaths: string[] | undefined,
 ): ShapeSpec {
 	const nullableKeys = new Set(nullableObjectPaths ?? []);
@@ -417,7 +518,7 @@ function plainShape(
 // nullable paths select the shape at the end.
 interface ShapeNode {
 	segs?: Map<string, ShapeNode>;
-	leaves?: Map<WireSpec | TransformMarker, ShapeNode>;
+	leaves?: Map<PlainLeafSpec, ShapeNode>;
 	shapes?: Map<string, ShapeSpec>;
 }
 
@@ -427,11 +528,19 @@ const MAX_MEMOIZED_SHAPES = 2048;
 
 export const createShapeGenerator = (codecs: PgCodecs) => {
 	// A column's leaf depends only on the column and the codecs (its arrayDimensions is column.dimensions).
-	const columnLeaves = new WeakMap<Column, WireSpec | TransformMarker>();
+	const columnLeaves = new WeakMap<Column, PlainLeafSpec>();
+	// Reused JSON object or array skips interning
+	const jsonNodeLeaves = new WeakMap<object, PlainLeafSpec>();
+	let jsonInterner: JsonInterner = { objects: {}, arrays: {} };
 	let root: ShapeNode = {};
 	let memoized = 0;
 
-	const leafOf = (item: PlainItem): WireSpec | TransformMarker => {
+	const leafOf = (item: PlainItem): PlainLeafSpec => {
+		if (isJsonNodeItem(item)) {
+			let leaf = jsonNodeLeaves.get(item.field);
+			if (leaf === undefined) jsonNodeLeaves.set(item.field, leaf = jsonNodeSpecFor(item, jsonInterner));
+			return leaf;
+		}
 		if (item.fieldType !== 'Column' || item.codecOverride !== undefined) return plainLeaf(item, codecs);
 		let leaf = columnLeaves.get(item.field);
 		if (leaf === undefined) columnLeaves.set(item.field, leaf = plainLeaf(item, codecs));
@@ -443,10 +552,11 @@ export const createShapeGenerator = (codecs: PgCodecs) => {
 
 		if (memoized >= MAX_MEMOIZED_SHAPES) {
 			root = {};
+			jsonInterner = { objects: {}, arrays: {} };
 			memoized = 0;
 		}
 		const { fields } = selection;
-		const leaves = new Array<WireSpec | TransformMarker>(fields.length);
+		const leaves = new Array<PlainLeafSpec>(fields.length);
 		let node = root;
 		for (let i = 0; i < fields.length; ++i) {
 			const item = fields[i]!;

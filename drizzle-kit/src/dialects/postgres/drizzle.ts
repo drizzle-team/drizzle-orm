@@ -70,6 +70,7 @@ import {
 	splitSqlType,
 	stringFromIdentityProperty,
 	trimDefaultValueSuffix,
+	trimTimestampPrecisionSpace,
 	typeFor,
 } from './grammar';
 import { compileProcedureFiles } from './procedures/compile-schema';
@@ -127,8 +128,7 @@ export const unwrapColumn = (column: AnyPgColumn) => {
 	// numeric(6, 2) -> numeric(6,2)
 	sqlBaseType = sqlBaseType.replace(', ', ',');
 
-	/* legacy, for not to patch orm and don't up snapshot */
-	sqlBaseType = sqlBaseType.startsWith('timestamp (') ? sqlBaseType.replace('timestamp (', 'timestamp(') : sqlBaseType;
+	sqlBaseType = trimTimestampPrecisionSpace(sqlBaseType);
 
 	const { type, options } = splitSqlType(sqlBaseType);
 	const sqlType = dimensions > 0 ? `${sqlBaseType}${'[]'.repeat(dimensions)}` : sqlBaseType;

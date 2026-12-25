@@ -1,11 +1,12 @@
 // Result types of the Drizzle Postgres connectors' own methods: batch and pipeline on the async connector
 // (drizzle-orm/postgres), batch, pipeline and the bulk writes on the Effect one (drizzle-orm/postgres/effect), and
 // the Effect Aurora and HTTP branches (drizzle-orm/postgres/effect/aurora, drizzle-orm/postgres/effect/http, drizzle-orm/postgres/effect/neon-http).
-import type { BatchMetrics, Pool } from '#postgres';
+import type { BatchMetrics } from '#postgres';
 import { DrizzleAuroraClient } from '#postgres/effect/aurora';
 import type { DrizzlePostgresClient } from '#postgres/effect/core';
 import { DrizzlePostgresHttpClient } from '#postgres/effect/http';
-import { createPool as createPglitePool, type PGliteLike } from '#postgres/pglite';
+import { DrizzlePostgresNeonHttpClient } from '#postgres/effect/neon-http';
+import { createPool as createPglitePool, type PGliteLike, type PGlitePool } from '#postgres/pglite';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import type * as Result from 'effect/Result';
@@ -115,18 +116,18 @@ asyncConnector;
 declare const pg: PGliteLike;
 
 {
-	// on an instance of it's own (in memory, a data directory, PGlite's options) or the caller's: a pool on it
+	// on an instance of its own (in memory, a data directory, PGlite's options) or the caller's: a pool on it
 	const inMemory = drizzlePostgresPglite();
-	Expect<Equal<typeof inMemory.$client, Pool>>;
+	Expect<Equal<typeof inMemory.$client, PGlitePool>>;
 	drizzlePostgresPglite('memory://');
 	drizzlePostgresPglite('./data', { logger: true });
 	drizzlePostgresPglite({ connection: { dataDir: 'memory://', debug: 1 } });
 	const onInstance = drizzlePostgresPglite({ connection: pg });
-	Expect<Equal<typeof onInstance.$client, Pool>>;
+	Expect<Equal<typeof onInstance.$client, PGlitePool>>;
 
 	// the caller's pool, kept as $client
 	const ownPool = drizzlePostgresPglite({ client: createPglitePool(pg, { prepare: false }) });
-	Expect<Equal<typeof ownPool.$client, Pool>>;
+	Expect<Equal<typeof ownPool.$client, PGlitePool>>;
 
 	// @ts-expect-error - a PGlite instance is a `connection`, not a `client`
 	drizzlePostgresPglite({ client: pg });
@@ -169,7 +170,7 @@ declare const edb: EffectPostgresDatabase;
 	const off = edb.batch([edb.select().from(items)], { metrics: false });
 	Expect<Equal<typeof off, Effect.Effect<[Item[]], EffectDrizzleQueryError | SqlError, never>>>;
 
-	// pipeline: one connection, no transaction; each query settles on it's own
+	// pipeline: one connection, no transaction; each query settles on its own
 	const piped = edb.pipeline([edb.select().from(items), edb.delete(items).returning({ id: items.id })]);
 	Expect<
 		Equal<
@@ -182,7 +183,7 @@ declare const edb: EffectPostgresDatabase;
 		>
 	>;
 
-	// parallel: fanned out across pooled connections; each query settles on it's own, and nothing fails the whole
+	// parallel: fanned out across pooled connections; each query settles on its own, and nothing fails the whole
 	const fanned = edb.parallel([edb.select().from(items), edb.delete(items).returning({ id: items.id })]);
 	Expect<
 		Equal<
@@ -278,7 +279,7 @@ declare const adb: PostgresAuroraDrizzle.EffectPostgresAuroraDatabase;
 	Expect<Equal<Effect.Success<typeof selected>, Item[]>>;
 	Expect<Equal<Effect.Error<typeof selected>, EffectDrizzleQueryError>>;
 
-	// the Data API runs no batch of statements of it's own
+	// the Data API runs no batch of statements of its own
 	// @ts-expect-error - no batch
 	adb.batch;
 	// @ts-expect-error - no bulk writes
@@ -294,7 +295,7 @@ declare const adb: PostgresAuroraDrizzle.EffectPostgresAuroraDatabase;
 			typeof dbEffect,
 			Effect.Effect<
 				PostgresHttpDrizzle.EffectPostgresHttpDatabase<{}> & {
-					$client: DrizzlePostgresHttpClient.DrizzlePostgresHttpClient;
+					$client: DrizzlePostgresHttpClient.DrizzlePostgresHttpClient & import('effect/sql/SqlClient').SqlClient;
 				},
 				never,
 				DrizzlePostgresHttpClient.DrizzlePostgresHttpClient | import('~/effect-core/logger.ts').EffectLogger
@@ -325,7 +326,7 @@ declare const hdb: PostgresHttpDrizzle.EffectPostgresHttpDatabase;
 		>
 	>;
 
-	// pipeline: each query settles on it's own
+	// pipeline: each query settles on its own
 	const piped = hdb.pipeline([hdb.select().from(items), hdb.delete(items).returning({ id: items.id })]);
 	Expect<
 		Equal<
@@ -338,7 +339,7 @@ declare const hdb: PostgresHttpDrizzle.EffectPostgresHttpDatabase;
 		>
 	>;
 
-	// parallel: each query is it's own request, and never fails the whole
+	// parallel: each query is its own request, and never fails the whole
 	const fanned = hdb.parallel([hdb.select().from(items), hdb.delete(items).returning({ id: items.id })]);
 	Expect<
 		Equal<
@@ -365,7 +366,7 @@ declare const ndb: PostgresNeonHttpDrizzle.EffectPostgresNeonHttpDatabase;
 		Equal<
 			Effect.Success<typeof dbEffect>,
 			PostgresNeonHttpDrizzle.EffectPostgresNeonHttpDatabase<{}> & {
-				$client: DrizzlePostgresHttpClient.DrizzlePostgresHttpClient;
+				$client: DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient & import('effect/sql/SqlClient').SqlClient;
 			}
 		>
 	>;

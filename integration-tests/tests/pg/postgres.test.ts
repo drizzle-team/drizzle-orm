@@ -1,4 +1,4 @@
-import { connect, createPool } from '@drizzle-team/postgres';
+import { connect, createPool, isConnectionLost, rollbackError } from '@drizzle-team/postgres';
 import { defineRelations, type RelationsBuilder, sql } from 'drizzle-orm';
 import {
 	boolean,
@@ -15,6 +15,8 @@ import {
 import { drizzle as drizzlePostgres, PostgresDatabase } from 'drizzle-orm/postgres';
 import { migrate } from 'drizzle-orm/postgres/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/migrator';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import {
@@ -34,7 +36,9 @@ import {
 } from './all-types';
 import { tests } from './common';
 import { preparedNameTests } from './common-prepared-names';
+import { dropProxy } from './drop-proxy';
 import { postgresTest as test } from './instrumentation';
+import { tests as migratorTests } from './migrator';
 import { type BulkDrizzle, bulkTests } from './postgres-bulk';
 import { usersMigratorTable, usersTable } from './schema';
 import {
@@ -43,8 +47,43 @@ import {
 	assertSnapshotIsolatesTransaction,
 } from './snapshot';
 
-tests(test, ['all types ~codecs~']);
+tests(test, [
+	'all types ~codecs~',
+	// Rows are mapped by driver-side shapes, drivers have no `jit` option
+	'Mappers: correct mappers enabled',
+	"No nullification on non-joined table's all-null object - Jit mappers",
+	'Cross-table group never nullified - Jit mappers',
+	'SQL field groups are never nullified - Jit mappers',
+	'Nullify all-null group from from nullable join - Jit mappers',
+	"Don't disregard added SQL field during join nullification - Jit mappers",
+	'Mappers: deep nullification - Jit mappers',
+	'Nested partial select left join: null first column - Jit mappers',
+	'Mappers: simple select - no rows - Jit mappers',
+	'Mappers: select - nothing to decode - text - Jit mappers',
+	'Mappers: select - nothing to decode - null - Jit mappers',
+	'Mappers: insert returning all + select + update returning + delete returning - Jit mappers',
+	'Mappers: select complex selections - Jit mappers',
+	'Mappers: relational - Jit mappers',
+	'Mappers - JsonObject: field kinds - Jit mappers',
+	'Mappers - JsonObject: join nullability - Jit mappers',
+	'Mappers - JsonObject: automatic selection - Jit mappers',
+	'Mappers: SQL fields of joined subquery are nullable with it - Jit mappers',
+	'Subqueries: tables, clashing columns and scalar subqueries are referenced through the source - Jit mappers',
+	'Mappers: nullability of nested selections - Jit mappers',
+	'Mappers - JsonObject: selection from subquery - Jit mappers',
+	'Mappers - JsonObject: selection from $with subquery - Jit mappers',
+	'Mappers - JsonObject: joined subquery - Jit mappers',
+	'Mappers - JsonArray: field kinds - Jit mappers',
+	'Mappers - JsonArray: subqueries - Jit mappers',
+	'Mappers: deep nullification of joined subquery - Jit mappers',
+	'Column as decoder applies codecs - Jit mappers',
+]);
 preparedNameTests(test);
+// drizzle-orm 0.45 has no `drizzle-orm/postgres`: no upgrade from version 0
+migratorTests(test, {
+	migrate,
+	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
 
 bulkTests(test, { name: 'pool', drizzle: drizzlePostgres as BulkDrizzle });
 bulkTests(test, {
@@ -793,5 +832,41 @@ describe('transaction snapshot', () => {
 
 	test('does not let the id inject SQL', async ({ db }) => {
 		await assertSnapshotIdNotInjectable(db, expect, 'drizzle-postgres');
+	});
+});
+
+// https://github.com/drizzle-team/drizzle-orm/issues/6709
+describe('failed rollbacks', () => {
+	// A ROLLBACK that fails is not swallowed: the error that ended the transaction stays the one thrown, and the
+	// ROLLBACK's error goes with it, read with `rollbackError`
+	test("a failed ROLLBACK goes with the callback's error", async () => {
+		const proxy = await dropProxy(process.env['PG_CONNECTION_STRING']!, /rollback/i);
+		const pool = createPool({ url: proxy.url, reconnect: false });
+		try {
+			const db = drizzlePostgres({ client: pool });
+			const boom = new Error('boom');
+			const err = await db.transaction(async (tx) => {
+				await tx.execute(sql`select 1`);
+				throw boom;
+			}).catch((e: unknown) => e);
+			expect(err).toBe(boom);
+			expect(proxy.dropped).toBe(1);
+			expect(isConnectionLost(rollbackError(boom))).toBe(true);
+		} finally {
+			await pool.end();
+			await proxy.close();
+		}
+	});
+
+	test('a ROLLBACK that succeeds attaches nothing', async () => {
+		const pool = createPool(process.env['PG_CONNECTION_STRING']!);
+		try {
+			const db = drizzlePostgres({ client: pool });
+			const boom = new Error('boom');
+			expect(await db.transaction(async () => Promise.reject(boom)).catch((e: unknown) => e)).toBe(boom);
+			expect(rollbackError(boom)).toBeUndefined();
+		} finally {
+			await pool.end();
+		}
 	});
 });

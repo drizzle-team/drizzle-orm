@@ -12,6 +12,7 @@ import type {
 	JoinNullability,
 	JoinType,
 	MapColumnsToTableAlias,
+	// MapSelectionToAlias,
 	SelectMode,
 	SelectResult,
 	SetOperator,
@@ -47,7 +48,7 @@ export type BuildAliasTable<TTable extends SingleStoreTable | View, TAlias exten
 	/* : TTable extends View ? SingleStoreViewWithSelection<
 			TAlias,
 			TTable['_']['existing'],
-			MapColumnsToTableAlias<TTable['_']['selectedFields'], TAlias, 'singlestore'>
+			MapSelectionToAlias<TTable['_']['selectedFields'], TAlias, 'singlestore'>
 		> */
 	: never;
 

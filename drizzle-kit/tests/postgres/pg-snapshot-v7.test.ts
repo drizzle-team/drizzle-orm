@@ -1,4 +1,3 @@
-import { postponed } from '@drizzle/test-utils';
 import { readFileSync } from 'fs';
 import { fromEntities } from 'src/dialects/postgres/ddl';
 import { upToV8 } from 'src/dialects/postgres/versions';
@@ -15,6 +14,12 @@ import * as s06 from './snapshots/schema06';
 import * as s06new from './snapshots/schema06new';
 import * as s07 from './snapshots/schema07';
 import * as s07new from './snapshots/schema07new';
+import * as s08 from './snapshots/schema08';
+import * as s08new from './snapshots/schema08new';
+import * as s09 from './snapshots/schema09';
+import * as s09new from './snapshots/schema09new';
+import * as s10 from './snapshots/schema10';
+import * as s10new from './snapshots/schema10new';
 
 // @vitest-environment-options {"max-concurrency":1}
 let _: TestDatabase;
@@ -143,13 +148,39 @@ test('s06. the first diff after the upgrade keeps a column of a built-in type th
 	expect((await push({ db, to: withoutValue() })).sqlStatements).toStrictEqual([]);
 });
 
-// https://github.com/drizzle-team/drizzle-orm/pull/6443
-// v7 stored checks and index `where` with table-qualified columns ("docs"."rank") and index `with` joined by ',',
-// generate renders bare columns and ', ', so the first generate after `drizzle-kit up` recreated those indexes and checks
-test.skipIf(postponed)(
-	's07. index with options, partial indexes and checks referencing columns',
-	async () => {
-		const res = await diffSnapshotV7(db, s07new, s07);
-		expect(res.all).toStrictEqual([]);
-	},
-);
+// https://github.com/drizzle-team/drizzle-orm/issues/6020
+// v7 stored `timestamp (3)`, checks and index `where` with table-qualified columns ("docs"."rank") and index `with`
+// joined by ','. Generate renders `timestamp(3)`, bare columns and ', ', so the first generate after `drizzle-kit up`
+// rewrote the column and recreated those indexes and checks.
+test('s07. timestamp precision, index with options, partial indexes and checks referencing columns', async () => {
+	const res = await diffSnapshotV7(db, s07new, s07);
+	expect(res.all).toStrictEqual([]);
+});
+
+// Only a quoted column of the table itself after `"table".` is a column reference. A function of a schema with the
+// name of the table, `"table".*` and text in string literals must stay as they are.
+test('s08. the first diff after the upgrade keeps checks and index `where` with other text after the table name', async () => {
+	const { snapshot } = upToV8(await serializePg(s08, 'camelCase'));
+
+	const { sqlStatements: st } = await diff(fromEntities(snapshot.ddl), s08new, []);
+
+	expect(st).toStrictEqual([]);
+});
+
+// v7 stored array defaults with every string in double quotes and booleans as `true`, as in `'{"a","b"}'`. Generate
+// renders `'{a,b}'` and `'{t,f}'`, so the first generate after `drizzle-kit up` set every such default again.
+test('s09. array defaults of text, boolean, uuid, enum and other types', async () => {
+	const res = await diffSnapshotV7(db, s09new, s09);
+	expect(res.all).toStrictEqual([]);
+});
+
+// https://github.com/drizzle-team/drizzle-orm/issues/6589
+// Generate removes the space after the first comma of every type, as in `geography(Point,4326)`, so the first diff
+// after the upgrade must not alter a column of a custom type with a space after a comma.
+test('s10. the first diff after the upgrade keeps custom types with a space after a comma', async () => {
+	const { snapshot } = upToV8(await serializePg(s10, 'camelCase'));
+
+	const { sqlStatements: st } = await diff(fromEntities(snapshot.ddl), s10new, []);
+
+	expect(st).toStrictEqual([]);
+});

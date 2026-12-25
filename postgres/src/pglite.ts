@@ -11,8 +11,8 @@
 // PGlite is ONE Postgres backend with one session, which a server connection is not:
 //   - Startup parameters are ignored by PGlite (application_name, `options` such as `-c search_path=…`,
 //     statement_timeout). The socket applies them with set_config() right after startup, and forwards the
-//     ParameterStatus messages that produces, so the driver sees the session it asked for. `user` and
-//     `database` are whatever the PGlite instance runs as.
+//     ParameterStatus messages that produces, so the driver sees the session it asked for. The session runs as
+//     the user and in the database of the PGlite instance, so the config takes neither: they would be ignored.
 //   - The session outlives a connection: prepared statements, an open transaction, temporary tables and
 //     settings stay. When the driver closes its connection, the socket ends the session the way a
 //     disconnect would: ROLLBACK if a transaction is open, then DISCARD ALL. So prepared statements don't
@@ -29,8 +29,9 @@
 //   - There is no out-of-band cancel: the engine runs on this thread, so a running statement can't be
 //     interrupted. Canceling a query (AbortSignal, a timeout) closes the connection once it is its turn.
 import { addBrand } from './brand.ts';
-import { connect as coreConnect, Connection, createPool as corePool, defaultDecoders, PgError, Pool } from './core.ts';
-import type { ConnectConfig, PoolConfig, PostgresSocket, Transport } from './types.ts';
+import { connect as coreConnect, type Connection, createPool as corePool, type Pool } from './core.ts';
+import { quoteLiteral } from './encode.ts';
+import type { ConnectConfig, PoolConfig, PostgresSocket } from './types.ts';
 
 /** The part of a PGlite instance this entry uses (PGlite 0.3 and later). */
 export interface PGliteLike {
@@ -46,13 +47,32 @@ export interface PGliteLike {
 	_runExclusiveTransaction?<T>(fn: () => Promise<T>): Promise<T>;
 }
 
-/** Config for createPool()/connect() on a PGlite: a server's connection settings don't apply. */
-type Target = 'url' | 'host' | 'port' | 'path' | 'ssl' | 'socket' | 'transport' | 'channelBinding' | 'password';
-export type PGliteConnectConfig = Omit<ConnectConfig, Target>;
-export type PGlitePoolConfig = Omit<PoolConfig, Target | 'max'> & {
-	/** Always 1: PGlite runs one session (see the file header). */
-	max?: 1;
-};
+/** Config for createPool()/connect() on a PGlite: a server's connection settings don't apply, and the session
+ *  runs as the user and in the database of the PGlite instance. */
+type Target =
+	| 'url'
+	| 'connectionString'
+	| 'host'
+	| 'port'
+	| 'path'
+	| 'ssl'
+	| 'socket'
+	| 'transport'
+	| 'channelBinding'
+	| 'user'
+	| 'password'
+	| 'database';
+/** What PGlite can't honour: no pooler stands in front of it, it runs no statement timer, and an idle timeout that
+ *  fires ends its only backend. */
+type Unsupported = 'pooler' | 'statementTimeout' | 'idleInTransactionSessionTimeout';
+/** `reconnect` doesn't apply either: the connection has no network to come back from. */
+export type PGliteConnectConfig = Omit<ConnectConfig, Target | Unsupported | 'reconnect'>;
+/** No `max`: the pool has one connection, as PGlite runs one session (see the file header). */
+export type PGlitePoolConfig = Omit<PoolConfig, Target | Unsupported | 'max'>;
+/** A pool on an in-process PGlite: its types leave out `snapshot`, `copyFrom()` and `copyMany()`. */
+export type PGlitePool = Pool<{ inProcess: true }>;
+/** A connection to an in-process PGlite: its types leave out `snapshot`, `copyFrom()` and `copyMany()`. */
+export type PGliteConnection = Connection<{ pooled: false; inProcess: true }>;
 
 const T_READY = 0x5a; // 'Z' ReadyForQuery
 const T_ERROR = 0x45; // 'E' ErrorResponse
@@ -140,7 +160,162 @@ const SESSION_PARAMS = [
 	'idle_in_transaction_session_timeout',
 ];
 
-const literal = (s: string): string => `'${s.replaceAll("'", "''")}'`;
+// Session timeouts PGlite can't honour: it runs no statement timer, and an idle or transaction timeout that fires
+// ends its only backend, after which the instance never answers again.
+const TIMEOUTS: Record<string, string> = {
+	statement_timeout: 'never fires on PGlite, which runs no statement timer',
+	idle_in_transaction_session_timeout: "ends PGlite's only backend when it fires, and the instance never answers again",
+	transaction_timeout: "ends PGlite's only backend when it fires, and the instance never answers again",
+};
+
+/** Throws on a session timeout of `TIMEOUTS` that is on (not `0`). */
+function checkTimeouts(settings: Iterable<readonly [string, string]>): void {
+	for (const [name, value] of settings) {
+		const key = name.toLowerCase();
+		if (Object.hasOwn(TIMEOUTS, key) && !/^\s*0+\s*(?:[a-z]+\s*)?$/i.test(value)) {
+			throw Object.assign(new TypeError(`@drizzle-team/postgres/pglite: ${key} ${TIMEOUTS[key]}: leave it out`), {
+				fatal: true,
+			});
+		}
+	}
+}
+
+// A statement that fails with 0A000 in place of a COPY … FROM STDIN, which PGlite can't take (see copiesFromStdin).
+const COPY_IN_FAILURE = "do $$ begin raise exception using errcode = 'feature_not_supported', message = "
+	+ "'@drizzle-team/postgres/pglite: COPY FROM STDIN is not supported: PGlite takes no COPY data over its wire "
+	+ "protocol'; end $$";
+
+const isWordStart = (c: number) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95 || c >= 128;
+const isWordPart = (c: number) => isWordStart(c) || (c >= 48 && c <= 57) || c === 36;
+
+/** Whether `sql` holds a `COPY … FROM STDIN` statement: `copy` first in a statement, then `from stdin` outside
+ *  parentheses. Literals, quoted identifiers and comments don't count. */
+function copiesFromStdin(sql: string): boolean {
+	if (!/stdin/i.test(sql)) return false;
+	let first = true;
+	let copy = false;
+	let depth = 0;
+	let previous = '';
+	for (let i = 0; i < sql.length;) {
+		const c = sql.charCodeAt(i);
+		if (c === 39 || c === 34) { // ' or "
+			const backslash = c === 39 && i > 0 && (sql[i - 1] === 'e' || sql[i - 1] === 'E')
+				&& !(i > 1 && isWordPart(sql.charCodeAt(i - 2)));
+			let j = i + 1;
+			while (j < sql.length) {
+				const d = sql.charCodeAt(j);
+				if (backslash && d === 92) j += 2;
+				else if (d === c && sql.charCodeAt(j + 1) === c) j += 2;
+				else if (d === c) break;
+				else j++;
+			}
+			i = j + 1;
+			first = false;
+			previous = '';
+		} else if (c === 45 && sql.charCodeAt(i + 1) === 45) { // --
+			const end = sql.indexOf('\n', i);
+			i = end < 0 ? sql.length : end + 1;
+		} else if (c === 47 && sql.charCodeAt(i + 1) === 42) { // /* */, nested
+			let level = 1;
+			let j = i + 2;
+			while (j < sql.length && level > 0) {
+				if (sql.charCodeAt(j) === 47 && sql.charCodeAt(j + 1) === 42) {
+					level++;
+					j += 2;
+				} else if (sql.charCodeAt(j) === 42 && sql.charCodeAt(j + 1) === 47) {
+					level--;
+					j += 2;
+				} else j++;
+			}
+			i = j;
+		} else if (c === 36) { // $tag$ … $tag$, or a $n param
+			const tag = /^\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$/.exec(sql.slice(i, i + 64));
+			if (tag) {
+				const end = sql.indexOf(tag[0], i + tag[0].length);
+				i = end < 0 ? sql.length : end + tag[0].length;
+				previous = '';
+			} else i++;
+			first = false;
+		} else if (isWordStart(c)) {
+			let j = i + 1;
+			while (j < sql.length && isWordPart(sql.charCodeAt(j))) j++;
+			const word = sql.slice(i, j).toLowerCase();
+			if (first) copy = word === 'copy';
+			else if (copy && depth === 0 && previous === 'from' && word === 'stdin') return true;
+			first = false;
+			previous = word;
+			i = j;
+		} else {
+			if (c === 59) { // ;
+				first = true;
+				copy = false;
+				depth = 0;
+				previous = '';
+			} else if (c === 40) depth++;
+			else if (c === 41) depth--;
+			else if (c > 32) first = false;
+			i++;
+		}
+	}
+	return false;
+}
+
+const T_QUERY = 0x51; // 'Q'
+const T_PARSE = 0x50; // 'P'
+
+/** `m` with each Query or Parse of a COPY … FROM STDIN replaced by one of COPY_IN_FAILURE: PGlite would wait for
+ *  COPY data on its stdin, which the raw protocol never feeds, and block the thread for good. */
+function withoutCopyIn(m: Uint8Array): Uint8Array {
+	let parts: Uint8Array[] | undefined;
+	let done = 0;
+	const v = new DataView(m.buffer, m.byteOffset, m.byteLength);
+	for (let at = 0; at + 5 <= m.length;) {
+		const type = m[at]!;
+		const end = at + 1 + v.getUint32(at + 1);
+		if (type === T_QUERY || type === T_PARSE) {
+			let from = at + 5;
+			if (type === T_PARSE) from = m.indexOf(0, from) + 1; // past the statement name
+			const to = m.indexOf(0, from);
+			if (hasStdin(m, from, to) && copiesFromStdin(dec.decode(m.subarray(from, to)))) {
+				(parts ??= []).push(m.subarray(done, at), failureMessage(type, m.subarray(at + 5, from)));
+				done = end;
+			}
+		}
+		at = end;
+	}
+	if (!parts) return m;
+	parts.push(m.subarray(done));
+	const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+	let at = 0;
+	for (const p of parts) {
+		out.set(p, at);
+		at += p.length;
+	}
+	return out;
+}
+
+/** Whether bytes `from`..`to` of `m` hold `stdin`, in any case. */
+function hasStdin(m: Uint8Array, from: number, to: number): boolean {
+	for (let i = from; i + 5 <= to; i++) {
+		if (
+			(m[i]! | 32) === 115 && (m[i + 1]! | 32) === 116 && (m[i + 2]! | 32) === 100 && (m[i + 3]! | 32) === 105
+			&& (m[i + 4]! | 32) === 110
+		) return true;
+	}
+	return false;
+}
+
+/** A Query, or a Parse under the same statement name (`name`: its bytes and their terminator), of COPY_IN_FAILURE. */
+function failureMessage(type: number, name: Uint8Array): Uint8Array {
+	const sql = enc.encode(COPY_IN_FAILURE);
+	const length = 4 + name.length + sql.length + 1 + (type === T_PARSE ? 2 : 0); // a Parse declares no param types
+	const out = new Uint8Array(1 + length);
+	out[0] = type;
+	new DataView(out.buffer).setUint32(1, length);
+	out.set(name, 5);
+	out.set(sql, 5 + name.length);
+	return out;
+}
 
 /** One PGlite instance's session, shared by the sockets opened on it one after another. */
 interface Session {
@@ -149,14 +324,22 @@ interface Session {
 }
 const sessions = new WeakMap<object, Session>();
 
-type Listener = (...args: never[]) => void;
+/** The events a PGliteSocket emits, with their arguments */
+interface SocketEvents {
+	data: [data: Uint8Array];
+	error: [err: Error];
+	close: [];
+}
+type SocketEvent = keyof SocketEvents;
+type Listener<E extends SocketEvent> = (...args: SocketEvents[E]) => void;
 
 /** A Postgres socket whose far end is an in-process PGlite. Use it through createPool()/connect(), or
  *  pgliteSocket() for a `socket` factory of your own. */
 export class PGliteSocket implements PostgresSocket {
+	readonly inProcess = true;
 	readonly #pg: PGliteLike;
 	readonly #session: Session;
-	readonly #listeners = new Map<string, Listener[]>();
+	readonly #listeners: { [E in SocketEvent]: Listener<E>[] } = { data: [], error: [], close: [] };
 	readonly #queue: Uint8Array[] = [];
 	readonly #previous: Promise<void>;
 	#draining = false;
@@ -185,43 +368,36 @@ export class PGliteSocket implements PostgresSocket {
 		session.ended = new Promise((r) => (this.#endSession = r));
 	}
 
-	on(event: string, listener: Listener): this {
-		const list = this.#listeners.get(event);
-		if (list) list.push(listener);
-		else this.#listeners.set(event, [listener]);
+	on<E extends SocketEvent>(event: E, listener: Listener<E>): this {
+		this.#listeners[event].push(listener);
 		return this;
 	}
 
-	once(event: string, listener: Listener): this {
-		const wrapped = ((...args: never[]) => {
+	once<E extends SocketEvent>(event: E, listener: Listener<E>): this {
+		const wrapped: Listener<E> = (...args) => {
 			this.off(event, wrapped);
 			listener(...args);
-		}) as Listener;
+		};
 		return this.on(event, wrapped);
 	}
 
-	off(event: string, listener: Listener): this {
-		const list = this.#listeners.get(event);
-		const i = list ? list.indexOf(listener) : -1;
-		if (i >= 0) list!.splice(i, 1);
+	off<E extends SocketEvent>(event: E, listener: Listener<E>): this {
+		const list = this.#listeners[event];
+		const i = list.indexOf(listener);
+		if (i >= 0) list.splice(i, 1);
 		return this;
 	}
 
-	removeListener(event: string, listener: Listener): this {
+	removeListener<E extends SocketEvent>(event: E, listener: Listener<E>): this {
 		return this.off(event, listener);
 	}
 
-	listenerCount(event: string): number {
-		return this.#listeners.get(event)?.length ?? 0;
+	listenerCount(event: SocketEvent): number {
+		return this.#listeners[event].length;
 	}
 
-	#emit(event: 'data', data: Uint8Array): void;
-	#emit(event: 'error', err: Error): void;
-	#emit(event: 'close'): void;
-	#emit(event: string, arg?: unknown): void {
-		const list = this.#listeners.get(event);
-		if (!list) return;
-		for (const l of list.slice()) (l as (a?: unknown) => void)(arg); // a snapshot: once() listeners remove themselves
+	#emit<E extends SocketEvent>(event: E, ...args: SocketEvents[E]): void {
+		for (const l of this.#listeners[event].slice()) l(...args); // a snapshot: once() listeners remove themselves
 	}
 
 	write(data: Uint8Array): boolean {
@@ -309,7 +485,7 @@ export class PGliteSocket implements PostgresSocket {
 		}
 		this.#started = true;
 		this.#tailLen = 0;
-		await this.#pg.execProtocolRawStream(m, {
+		await this.#pg.execProtocolRawStream(withoutCopyIn(m), {
 			onRawData: (d) => {
 				this.#track(d);
 				if (!this.#closing) this.#emit('data', d.slice()); // PGlite's buffer is a view of its heap
@@ -365,10 +541,13 @@ export class PGliteSocket implements PostgresSocket {
 		}
 		const options = params.get('options');
 		if (options) settings.push(...optionSettings(options));
+		checkTimeouts(settings);
 		const reply = await this.#collect(m);
 		let applied: Uint8Array[] = [];
 		if (settings.length > 0) {
-			const sql = `select ${settings.map(([k, v]) => `set_config(${literal(k)}, ${literal(v)}, false)`).join(', ')}`;
+			const sql = `select ${
+				settings.map(([k, v]) => `set_config(${quoteLiteral(k)}, ${quoteLiteral(v)}, false)`).join(', ')
+			}`;
 			const res = await this.#collect(queryMessage(sql));
 			for (const [type, msg] of messages(res)) {
 				if (type === T_ERROR) {
@@ -417,40 +596,42 @@ export function pgliteSocket(pg: PGliteLike): () => Promise<PostgresSocket> {
 	};
 }
 
-// No cancel: without one the driver falls back to closing the socket. Without this transport it would use the
-// process-wide one and dial a real server on localhost with PGlite's backend key.
-const NO_TRANSPORT: Transport = {
-	connect: () => Promise.reject(new Error('@drizzle-team/postgres/pglite: connections go through the PGlite socket')),
-};
-
 function pgliteConfig<C extends PGliteConnectConfig>(pg: PGliteLike, config: C): ConnectConfig {
+	const { statementTimeout, idleInTransactionSessionTimeout, options } = config as ConnectConfig;
+	checkTimeouts([
+		['statement_timeout', String(statementTimeout ?? 0)],
+		['idle_in_transaction_session_timeout', String(idleInTransactionSessionTimeout ?? 0)],
+		...(options ? optionSettings(options) : []),
+	]);
 	return {
 		user: 'postgres',
 		database: 'postgres',
 		...config,
 		socket: pgliteSocket(pg),
-		transport: NO_TRANSPORT,
 		reconnect: false,
 	} as ConnectConfig;
 }
 
 /** Open a single connection to an in-process PGlite. */
-export function connect(pg: PGliteLike, config: PGliteConnectConfig = {}): Promise<Connection<{ pooled: false }>> {
-	return coreConnect(pgliteConfig(pg, config));
+export function connect(pg: PGliteLike, config: PGliteConnectConfig = {}): Promise<PGliteConnection> {
+	try {
+		return coreConnect(pgliteConfig(pg, config));
+	} catch (e) {
+		return Promise.reject(e);
+	}
 }
 
 /** Create a pool on an in-process PGlite: one connection, which queries share (see the file header). */
-export function createPool(pg: PGliteLike, config: PGlitePoolConfig = {}): Pool {
-	if (config.max !== undefined && config.max !== 1) {
-		throw new TypeError(
-			`@drizzle-team/postgres/pglite: max must be 1 (got ${String(config.max)}): PGlite runs one session`,
-		);
-	}
+export function createPool(pg: PGliteLike, config: PGlitePoolConfig = {}): PGlitePool {
 	const { reconnect: poolReconnect, ...rest } = config as PoolConfig;
 	return corePool({ ...pgliteConfig(pg, rest), max: 1, reconnect: poolReconnect } as PoolConfig);
 }
 
 addBrand(PGliteSocket, 'PGliteSocket');
 
-export { Connection, defaultDecoders, PgError, Pool };
-export type { ConnectConfig, PoolConfig };
+// what every wire entry exports; not replication, connection strings, or the socket and TLS types: PGlite runs in
+// process, with none of them
+// `new` on them needs a `socket`: connect and createPool give the PGlite one
+export * from './api-wire.ts';
+export { Connection } from './connection.ts';
+export { Pool } from './pool.ts';

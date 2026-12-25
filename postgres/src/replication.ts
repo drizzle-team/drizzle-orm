@@ -10,24 +10,26 @@
 import type { Duplex } from 'node:stream';
 import { md5Password, parseSaslMechanisms, peerCertDer, type Scram, scramForChannel } from './auth.ts';
 import { addBrand } from './brand.ts';
-import { getDefaultTransport, type NormalizedConfig, styleStartupParams, viaNeonProxy } from './connection.ts';
-import { buildDecoders } from './decode.ts';
+import { type NormalizedConfig, styleStartupParams, viaNeonProxy } from './connection.ts';
 import {
+	buildDecoders,
 	type CellDecoder,
 	type CodegenCol,
 	hasTypeDefinition,
 	pickDecoder,
 	replBinaryFor,
 	replBinaryForCol,
-	tagArrayCol,
+	withDecodeDefaults,
 } from './decode.ts';
+import { quoteIdent, quoteLiteral } from './encode.ts';
 import { parseErrorFields, PgError } from './errors.ts';
 import type { JsonMarker, SpecEntries, TransformMarker } from './json.ts';
+import type { QueryInfo, QueryMetrics } from './plugin.ts';
 import { parseDataRow, Parser, parseRowDescription, type RawMessage, W } from './protocol.ts';
 import type { CustomMarker } from './registry.ts';
 import { shapeCols, type TypeSpec } from './spec.ts';
 import type { ConnectConfig, Decoder } from './types.ts';
-import { resolveUrl } from './url.ts';
+import { requireTlsForBinding, resolveUrl, targetOf } from './url.ts';
 
 const PG_EPOCH_US = 946684800000000n; // 2000-01-01T00:00:00Z in µs
 
@@ -109,6 +111,7 @@ export type ReplicationConfig =
 	& Pick<
 		ConnectConfig,
 		| 'url'
+		| 'connectionString'
 		| 'host'
 		| 'port'
 		| 'user'
@@ -123,6 +126,11 @@ export type ReplicationConfig =
 		| 'jsonBigints'
 		| 'options'
 		| 'channelBinding'
+		| 'transport'
+		| 'temporal'
+		| 'int8'
+		| 'textValues'
+		| 'plugins'
 	>
 	& {
 		/** Enable TCP keepalive (`SO_KEEPALIVE`) — a liveness signal independent of `receiveTimeoutMs`.
@@ -421,22 +429,11 @@ export class ReplicationConnection {
 
 	constructor(config: ReplicationConfig = {}) {
 		const rc = resolveUrl(config);
-		// As in Connection: only "no TLS at all" is decidable up front. A custom `socket` owns its TLS and may
-		// expose the certificate, so scramForChannel decides that case at auth time.
-		if (rc.channelBinding === 'require' && !rc.socket && (!rc.ssl || rc.ssl === 'disable')) {
-			throw new Error(
-				'@drizzle/postgres: channel_binding=require needs TLS — the binding is a property of the TLS channel. Enable `ssl`, or use `channel_binding=prefer` to connect unbound.',
-			);
-		}
-		const user = rc.user || process.env.PGUSER || process.env.USER || process.env.USERNAME || 'postgres';
+		requireTlsForBinding(rc);
 		this.decoders = buildDecoders(rc.types, rc.jsonBigints);
 		this.keepAlive = rc.keepAlive;
 		this.cfg = {
-			host: rc.host || process.env.PGHOST || 'localhost',
-			port: rc.port || Number(process.env.PGPORT) || 5432,
-			user,
-			password: rc.password ?? process.env.PGPASSWORD ?? '',
-			database: rc.database || process.env.PGDATABASE || user,
+			...targetOf(rc),
 			ssl: rc.ssl && rc.ssl !== 'disable' ? rc.ssl : false,
 			applicationName: rc.applicationName || 'postgres-replication',
 			connectTimeout: rc.connectTimeout ?? 30000,
@@ -451,6 +448,12 @@ export class ReplicationConnection {
 			channelBinding: rc.channelBinding,
 			path: rc.path,
 			socket: rc.socket,
+			transport: rc.transport,
+			// how change rows decode, as query rows do
+			temporal: rc.temporal ?? 'date',
+			int8: rc.int8 ?? 'bigint',
+			textValues: rc.textValues ?? false,
+			plugins: rc.plugins ?? [],
 			// unused by the transport, present to satisfy NormalizedConfig:
 			decoders: this.decoders,
 			prepare: false,
@@ -458,13 +461,9 @@ export class ReplicationConnection {
 			pipelineDepth: 1,
 			pipelineAuto: false,
 			pipelineFlush: 'sync',
-			temporal: 'date',
-			int8: 'bigint',
-			textValues: false,
 			resultFields: false,
 			reuseBinaryOids: new Set(),
 			reconnect: { enabled: false, base: 0, max: 0, maxRetries: 0 },
-			plugins: [],
 		};
 	}
 
@@ -477,9 +476,12 @@ export class ReplicationConnection {
 	}
 
 	async connect(): Promise<void> {
-		const transport = this.cfg.socket ? null : getDefaultTransport();
+		const own = this.cfg.transport;
+		const transport = this.cfg.socket ? null : own ? own.connect.bind(own) : null;
 		if (!this.cfg.socket && !transport) {
-			throw new Error('@drizzle/postgres: no transport — import Drizzle Postgres (node) or pass config.socket');
+			throw new Error(
+				'@drizzle/postgres: no transport — use replication() of @drizzle-team/postgres (or its /node, /cf or /deno entry), or pass config.transport or config.socket',
+			);
 		}
 		const ac = new AbortController();
 		const timer = setTimeout(() => {
@@ -489,7 +491,7 @@ export class ReplicationConnection {
 		try {
 			this.socket = this.cfg.socket
 				? (await this.cfg.socket()) as unknown as Duplex
-				: await transport!(this.cfg, ac.signal);
+				: (await transport!(this.cfg, ac.signal)) as unknown as Duplex;
 			if (this.keepAlive) {
 				const delay = typeof this.keepAlive === 'object' ? this.keepAlive.initialDelayMs ?? 0 : 0;
 				try {
@@ -525,8 +527,20 @@ export class ReplicationConnection {
 				if (m.type === 'E') throw new PgError(parseErrorFields(m.body));
 				if (m.type === 'Z') break; // ParameterStatus/BackendKeyData skipped by next()
 			}
+		} catch (e) {
+			// A failed handshake leaves no connection behind: the socket would otherwise stay open, as nothing ends it
+			this.ended = true;
+			try {
+				this.socket?.destroy();
+			} catch { /* */ }
+			throw e;
 		} finally {
 			clearTimeout(timer);
+		}
+		for (const pl of this.cfg.plugins) {
+			try {
+				pl.onConnect?.({ database: this.cfg.database, host: this.cfg.host });
+			} catch { /* a plugin can't break the connection */ }
 		}
 	}
 
@@ -587,10 +601,22 @@ export class ReplicationConnection {
 		w?.();
 	}
 	private fail(e: Error): void {
+		this.disconnected(e);
 		this.err ??= e;
 		const w = this.wake;
 		this.wake = null;
 		w?.();
+	}
+	private disconnectFired = false;
+	// onDisconnect for the plugins, once: on end(), or when the connection fails first
+	private disconnected(error?: Error): void {
+		if (this.disconnectFired || this.ended) return;
+		this.disconnectFired = true;
+		for (const pl of this.cfg.plugins) {
+			try {
+				pl.onDisconnect?.({ error });
+			} catch { /* */ }
+		}
 	}
 	private forceResume(): void {
 		if (!this.qPaused) return;
@@ -660,6 +686,56 @@ export class ReplicationConnection {
 	// guard-free body of command(): used above, and by start()'s own pre-stream probes once
 	// start() already holds the reservation those probes run under.
 	private async run(sql: string): Promise<{ columns: string[]; rows: (string | null)[][] }> {
+		if (this.cfg.plugins.length === 0) return this.runCommand(sql);
+		const info: QueryInfo = { sql, paramCount: 0, database: this.cfg.database, host: this.cfg.host, prepared: false };
+		const states = this.cfg.plugins.map((pl) => {
+			try {
+				return pl.onQueryStart?.(info);
+			} catch {
+				return undefined;
+			}
+		});
+		const t0 = performance.now();
+		const metrics = (rows: number | null, columns: number, error?: Error): QueryMetrics => {
+			const total = performance.now() - t0;
+			return {
+				unit: 'ms',
+				queueWait: 0,
+				write: 0,
+				ttfb: total,
+				download: 0,
+				decode: 0,
+				total,
+				bytesSent: Buffer.byteLength(sql) + 6,
+				bytesReceived: 0,
+				rowCount: rows,
+				columnCount: columns,
+				command: null,
+				prepared: false,
+				...(error ? { error } : {}),
+			};
+		};
+		try {
+			const r = await this.runCommand(sql);
+			const m = metrics(r.rows.length, r.columns.length);
+			this.cfg.plugins.forEach((pl, i) => {
+				try {
+					pl.onQueryEnd?.(states[i], info, m);
+				} catch { /* */ }
+			});
+			return r;
+		} catch (e) {
+			const m = metrics(null, 0, e as Error);
+			this.cfg.plugins.forEach((pl, i) => {
+				try {
+					pl.onQueryError?.(states[i], info, e as Error, m);
+				} catch { /* */ }
+			});
+			throw e;
+		}
+	}
+
+	private async runCommand(sql: string): Promise<{ columns: string[]; rows: (string | null)[][] }> {
 		await this.exitCopyModeIfOpen();
 		this.frame('Q', Buffer.from(sql + '\0', 'utf8'));
 		let columns: string[] = [];
@@ -740,14 +816,14 @@ export class ReplicationConnection {
 		}
 	}
 
-	/** `START_REPLICATION`: an async stream of decoded {@link ReplicationEvent}s (proto v1 + messages).
-	 *  Tuple values decode via the driver's text decoder catalog (`config.types` honored).
-	 *  At-least-once: unacked events replay after a reconnect — dedupe by commit LSN. */
 	/** Whether the ACTIVE `start()` stream negotiated binary tuples (resolved `'auto'` included). */
 	get binaryTuples(): boolean {
 		return this.binaryMode;
 	}
 
+	/** `START_REPLICATION`: an async stream of decoded {@link ReplicationEvent}s (proto v1 + messages).
+	 *  Tuple values decode via the driver's text decoder catalog (`config.types` honored).
+	 *  At-least-once: unacked events replay after a reconnect — dedupe by commit LSN. */
 	async *start(opts: StartOptions): AsyncGenerator<ReplicationEvent> {
 		// Reserved before the first await, since a generator's body runs synchronously up to that
 		// point. The guard stays outside the try below — a rejected second caller must never reach the finally, or it'd release the first caller's reservation.
@@ -760,7 +836,7 @@ export class ReplicationConnection {
 			const from = opts.from !== undefined ? toLsn(opts.from) : 0n;
 			// publication_names is a comma-separated identifier list inside a single-quoted walsender
 			// option literal, so each name is escaped twice — once for the identifier, once for the literal it rides in.
-			const pubs = opts.publications.map((p) => `"${p.replace(/"/g, '""')}"`).join(',').replace(/'/g, "''");
+			const pubs = opts.publications.map(quoteIdent).join(',').replace(/'/g, "''");
 			this.shaped.clear();
 			this.relations.clear(); // relations re-announce per stream; stale entries would carry the previous stream's shapes
 			this.warned.clear(); // per-stream warning dedupe; a re-start() after a reconnect warns again
@@ -817,7 +893,7 @@ export class ReplicationConnection {
 			// Unconditional catalog probe — pgoutput itself only reports a missing publication lazily or
 			// not at all on PG18; see PublicationMissing. Uses run(): start() already holds the reservation.
 			if (opts.publications.length === 0) throw new PublicationEmpty();
-			const pubLits = opts.publications.map((p) => `'${p.replace(/'/g, "''")}'`).join(',');
+			const pubLits = opts.publications.map(quoteLiteral).join(',');
 			const pubProbe = await this.run(
 				'select n.name, p.oid is not null as present, coalesce(t.cnt, 0)::text'
 					+ ` from unnest(array[${pubLits}]::text[]) as n(name)`
@@ -863,9 +939,14 @@ export class ReplicationConnection {
 			}
 			this.leafPartitions = leaves;
 			const want = opts.binary ?? 'auto';
+			if (want === true && this.cfg.textValues) {
+				throw new TypeError(
+					"@drizzle/postgres: start({ binary: true }) can't apply with `textValues`: binary tuple values aren't the server's text. Leave `binary` out.",
+				);
+			}
 			let bin = want === true;
-			if (want === 'auto' && this.serverMajor >= 14) {
-				const lits = opts.publications.map((p) => `'${p.replace(/'/g, "''")}'`).join(',');
+			if (want === 'auto' && this.serverMajor >= 14 && !this.cfg.textValues) {
+				const lits = opts.publications.map(quoteLiteral).join(',');
 				const probe = await this.run(
 					'select distinct a.atttypid from pg_publication_tables pt'
 						+ ' join pg_namespace n on n.nspname = pt.schemaname'
@@ -876,9 +957,11 @@ export class ReplicationConnection {
 				// Capability gate, nothing more: every published AND shaped column must have a binary
 				// decoder (unknown-typed shape cols defer to the relation default). One undecodable column keeps the whole stream text.
 				bin = probe.rows.length > 0
-					&& probe.rows.every((r) => replBinaryFor(Number(r[0]), this.decoders) !== null)
+					&& probe.rows.every((r) => this.binaryFor(Number(r[0])) !== null)
 					&& [...this.shaped.values()].every(({ cols }) =>
-						cols.every((c) => (c.oid === 0 && !hasTypeDefinition(c)) || replBinaryForCol(c, this.decoders) !== null)
+						cols.every((c) =>
+							(c.oid === 0 && !hasTypeDefinition(c)) || replBinaryForCol(this.shapedDefaults(c), this.decoders) !== null
+						)
 					);
 			}
 			this.binaryMode = bin;
@@ -1232,6 +1315,22 @@ export class ReplicationConnection {
 	/** Per-column decoders + output keys for an announced relation. Shape-declared columns decode via
 	 *  their declared spec — same resolution as a `query() { shape }` — keyed by the SHAPE key
 	 *  ({@link TableShape.columns} maps key -> SQL column when they differ); the rest via {@link pickDecoder}'s defaults. */
+	// The config's decode defaults (temporal, int8, textValues) on a column, as a query applies them
+	private withDefaults(col: CodegenCol): CodegenCol {
+		return withDecodeDefaults([col], this.cfg)[0]!;
+	}
+	// A shaped column for the binary decoders: the defaults change it only when they differ from the driver's
+	private shapedDefaults(col: CodegenCol): CodegenCol {
+		return this.cfg.temporal === 'date' && this.cfg.int8 === 'bigint' ? col : this.withDefaults(col);
+	}
+	// The binary tuple decoder of an unshaped column of `oid`, with the decode defaults; null when binary can't
+	// give the value they ask for, which keeps the stream text
+	private binaryFor(oid: number): CellDecoder | null {
+		if (this.cfg.temporal === 'date' && this.cfg.int8 === 'bigint') return replBinaryFor(oid, this.decoders);
+		const col = this.withDefaults({ name: '', oid });
+		return col.js || col.array?.js ? replBinaryForCol(col, this.decoders) : replBinaryFor(oid, this.decoders);
+	}
+
 	private relEntry(info: ReplicationRelation): RelEntry {
 		const shape = this.shaped.get(info.schema + '\0' + info.table);
 		const names = info.columns.map((c) => c.name);
@@ -1272,13 +1371,13 @@ export class ReplicationConnection {
 		const xf = (d: CellDecoder, f: (v: unknown) => unknown): CellDecoder => (b, o, l) => f(d(b, o, l));
 		const decoders = info.columns.map((c) => {
 			const sc = bySql.get(c.name);
-			// tagArrayCol: a built-in array OID decodes '{…}' to a JS array, exactly as a plain query() does
-			// (and as the binary tuple path already does via array_recv) — no-op on already-tagged shape cols.
-			if (!sc) return pickDecoder(tagArrayCol({ name: c.name, oid: c.oid }), this.decoders);
+			// withDefaults: the config's temporal/int8/textValues, and a built-in array OID decodes '{…}' to a JS
+			// array, exactly as a plain query() does (and as the binary tuple path already does via array_recv).
+			if (!sc) return pickDecoder(this.withDefaults({ name: c.name, oid: c.oid }), this.decoders);
 			// oid 0 = 'unknown': defer to the live relation oid. format:'binary' is a QUERY wire
 			// request (BINARY_FAST auto-request in resolveLeaf) — these tuple values arrive as text.
 			const d = pickDecoder(
-				tagArrayCol({ ...sc, oid: sc.oid === 0 ? c.oid : sc.oid, format: undefined }),
+				this.withDefaults({ ...sc, oid: sc.oid === 0 ? c.oid : sc.oid, format: undefined }),
 				this.decoders,
 			);
 			return sc.xform ? xf(d, sc.xform) : d;
@@ -1286,10 +1385,10 @@ export class ReplicationConnection {
 		const bin = this.binaryMode
 			? info.columns.map((c) => {
 				const sc = bySql.get(c.name);
-				if (!sc) return replBinaryFor(c.oid, this.decoders);
+				if (!sc) return this.binaryFor(c.oid);
 				const d = sc.oid === 0 && !sc.json && !hasTypeDefinition(sc)
-					? replBinaryFor(c.oid, this.decoders)
-					: replBinaryForCol(sc, this.decoders);
+					? this.binaryFor(c.oid)
+					: replBinaryForCol(this.shapedDefaults(sc), this.decoders);
 				return d && sc.xform ? xf(d, sc.xform) : d;
 			})
 			: null;
@@ -1312,6 +1411,7 @@ export class ReplicationConnection {
 	}
 
 	end(): void {
+		this.disconnected();
 		this.ended = true;
 		this.clearTimers();
 		this.forceResume(); // a paused socket left paused after the stream ends would never drain

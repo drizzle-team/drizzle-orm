@@ -375,7 +375,9 @@ export interface RawMessage {
 	body: Buffer;
 }
 
-const NO_BYTES = Buffer.alloc(0);
+// made on first use, as Buffer may be installed only by a client
+let noBytes: Buffer | undefined;
+const NO_BYTES = () => (noBytes ??= Buffer.alloc(0));
 
 /** One complete message, in place: its type byte and where its body sits in `buf`. `buf` is the chunk
  *  that carried it (or the one buffer a cut message was joined into), so `start - 5` is the frame start. */
@@ -384,7 +386,7 @@ export type MessageSink = (type: number, buf: Buffer, start: number, end: number
 /** Incremental parser: feed socket chunks, get complete messages. */
 export class Parser {
 	// A header cut short: fewer than 5 bytes, so the message length is not known yet.
-	private buf: Buffer = NO_BYTES;
+	private buf: Buffer = NO_BYTES();
 	// A message cut short: its pieces so far, as views into the chunks that carried them. They are joined
 	// once, when the last piece arrives. Joining on every chunk instead copies the message again each
 	// time, so a message spread over n chunks would cost n² (a 64 MB row: about a second).
@@ -411,7 +413,7 @@ export class Parser {
 			buf = chunk.subarray(need); // the rest of the chunk is parsed in place
 		} else if (this.buf.length !== 0) {
 			buf = Buffer.concat([this.buf, chunk]);
-			this.buf = NO_BYTES;
+			this.buf = NO_BYTES();
 		}
 		const n = buf.length;
 		let off = 0;
@@ -475,7 +477,8 @@ export function parseRowDescription(body: Buffer): Field[] {
 const KNOWN_COMMANDS = 'SELECT INSERT UPDATE DELETE MERGE BEGIN COMMIT ROLLBACK COPY FETCH MOVE SET'.split(' ');
 const COMMANDS: string[][] = []; // by length
 for (const c of KNOWN_COMMANDS) (COMMANDS[c.length] ??= []).push(c);
-const HAS_LATIN1_SLICE = typeof (Buffer.prototype as { latin1Slice?: unknown }).latin1Slice === 'function';
+const HAS_LATIN1_SLICE = typeof Buffer !== 'undefined'
+	&& typeof (Buffer.prototype as { latin1Slice?: unknown }).latin1Slice === 'function';
 
 function commandName(b: Buffer, n: number): string {
 	const known = COMMANDS[n];

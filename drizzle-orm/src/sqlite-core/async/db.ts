@@ -41,7 +41,7 @@ const sqliteSyncBuilders: SQLiteDatabaseBuilders = {
 	relationalQuery: SQLiteSyncRelationalQuery,
 };
 
-/** The query builders of {@link SQLiteAsyncDatabase.with}: they run with it's CTEs */
+/** The query builders of {@link SQLiteAsyncDatabase.with}: they run with its CTEs */
 export type SQLiteAsyncWithBuilders<TResultKind extends 'sync' | 'async', TRunResult> = Pick<
 	SQLiteAsyncDatabase<TResultKind, TRunResult, any>,
 	'select' | 'selectDistinct' | 'update' | 'insert' | 'delete'

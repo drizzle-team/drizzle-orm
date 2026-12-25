@@ -1,6 +1,7 @@
 import { entityKind, is } from './entity.ts';
 import type { SQL, SQLChunk, SQLWrapper } from './sql/sql.ts';
-import { IsAlias, OriginalName, Qualifier, TableColumns, TableName, TableSchema } from './table.utils.ts';
+import type { Qualifier } from './table.utils.ts';
+import { IsAlias, OriginalName, TableColumns, TableName, TableSchema } from './table.utils.ts';
 
 export interface Subquery<
 	// eslint-disable-next-line @typescript-eslint/no-unused-vars

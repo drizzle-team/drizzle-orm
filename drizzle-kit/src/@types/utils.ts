@@ -59,4 +59,5 @@ Object.defineProperty(Array.prototype, 'random', {
 	configurable: true,
 });
 
+// oxlint-disable-next-line typescript/no-useless-empty-export
 export {};

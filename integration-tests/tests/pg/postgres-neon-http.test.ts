@@ -1,10 +1,22 @@
-import { createPool as createNeonHttpClient } from '@drizzle-team/postgres/neon-http';
-import { defineRelations, sql } from 'drizzle-orm';
-import { boolean, getTableConfig, integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { client as createNeonHttpClient, type NeonHttpClient } from '@drizzle-team/postgres/neon-http';
+import { defineRelations, eq, sql } from 'drizzle-orm';
+import {
+	boolean,
+	getTableConfig,
+	integer,
+	jsonb,
+	pgMaterializedView,
+	pgTable,
+	serial,
+	text,
+	timestamp,
+} from 'drizzle-orm/pg-core';
 import { drizzle as drizzleNeonHttp, type PostgresNeonHttpDatabase } from 'drizzle-orm/postgres/neon-http';
 import { migrate } from 'drizzle-orm/postgres/neon-http/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import { describe, expect, expectTypeOf } from 'vitest';
+import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres/neon-http';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/neon-http/migrator';
+import { describe, expect, expectTypeOf, vi } from 'vitest';
 import { randomString } from '~/utils';
 import {
 	allTypesData,
@@ -22,9 +34,38 @@ import {
 } from './all-types';
 import { tests } from './common';
 import { localNeonHttpOptions, postgresNeonHttpTest as test } from './instrumentation';
-import { usersMigratorTable } from './schema';
+import { tests as migratorTests } from './migrator';
+import { usersMigratorTable, usersTable } from './schema';
 
 const skips = [
+	// Rows are mapped by driver-side shapes, drivers have no `jit` option
+	'Mappers: correct mappers enabled',
+	"No nullification on non-joined table's all-null object - Jit mappers",
+	'Cross-table group never nullified - Jit mappers',
+	'SQL field groups are never nullified - Jit mappers',
+	'Nullify all-null group from from nullable join - Jit mappers',
+	"Don't disregard added SQL field during join nullification - Jit mappers",
+	'Mappers: deep nullification - Jit mappers',
+	'Nested partial select left join: null first column - Jit mappers',
+	'Mappers: simple select - no rows - Jit mappers',
+	'Mappers: select - nothing to decode - text - Jit mappers',
+	'Mappers: select - nothing to decode - null - Jit mappers',
+	'Mappers: insert returning all + select + update returning + delete returning - Jit mappers',
+	'Mappers: select complex selections - Jit mappers',
+	'Mappers: relational - Jit mappers',
+	'Mappers - JsonObject: field kinds - Jit mappers',
+	'Mappers - JsonObject: join nullability - Jit mappers',
+	'Mappers - JsonObject: automatic selection - Jit mappers',
+	'Mappers: SQL fields of joined subquery are nullable with it - Jit mappers',
+	'Subqueries: tables, clashing columns and scalar subqueries are referenced through the source - Jit mappers',
+	'Mappers: nullability of nested selections - Jit mappers',
+	'Mappers - JsonObject: selection from subquery - Jit mappers',
+	'Mappers - JsonObject: selection from $with subquery - Jit mappers',
+	'Mappers - JsonObject: joined subquery - Jit mappers',
+	'Mappers - JsonArray: field kinds - Jit mappers',
+	'Mappers - JsonArray: subqueries - Jit mappers',
+	'Mappers: deep nullification of joined subquery - Jit mappers',
+	'Column as decoder applies codecs - Jit mappers',
 	'Query error params - transaction',
 	'RQB v2 transaction find first - no rows',
 	'RQB v2 transaction find first - multiple rows',
@@ -40,11 +81,22 @@ const skips = [
 	'transaction with options (accessMode read only)',
 	'transaction with options (deferrable)',
 	'transaction with an empty options object',
+	'transaction',
+	'transaction rollback',
+	'nested transaction',
+	'nested transaction rollback',
 	// Default client has no codes, uses shapes instead
 	'all types ~codecs~',
 ];
 
 tests(test, skips);
+// drizzle-orm 0.45 has no `postgres/neon-http`
+migratorTests(test, {
+	migrate,
+	// db.batch throws the client's error as it is (postgres/neon-http/session.ts)
+	rawBatchErrors: true,
+	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
 
 // https://github.com/drizzle-team/drizzle-orm/issues/661
 test('raw db.execute type matches returned data', async ({ db: fixtureDb }) => {
@@ -261,7 +313,7 @@ describe('migrator', () => {
 		rmSync(migrationDir, { recursive: true });
 	});
 
-	test('migrator : a failing migration leaves nothing applied', async ({ db }) => {
+	test('migrator : a failing migration leaves broken unapplied', async ({ db }) => {
 		await db.execute(sql`drop schema if exists "drizzle" cascade;`);
 		await db.execute(sql`drop table if exists neon_http_mig_ok`);
 
@@ -275,6 +327,7 @@ describe('migrator', () => {
 			'CREATE TABLE "neon_http_mig_ok" ("id" integer);',
 		);
 
+		// The statements of a migration go as one batch, and this driver gives the database's error for it as it is
 		await expect(migrate(db as any as PostgresNeonHttpDatabase<any>, { migrationsFolder: migrationDir })).rejects
 			.toThrow(
 				/already exists/i,
@@ -283,12 +336,12 @@ describe('migrator', () => {
 		const present = await db.execute<{ present: boolean }>(
 			sql`select to_regclass('public.neon_http_mig_ok') is not null as present`,
 		);
-		expect(present.rows[0]!.present).toBe(false);
+		expect(present.rows[0]!.present).toBe(true);
 
 		const applied = await db.execute<{ n: number }>(
 			sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
 		);
-		expect(applied.rows[0]!.n).toBe(0);
+		expect(applied.rows[0]!.n).toBe(1);
 
 		await db.execute(sql`drop schema "drizzle" cascade`);
 		rmSync(migrationDir, { recursive: true });
@@ -734,3 +787,136 @@ describe('driver-specific', () => {
 		await assertAllTypesEmptyArrays(db, allTypesTable, { rqb: true });
 	});
 });
+
+for (
+	const [label, auth, expectToken] of [
+		['$withAuth tests', (token: string) => token, (got: unknown, token: string) => expect(got).toStrictEqual(token)],
+		[
+			'$withAuth callback tests',
+			(token: string) => () => token,
+			(got: unknown, token: string) => expect((got as () => string)()).toStrictEqual(token),
+		],
+		['$withAuth async callback tests', (token: string) => async () => token, async (got: unknown, token: string) => {
+			const pending = (got as () => Promise<string>)();
+			expect(pending).toBeInstanceOf(Promise);
+			expect(await pending).toStrictEqual(token);
+		}],
+	] as const
+) {
+	describe(label, (it) => {
+		const client = {
+			execute: vi.fn(async (..._args: unknown[]) => ({ rows: [], fields: [], rowCount: 0, command: 'SELECT' })),
+			batch: vi.fn(async (..._args: unknown[]) => []),
+			parallel: vi.fn(async (..._args: unknown[]) => []),
+		};
+		const db = drizzleNeonHttp({
+			client: client as unknown as NeonHttpClient,
+			relations: defineRelations({ usersTable }),
+		});
+		const lastQuery = (token: string) =>
+			expectToken((client.execute.mock.lastCall?.[2] as { authToken?: unknown } | undefined)?.authToken, token);
+
+		it('$count', async () => {
+			await db.$withAuth(auth('$count')).$count(usersTable).catch(() => null);
+
+			await lastQuery('$count');
+		});
+
+		it('delete', async () => {
+			await db.$withAuth(auth('delete')).delete(usersTable).catch(() => null);
+
+			await lastQuery('delete');
+		});
+
+		it('select', async () => {
+			await db.$withAuth(auth('select')).select().from(usersTable).catch(() => null);
+
+			await lastQuery('select');
+		});
+
+		it('selectDistinct', async () => {
+			await db.$withAuth(auth('selectDistinct')).selectDistinct().from(usersTable).catch(() => null);
+
+			await lastQuery('selectDistinct');
+		});
+
+		it('selectDistinctOn', async () => {
+			await db.$withAuth(auth('selectDistinctOn')).selectDistinctOn([usersTable.name]).from(usersTable).catch(() =>
+				null
+			);
+
+			await lastQuery('selectDistinctOn');
+		});
+
+		it('update', async () => {
+			await db.$withAuth(auth('update')).update(usersTable).set({
+				name: 'CHANGED',
+			}).where(eq(usersTable.name, 'TARGET')).catch(() => null);
+
+			await lastQuery('update');
+		});
+
+		it('insert', async () => {
+			await db.$withAuth(auth('insert')).insert(usersTable).values({
+				name: 'WITHAUTHUSER',
+			}).catch(() => null);
+
+			await lastQuery('insert');
+		});
+
+		it('with', async () => {
+			await db.$withAuth(auth('with')).with(db.$with('WITH').as((qb) => qb.select().from(usersTable))).select().from(
+				usersTable,
+			).catch(() => null);
+
+			await lastQuery('with');
+		});
+
+		it('rqbV2', async () => {
+			await db.$withAuth(auth('rqbV2')).query.usersTable.findFirst().catch(() => null);
+
+			await lastQuery('rqbV2');
+		});
+
+		it('exec', async () => {
+			await db.$withAuth(auth('exec')).execute(`SELECT 1`).catch(() => null);
+
+			await lastQuery('exec');
+		});
+
+		it('prepared', async () => {
+			const prep = db.$withAuth(auth('prepared')).select().from(usersTable).prepare('withAuthPrepared');
+
+			await prep.execute().catch(() => null);
+
+			await lastQuery('prepared');
+		});
+
+		it('refreshMaterializedView', async () => {
+			const johns = pgMaterializedView('johns')
+				.as((qb) => qb.select().from(usersTable).where(eq(usersTable.name, 'John')));
+
+			await db.$withAuth(auth('refreshMaterializedView')).refreshMaterializedView(johns);
+
+			await lastQuery('refreshMaterializedView');
+		});
+
+		it('batch', async () => {
+			await db.$withAuth(auth('batch')).batch([db.select().from(usersTable)]).catch(() => null);
+
+			await expectToken(
+				(client.batch.mock.lastCall?.[1] as { authToken?: unknown } | undefined)?.authToken,
+				'batch',
+			);
+		});
+
+		it('parallel', async () => {
+			await db.$withAuth(auth('parallel')).parallel([db.select().from(usersTable)]).catch(() => null);
+
+			await expectToken(
+				(client.parallel.mock.lastCall?.[1] as { authToken?: unknown } | undefined)?.authToken,
+				'parallel',
+			);
+		});
+	});
+}

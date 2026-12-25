@@ -1,7 +1,7 @@
 /**
  * How a runtime wraps what a builder runs: a builder's HKT (or the builder itself) carries one, and the common builder
- * types it's `prepare` and `execute` through it. `result` is the query's result; the runtime gives the types built
- * from it. Shared by every dialect: each runtime of a dialect fills it with it's own prepared query
+ * types its `prepare` and `execute` through it. `result` is the query's result; the runtime gives the types built
+ * from it. Shared by every dialect: each runtime of a dialect fills it with its own prepared query
  */
 export interface QueryRuntimeHKT {
 	readonly result: unknown;

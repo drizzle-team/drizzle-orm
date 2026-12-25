@@ -28,7 +28,7 @@ export function startWalProxy(targetHost: string, targetPort: number) {
 		let startupBytesSeen = 0;
 		let startupLength: number | null = null;
 
-		client.on('data', (chunk) => {
+		client.on('data', (chunk: Buffer) => {
 			if (!classified) {
 				startupChunks.push(chunk);
 				startupBytesSeen += chunk.length;

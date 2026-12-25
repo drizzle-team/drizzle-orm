@@ -1,5 +1,5 @@
 import type { MigrationConfig } from '~/migrator.ts';
-import { readMigrationFiles } from '~/migrator.ts';
+import { readPgMigrationFiles } from '~/migrator.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { migrateHttp } from '../http/session.ts';
 import type { EffectPostgresNeonHttpDatabase } from './driver.ts';
@@ -16,6 +16,6 @@ export function migrate<TRelations extends AnyRelations>(
 	db: EffectPostgresNeonHttpDatabase<TRelations>,
 	config: MigrationConfig,
 ) {
-	const migrations = readMigrationFiles(config);
+	const migrations = readPgMigrationFiles(config);
 	return migrateHttp(migrations, db.session, config);
 }

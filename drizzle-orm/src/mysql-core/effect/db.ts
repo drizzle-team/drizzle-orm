@@ -35,7 +35,7 @@ const mysqlEffectBuilders: MySqlDatabaseBuilders = {
 	relationalQuery: MySqlEffectRelationalQuery,
 };
 
-/** The query builders of {@link MySqlEffectDatabase.with}: they run with it's CTEs */
+/** The query builders of {@link MySqlEffectDatabase.with}: they run with its CTEs */
 export type MySqlEffectWithBuilders<
 	TEffectHKT extends QueryEffectHKTBase,
 	TQueryResult extends MySqlQueryResultHKT,

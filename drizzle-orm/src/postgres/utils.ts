@@ -1,14 +1,25 @@
-import type { PgType, Pool, PoolQuery } from '#postgres';
-import { isBrand } from '#postgres/brand';
+import type { BatchStatement, PgType } from '#postgres';
 import type { BatchItem } from '~/batch.ts';
 import { is } from '~/entity.ts';
 import type { PgColumn } from '~/pg-core/columns/common.ts';
 import type { PgDialect } from '~/pg-core/dialect.ts';
+import type { EffectDrizzlePgConfig } from '~/pg-core/effect/utils.ts';
 import { PgBasePreparedQuery, PgBoundQuery } from '~/pg-core/session.ts';
 import { PgTable } from '~/pg-core/table.ts';
+import type { DrizzlePgConfig } from '~/pg-core/utils.ts';
+import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { chunkKindOf, chunkKinds, fillPlaceholders, Param, Placeholder } from '~/sql/sql.ts';
 import { Table } from '~/table.ts';
 import type { PostgresMultiPrepared } from './session.ts';
+
+// Rows are mapped by driver-side shapes, so there are no mappers for `jit` to apply to
+export type DrizzlePostgresConfig<
+	TRelations extends AnyRelations = EmptyRelations,
+> = Omit<DrizzlePgConfig<TRelations>, 'jit'>;
+
+export type EffectDrizzlePostgresConfig<
+	TRelations extends AnyRelations = EmptyRelations,
+> = Omit<EffectDrizzlePgConfig<TRelations>, 'jit'>;
 
 // The statements of `batch`, `pipeline`, `parallel` and the bulk writes, built the same way for the async and the
 // Effect driver. They load no runtime of either, so importing one driver does not load the other
@@ -44,54 +55,44 @@ function boundValues(item: unknown): Record<string, unknown> | undefined {
 }
 
 /**
- * The items of `batch`, `pipeline` or `parallel` as the pool's queries: the async and the Effect driver build them
- * here, the same way. A prepared item runs under it's statement name, and a builder is prepared unnamed. Each query
- * is passed to `logQuery`, as a query run on it's own is logged.
+ * The items of `batch`, `pipeline` or `parallel` as statements in object form, which cost the driver no lazy query: the
+ * async and the Effect driver build them here, the same way. A prepared item runs under its statement name, and a
+ * builder is prepared unnamed. Each query is passed to `logger`, as a query run on its own is logged.
  *
  * @internal
  */
-export function buildPoolQueries(
-	client: unknown,
-	method: 'batch' | 'pipeline' | 'parallel',
+export function buildMultiQueries(
 	queries: readonly unknown[],
-	logQuery: (sql: string, params: unknown[]) => void,
-): { pool: Pool; prepared: PostgresMultiPrepared[]; built: PoolQuery[] } {
-	// `instanceof Pool` would load the bundled client for a pool from the standalone package.
-	if (!isBrand<Pool>(client, 'Pool')) throw new Error(`\`${method}\` method is only supported on connection pools!`);
-	const pool = client;
-
+	logger: { logQuery(sql: string, params: unknown[]): void },
+): { prepared: PostgresMultiPrepared[]; built: BatchStatement[] } {
 	const prepared: PostgresMultiPrepared[] = new Array(queries.length);
-	const built: PoolQuery[] = new Array(queries.length);
+	const built: BatchStatement[] = new Array(queries.length);
 	for (let i = 0; i < queries.length; ++i) {
 		const item = queries[i]!;
-		// A prepared query is used as is, so it's statement name reaches the driver; a builder is prepared unnamed.
+		// A prepared query is used as is, so its statement name reaches the driver; a builder is prepared unnamed.
 		const preparedQuery = (is(item, PgBoundQuery)
 			? item.prepared
 			: is(item, PgBasePreparedQuery)
 			? item
 			: (item as BatchItem<'pg'>)._prepare()) as PostgresMultiPrepared;
-		const builtQuery = preparedQuery.getQuery();
-		const params = batchParams(builtQuery.params, boundValues(item));
-		logQuery(builtQuery.sql, params);
+		const { sql, params: queryParams } = preparedQuery.getQuery();
+		const params = batchParams(queryParams, boundValues(item));
+		logger.logQuery(sql, params);
 		prepared[i] = preparedQuery;
-		built[i] = preparedQuery.mode === 'arrays'
-			? pool.query(builtQuery.sql, params, {
-				name: preparedQuery.name,
-				mode: 'array',
-				shape: preparedQuery.shape,
-			})
-			: pool.query(builtQuery.sql, params, {
-				name: preparedQuery.name,
-				mode: 'object',
-				shape: preparedQuery.shape,
-			});
+		built[i] = {
+			sql,
+			params,
+			name: preparedQuery.name,
+			mode: preparedQuery.mode === 'arrays' ? 'array' : 'object',
+			shape: preparedQuery.shape,
+		};
 	}
 
-	return { pool, prepared, built };
+	return { prepared, built };
 }
 
 /**
- * The params of a batch item's query as the driver got them, for it's error: placeholders filled from the item's
+ * The params of a batch item's query as the driver got them, for its error: placeholders filled from the item's
  * bound values
  *
  * @internal
@@ -160,7 +161,7 @@ function bulkParam(method: string, value: unknown, col: PgColumn, codecs: PgDial
  * The driver's `bulkInsert` arguments for the given rows.
  *
  * They are for the driver's multi-row `values` insert (`defaults: true`), which every `bulkInsert` uses. It is the
- * only one that can leave a single cell to it's database default, written as `DEFAULT` in the statement: an
+ * only one that can leave a single cell to its database default, written as `DEFAULT` in the statement: an
  * `unnest` over arrays sends every column for every row, so a missing cell would arrive as NULL and override the
  * default. With one kind of statement for every call, the rows are not inspected to choose between two paths that
  * behave differently, and column types that have no array form (arrays, enums, custom types) need no fallback.
@@ -214,7 +215,7 @@ export function buildBulkInsert(dialect: PgDialect, table: PgTable, rows: readon
 	}
 
 	// The driver's `values` statement infers parameter types from the target columns: the types here only
-	// complete the column record it's API takes
+	// complete the column record its API takes
 	const columns: Record<string, PgType> = {};
 	for (const c of included) {
 		const col = entries[c]![1];

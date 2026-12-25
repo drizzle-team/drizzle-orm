@@ -1,8 +1,10 @@
 import type { View } from '~/view.ts';
 import { ColumnTableAliasProxyHandler, TableAliasProxyHandler } from './alias.ts';
 import { entityKind, is } from './entity.ts';
-import { chunkKindOf, chunkKinds, isChunk } from './sql/sql.ts';
+import { chunkKindOf, chunkKinds, isChunk, JsonArray, JsonObject, SQL, sql } from './sql/sql.ts';
 import type { Subquery } from './subquery.ts';
+import { TableColumns } from './table.utils.ts';
+import { firstFieldOf } from './utils.ts';
 import { ViewBaseConfig } from './view-common.ts';
 
 export class SelectionProxyHandler<T extends Subquery | Record<string, unknown> | View>
@@ -45,6 +47,14 @@ export class SelectionProxyHandler<T extends Subquery | Record<string, unknown> 
 
 	constructor(config: SelectionProxyHandler<T>['config']) {
 		this.config = { ...config };
+	}
+
+	private jsonHandler: SelectionProxyHandler<Record<string, unknown>> | undefined;
+
+	private jsonFieldsHandler(): SelectionProxyHandler<Record<string, unknown>> {
+		if (this.config.sqlBehavior === 'sql') return this as SelectionProxyHandler<Record<string, unknown>>;
+
+		return this.jsonHandler ??= new SelectionProxyHandler({ ...this.config, sqlBehavior: 'sql' });
 	}
 
 	get(subquery: T, prop: string | symbol, receiver: any): any {
@@ -95,10 +105,7 @@ export class SelectionProxyHandler<T extends Subquery | Record<string, unknown> 
 				return value.sql;
 			}
 
-			const newValue = value.clone();
-			newValue.isSelectionField = true;
-			newValue.origin = this.config.alias;
-			return newValue;
+			return value.bindToOrigin(this.config.alias);
 		}
 
 		if (isChunk(value, valueKind, chunkKinds.sql)) {
@@ -108,6 +115,36 @@ export class SelectionProxyHandler<T extends Subquery | Record<string, unknown> 
 
 			throw new Error(
 				`You tried to reference "${prop}" field from a subquery, which is a raw SQL field, but it doesn't have an alias declared. Please add an alias to the field using ".as('alias')" method.`,
+			);
+		}
+
+		if (isChunk(value, valueKind, chunkKinds.jsonObject)) {
+			if (value.alias !== undefined || this.config.sqlBehavior === 'sql') {
+				const { alias } = this.config;
+				if (alias === undefined) return value;
+
+				return new JsonObject(
+					new Proxy(value.selection, this.jsonFieldsHandler()) as typeof value.selection,
+					value.alias,
+					alias,
+				);
+			}
+
+			throw new Error(
+				`You tried to reference "${prop}" field from a subquery, which is an un-aliased JSON object field. Please add an alias to the field using ".as('alias')" method.`,
+			);
+		}
+
+		if (isChunk(value, valueKind, chunkKinds.jsonArray)) {
+			if (value.alias !== undefined || this.config.sqlBehavior === 'sql') {
+				const { alias } = this.config;
+				if (alias === undefined) return value;
+
+				return new JsonArray(this.jsonArrayItem(value.item), value.alias, alias);
+			}
+
+			throw new Error(
+				`You tried to reference "${prop}" field from a subquery, which is an un-aliased JSON array field. Please add an alias to the field using ".as('alias')" method.`,
 			);
 		}
 
@@ -127,10 +164,56 @@ export class SelectionProxyHandler<T extends Subquery | Record<string, unknown> 
 			return value;
 		}
 
+		// Scalar subqueries selected in a subquery or view are its fields, referenced by their alias
+		if (isChunk(value, valueKind, chunkKinds.subquery) && this.config.alias !== undefined) {
+			return this.scalarSubqueryField(value);
+		}
+
+		// Tables selected as a whole are groups of their columns, which have to be bound to the alias
+		if (isChunk(value, valueKind, chunkKinds.table)) {
+			return new Proxy(
+				value[TableColumns as keyof typeof value] as Record<string, unknown>,
+				this as ProxyHandler<Record<string, unknown>>,
+			);
+		}
+
 		if (typeof value !== 'object' || value === null) {
 			return value;
 		}
 
-		return new Proxy(value, new SelectionProxyHandler(this.config));
+		return new Proxy(value, this);
+	}
+
+	private jsonArrayItem<TItem>(item: TItem): TItem {
+		const holder = { item };
+		return this.jsonFieldsHandler().get(holder, 'item', holder) as TItem;
+	}
+
+	/** Field of the source referencing scalar subquery by its alias, decoded as subquery's single field */
+	private scalarSubqueryField(subquery: Subquery): unknown {
+		const origin = this.config.alias!;
+		const { alias } = subquery._;
+		const entry = firstFieldOf(subquery._.selectedFields);
+		const entryKind = chunkKindOf(entry);
+
+		if (isChunk(entry, entryKind, chunkKinds.jsonObject)) {
+			const selection = new Proxy(entry.selection, this.jsonFieldsHandler()) as typeof entry.selection;
+			return new JsonObject(selection, alias, origin);
+		}
+		if (isChunk(entry, entryKind, chunkKinds.jsonArray)) {
+			return new JsonArray(this.jsonArrayItem(entry.item), alias, origin);
+		}
+
+		const decoder = isChunk(entry, entryKind, chunkKinds.column)
+			? entry
+			: isChunk(entry, entryKind, chunkKinds.sql)
+			? entry.decoder
+			: isChunk(entry, entryKind, chunkKinds.aliased)
+			? entry.sql.decoder
+			: undefined;
+		const sqlField = sql`${subquery}`;
+		const field = new SQL.Aliased(decoder ? sqlField.mapWith(decoder) : sqlField, alias, origin);
+		field.isSelectionField = true;
+		return field;
 	}
 }

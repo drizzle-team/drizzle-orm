@@ -13,7 +13,13 @@ import type {
 } from '../dialects/sqlite/ddl';
 import { interimToDDL } from '../dialects/sqlite/ddl';
 import { ddlDiff } from '../dialects/sqlite/diff';
-import { fromDatabase as fd } from '../dialects/sqlite/introspect';
+import {
+	fromDatabase as fd,
+	type IntrospectCatalog,
+	introspectCatalog as ic,
+	introspectDetails as id,
+	type RelationListItem,
+} from '../dialects/sqlite/introspect';
 // import { ddlToTypeScript as dtt } from '../dialects/sqlite/typescript';
 import { mockResolver } from '../utils/mocks';
 
@@ -137,6 +143,51 @@ export const diffSqlite = async (
 };
 
 export const fromDatabase = fd;
+
+// On-demand introspection. `fromDatabase` reads the whole database at once. Instead, studio can:
+// 1. call `introspectCatalog` for the list of tables and views, without their details;
+// 2. call `introspectDetails` with the tables and views it opens, for their columns, indexes and constraints, and the
+//    foreign keys of other tables that point at them.
+// After a change of the schema, call `introspectCatalog` again.
+
+export type StudioCatalog = IntrospectCatalog;
+export type RelationRef = { name: string };
+
+export const introspectCatalog = (
+	db: Parameters<typeof ic>[0],
+	filter?: Parameters<typeof ic>[1],
+	progressCallback?: Parameters<typeof ic>[2],
+	queryCallback?: Parameters<typeof ic>[3],
+) => ic(db, filter, progressCallback, queryCallback);
+
+/**
+ * Details of the given tables and views. `notFound` lists the refs that are not in the catalog: created after it was
+ * fetched, or dropped by its filter; and the refs the catalog lists but the database no longer has.
+ * `referencingFks` are the foreign keys of other tables in the catalog that point at the given tables, read in the
+ * same query as `fks`. A foreign key between two given tables, or of a table to itself, is in `fks` only.
+ * Unnamed checks are numbered across the given tables, so a table loaded alone can number them differently than
+ * `fromDatabase` does.
+ */
+export const introspectDetails = async (
+	db: Parameters<typeof id>[0],
+	catalog: StudioCatalog,
+	refs: RelationRef[],
+	queryCallback?: Parameters<typeof id>[4],
+) => {
+	const byName = new Map(catalog.relations.map((it) => [it.name, it]));
+	const found: RelationListItem[] = [];
+	const notFound: RelationRef[] = [];
+	for (const ref of refs) {
+		const relation = byName.get(ref.name);
+		if (relation) found.push(relation);
+		else notFound.push(ref);
+	}
+	const details = await id(db, catalog, found, undefined, queryCallback, { referencingFks: true });
+	// tables come from their columns and views from their ddl, so the ones that are gone are not in them
+	const back = new Set([...details.tables.map((it) => it.name), ...details.views.map((it) => it.name)]);
+	const gone = found.filter((it) => !back.has(it.name)).map((it) => ({ name: it.name }));
+	return { ...details, notFound: [...notFound, ...gone] };
+};
 
 // export const ddlToTypeScript = (schema: InterimStudioSchema) => {
 // 	const interimSchema = fromInterims(schema.tables, schema.views);

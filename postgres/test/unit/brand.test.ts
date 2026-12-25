@@ -46,3 +46,17 @@ test('every class in src has its own brand', () => {
 	expect(problems).toEqual([]);
 	expect(classCount).toBeGreaterThan(0);
 });
+
+test("a runtime entry's PrismaPg constructs the branded class, and matches instances of every copy", async () => {
+	const { PrismaPg: Base } = await import('../../src/compat/prisma7.ts');
+	const { PrismaPg } = await import('../../src/compat/prisma7-node.ts');
+	const adapter = new PrismaPg('postgres://user@localhost/db');
+	expect([adapter instanceof PrismaPg, adapter instanceof Base, new Base('postgres://u@h/d') instanceof PrismaPg])
+		.toEqual([true, true, true]);
+	// an instance of another copy of the driver carries only the brand
+	const otherCopy = Object.create({ [Symbol.for('@drizzle/postgres:PrismaPg')]: true });
+	expect([otherCopy instanceof PrismaPg, otherCopy instanceof Base]).toEqual([true, true]);
+	// a user subclass matches only its own instances
+	class Mine extends PrismaPg {}
+	expect([new Mine('postgres://u@h/d') instanceof Mine, adapter instanceof Mine]).toEqual([true, false]);
+});

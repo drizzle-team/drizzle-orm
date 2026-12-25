@@ -829,6 +829,230 @@ test('Query mapper: never nullify without nullable paths', () => {
 	`);
 });
 
+test('Query mapper: JsonObject uses in-JSON codecs', () => {
+	expect(selectCase(
+		db.select({
+			id: users.id,
+			object: sql.jsonObject({
+				id: users.id,
+				name: users.name,
+				createdAt: users.createdAt,
+				extra: sql`1`.mapWith(Number),
+				nested: sql.jsonObject({ createdAt: users.createdAt, isBanned: users.isBanned }),
+			}),
+		}).from(users),
+		{
+			rawInput: [
+				[1, {
+					id: 1,
+					name: 'First',
+					createdAt: testDateText,
+					extra: '1',
+					nested: { createdAt: testDateText, isBanned: true },
+				}],
+				[2, { id: 2, name: 'Second', createdAt: null, extra: null, nested: { createdAt: null, isBanned: null } }],
+			],
+			expectedOutput: [
+				{
+					id: 1,
+					object: {
+						id: 1,
+						name: 'First',
+						createdAt: testDate,
+						extra: 1,
+						nested: { createdAt: testDate, isBanned: true },
+					},
+				},
+				{
+					id: 2,
+					object: { id: 2, name: 'Second', createdAt: null, extra: null, nested: { createdAt: null, isBanned: null } },
+				},
+			],
+		},
+	)).toMatchInlineSnapshot(`
+		"function jitQueryMapper (rows) {
+			"use strict";
+			const { columns } = this;
+			const { length } = rows;
+			const mapped = new Array(length);
+			const { codec: codec0 } = columns[0];
+			const { selection: jsel0 } = columns[1];
+			const { codec: jcodec9 } = jsel0[2];
+			const { field: { decoder: jdec10 } } = jsel0[3];
+			const { selection: jsel11 } = jsel0[4];
+			const { codec: jcodec15 } = jsel11[0];
+			for (let i = 0; i < length; ++i) {
+				const [ c0, c1 ] = rows[i];
+				let o1 = c1;
+				if (o1 !== null) {
+					let { "id": j1, "name": j2, "createdAt": j3, "extra": j4, "nested": j5 } = o1;
+					if (j5 !== null) {
+						let { "createdAt": j12, "isBanned": j13 } = j5;
+						j5 = { "createdAt": j12 === null ? null : jcodec15(j12, 0), "isBanned": j13 };
+					}
+					o1 = { "id": j1, "name": j2, "createdAt": j3 === null ? null : jcodec9(j3, 0), "extra": j4 === null ? null : jdec10.mapFromDriverValue(j4), "nested": j5 };
+				}
+				mapped[i] = {
+					"id": c0 === null ? c0 : codec0(c0, 0),
+					"object": o1,
+				};
+			}
+			return mapped;
+			//# sourceURL=drizzle:jit-query-mapper
+		}"
+	`);
+});
+
+test('Query mapper: JsonObject passthrough on no-op', () => {
+	expect(selectCase(
+		db.select({ object: sql.jsonObject({ name: users.name, content: posts.content }) })
+			.from(users).leftJoin(posts, eq(users.id, posts.authorId)),
+		{
+			rawInput: [[{ name: 'First', content: 'hello' }], [{ name: 'Second', content: null }]],
+			expectedOutput: [{ object: { name: 'First', content: 'hello' } }, { object: { name: 'Second', content: null } }],
+		},
+	)).toMatchInlineSnapshot(`
+		"function jitQueryMapper (rows) {
+			"use strict";
+			const { columns } = this;
+			const { length } = rows;
+			const mapped = new Array(length);
+			for (let i = 0; i < length; ++i) {
+				const [ c0 ] = rows[i];
+				mapped[i] = {
+					"object": c0,
+				};
+			}
+			return mapped;
+			//# sourceURL=drizzle:jit-query-mapper
+		}"
+	`);
+});
+
+test('Query mapper: JsonObject item nullification on columns from nullable joins', () => {
+	const sq = db.select({
+		id: users.id,
+		author: sql.jsonObject({ name: users.name, createdAt: users.createdAt }).as('author'),
+	}).from(users).as('sq');
+
+	expect(selectCase(db.select().from(posts).leftJoin(sq, eq(sq.id, posts.authorId)), {
+		rawInput: [[10, 1, 'hello', 1, { name: 'First', createdAt: testDateText }], [11, null, 'orphan', null, null]],
+		expectedOutput: [
+			{
+				posts: { id: 10, authorId: 1, content: 'hello' },
+				sq: { id: 1, author: { name: 'First', createdAt: testDate } },
+			},
+			{ posts: { id: 11, authorId: null, content: 'orphan' }, sq: null },
+		],
+	})).toMatchInlineSnapshot(`
+		"function jitQueryMapper (rows) {
+			"use strict";
+			const { columns } = this;
+			const { length } = rows;
+			const mapped = new Array(length);
+			const { codec: codec1 } = columns[1];
+			const { codec: codec3 } = columns[3];
+			const { selection: jsel0 } = columns[4];
+			const { codec: jcodec5 } = jsel0[1];
+			for (let i = 0; i < length; ++i) {
+				const [ c0, c1, c2, c3, c4 ] = rows[i];
+				let o4 = c4;
+				if (o4 !== null) {
+					let { "name": j1, "createdAt": j2 } = o4;
+					o4 = { "name": j1, "createdAt": j2 === null ? null : jcodec5(j2, 0) };
+				}
+				mapped[i] = {
+					"posts": {
+						"id": c0,
+						"authorId": c1 === null ? c1 : codec1(c1, 0),
+						"content": c2,
+					},
+					"sq": c3 === null && c4 === null ? null : {
+						"id": c3 === null ? c3 : codec3(c3, 0),
+						"author": o4,
+					},
+				};
+			}
+			return mapped;
+			//# sourceURL=drizzle:jit-query-mapper
+		}"
+	`);
+
+	expect(selectCase(
+		db.select({ content: posts.content, author: sq.author }).from(posts).leftJoin(sq, eq(sq.id, posts.authorId)),
+		{
+			rawInput: [['hello', { name: 'First', createdAt: testDateText }], ['orphan', null]],
+			expectedOutput: [
+				{ content: 'hello', author: { name: 'First', createdAt: testDate } },
+				{ content: 'orphan', author: null },
+			],
+		},
+	)).toMatchInlineSnapshot(`
+		"function jitQueryMapper (rows) {
+			"use strict";
+			const { columns } = this;
+			const { length } = rows;
+			const mapped = new Array(length);
+			const { selection: jsel0 } = columns[1];
+			const { codec: jcodec5 } = jsel0[1];
+			for (let i = 0; i < length; ++i) {
+				const [ c0, c1 ] = rows[i];
+				let o1 = c1;
+				if (o1 !== null) {
+					let { "name": j1, "createdAt": j2 } = o1;
+					o1 = { "name": j1, "createdAt": j2 === null ? null : jcodec5(j2, 0) };
+				}
+				mapped[i] = {
+					"content": c0,
+					"author": o1,
+				};
+			}
+			return mapped;
+			//# sourceURL=drizzle:jit-query-mapper
+		}"
+	`);
+});
+
+test('Query mapper: JsonObject from Subquery', () => {
+	expect(selectCase(
+		db.select({
+			content: posts.content,
+			author: db.select({ author: sql.jsonObject({ name: users.name, createdAt: users.createdAt }).as('author') })
+				.from(users).where(eq(users.id, posts.authorId)).as('author'),
+		}).from(posts),
+		{
+			rawInput: [['hello', { name: 'First', createdAt: testDateText }], ['orphan', null]],
+			expectedOutput: [
+				{ content: 'hello', author: { name: 'First', createdAt: testDate } },
+				{ content: 'orphan', author: null },
+			],
+		},
+	)).toMatchInlineSnapshot(`
+		"function jitQueryMapper (rows) {
+			"use strict";
+			const { columns } = this;
+			const { length } = rows;
+			const mapped = new Array(length);
+			const { selection: jsel0 } = columns[1];
+			const { codec: jcodec5 } = jsel0[1];
+			for (let i = 0; i < length; ++i) {
+				const [ c0, c1 ] = rows[i];
+				let o1 = c1;
+				if (o1 !== null) {
+					let { "name": j1, "createdAt": j2 } = o1;
+					o1 = { "name": j1, "createdAt": j2 === null ? null : jcodec5(j2, 0) };
+				}
+				mapped[i] = {
+					"content": c0,
+					"author": o1,
+				};
+			}
+			return mapped;
+			//# sourceURL=drizzle:jit-query-mapper
+		}"
+	`);
+});
+
 function assertRelationalMapperBehaviorMatch(
 	config: RelationalQueryMapperConfig,
 	rawInput: unknown[],
@@ -1013,21 +1237,9 @@ test('RQB object mode: with relations', () => {
 			const { selection } = this;
 			const { codec: codec6 } = selection[0];
 			const { codec: codec7 } = selection[2];
-			const { selection: s8 } = selection[4];
-			const { codec: codec12 } = s8[1];
-			const { selection: s13 } = selection[5];
-			const { codec: codec17 } = s13[1];
 			for (let i = 0; i < rows.length; ++i) {
 				const row = rows[i];
 				let { "id": c0, "name": c1, "createdAt": c2, "isBanned": c3, "post": c4, "posts": c5 } = row;
-				if (c4 !== null) {
-					let { "id": c9, "authorId": c10, "content": c11 } = c4;
-					c4 = { "id": c9, "authorId": c10 === null ? null : codec12(c10, 0), "content": c11 };
-				}
-				if (c5 !== null) {
-					let { "id": c14, "authorId": c15, "content": c16 } = c5;
-					c5 = { "id": c14, "authorId": c15 === null ? null : codec17(c15, 0), "content": c16 };
-				}
 				rows[i] = { "id": c0 === null ? null : codec6(c0, 0), "name": c1, "createdAt": c2 === null ? null : codec7(c2, 0), "isBanned": c3, "post": c4, "posts": c5 };
 			}
 			return rows;
@@ -1158,12 +1370,10 @@ test('RQB array mode: a nested relation is a json object/array column', () => {
 			const { codec: codec7 } = selection[2];
 			const { field: { decoder: dec8 } } = selection[4];
 			const { selection: s9 } = selection[5];
-			const { codec: codec15 } = s9[1];
-			const { field: { decoder: dec16 } } = s9[3];
-			const { selection: s17 } = s9[4];
-			const { codec: codec24 } = s17[0];
-			const { codec: codec25 } = s17[2];
-			const { field: { decoder: dec26 } } = s17[4];
+			const { field: { decoder: dec15 } } = s9[3];
+			const { selection: s16 } = s9[4];
+			const { codec: codec23 } = s16[2];
+			const { field: { decoder: dec24 } } = s16[4];
 			const { length } = rows;
 			const mapped = new Array(length);
 			for (let i = 0; i < length; ++i) {
@@ -1172,12 +1382,12 @@ test('RQB array mode: a nested relation is a json object/array column', () => {
 				if (c5 !== null) {
 					let { "id": c10, "authorId": c11, "content": c12, "sql": c13, "authors": c14 } = c5;
 					if (c14 !== null) {
-						for (let j18 = 0; j18 < c14.length; ++j18) {
-							let { "id": c19, "name": c20, "createdAt": c21, "isBanned": c22, "sql": c23 } = c14[j18];
-							c14[j18] = { "id": c19 === null ? null : codec24(c19, 0), "name": c20, "createdAt": c21 === null ? null : codec25(c21, 0), "isBanned": c22, "sql": c23 === null ? null : dec26.mapFromDriverValue(c23) };
+						for (let j17 = 0; j17 < c14.length; ++j17) {
+							let { "id": c18, "name": c19, "createdAt": c20, "isBanned": c21, "sql": c22 } = c14[j17];
+							c14[j17] = { "id": c18, "name": c19, "createdAt": c20 === null ? null : codec23(c20, 0), "isBanned": c21, "sql": c22 === null ? null : dec24.mapFromDriverValue(c22) };
 						}
 					}
-					c5 = { "id": c10, "authorId": c11 === null ? null : codec15(c11, 0), "content": c12, "sql": c13 === null ? null : dec16.mapFromDriverValue(c13), "authors": c14 };
+					c5 = { "id": c10, "authorId": c11, "content": c12, "sql": c13 === null ? null : dec15.mapFromDriverValue(c13), "authors": c14 };
 				}
 				mapped[i] = { "id": c0 === null ? null : codec6(c0, 0), "name": c1, "createdAt": c2 === null ? null : codec7(c2, 0), "isBanned": c3, "sql": c4 === null ? null : dec8.mapFromDriverValue(c4), "post": c5 };
 			}

@@ -1773,6 +1773,9 @@ export const typeFor = (type: string, isEnum: boolean): SqlType => {
 	return Custom;
 };
 
+// drizzle-orm 0.x writes `timestamp (3)`, the current drizzle-orm writes `timestamp(3)`
+export const trimTimestampPrecisionSpace = (type: string) => type.replace(/^timestamp \(/, 'timestamp(');
+
 export const splitSqlType = (sqlType: string) => {
 	// timestamp(6) with time zone -> [timestamp, 6, with time zone]
 	const toMatch = sqlType.replaceAll('[]', '');
@@ -2263,7 +2266,7 @@ export const defaults = {
 			This operation requires an exclusive lock on the materialized view (it rewrites the data file),
 			and you must have CREATE privilege on the target tablespace.
 			If you have indexes on the materialized view, note that moving the base table does not automatically move its indexes.
-			Each index is a separate object and retains its original tablespace​.
+			Each index is a separate object and retains its original tablespace.
 
 			You should move indexes individually, for example:
 			sql`ALTER INDEX my_matview_idx1 SET TABLESPACE pg_default`;
@@ -2274,7 +2277,7 @@ export const defaults = {
 	/*
 		The table access method (the storage engine format) is chosen when the materialized view is created,
 		 using the optional USING <method> clause.
-		 If no method is specified, it uses the default access method (typically the regular heap storage)​
+		 If no method is specified, it uses the default access method (typically the regular heap storage)
 
 		sql`
 			CREATE MATERIALIZED VIEW my_matview

@@ -55,7 +55,11 @@ export class NetlifyDbSession<TRelations extends AnyRelations>
 {
 	static override readonly [entityKind]: string = 'NetlifyDbSession';
 
-	private clientQuery: (sql: string, params: any[], opts: Record<string, any>) => NeonQueryPromise<any, any>;
+	private clientQuery: (
+		sql: string,
+		params: any[] | undefined,
+		opts: Record<string, any>,
+	) => NeonQueryPromise<any, any>;
 	private logger: Logger;
 
 	constructor(
@@ -83,14 +87,14 @@ export class NetlifyDbSession<TRelations extends AnyRelations>
 			if (mode === 'raw') {
 				// otherwise raw queries with .then crash due to .then not existing on raw mode queries
 				return (async () =>
-					this.httpClient(query.sql, params, {
+					this.clientQuery(query.sql, params, {
 						arrayMode: false,
 						fullResults: true,
 						authToken: this.options.authToken,
 					}))();
 			}
 
-			return this.httpClient(query.sql, params, {
+			return this.clientQuery(query.sql, params, {
 				arrayMode: mode === 'arrays',
 				fullResults: true,
 				authToken: this.options.authToken,
@@ -111,7 +115,7 @@ export class NetlifyDbSession<TRelations extends AnyRelations>
 	async batch<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(queries: T) {
 		const preparedQueries: PgAsyncPreparedQuery<any>[] = [];
 		const builtQueries: NeonQueryPromise<any, true>[] = [];
-		const q = this.httpClient;
+		const q = this.clientQuery;
 
 		for (const query of queries) {
 			const preparedQuery = query._prepare() as PgAsyncPreparedQuery<any>;
@@ -155,7 +159,7 @@ export class NetlifyDbSession<TRelations extends AnyRelations>
 	): Promise<T> {
 		ensureWebSocket();
 		const poolClient = await this.pool.connect();
-		// pool detaches it's own `error` listener from checked-out clients, so a connection dropped mid-transaction would crash the process
+		// pool detaches its own `error` listener from checked-out clients, so a connection dropped mid-transaction would crash the process
 		let connectionError: Error | undefined;
 		let rollbackError: Error | undefined;
 		const onConnectionError = (e: Error) => {
@@ -229,7 +233,7 @@ export class NetlifyDbWsSession<TRelations extends AnyRelations>
 	constructor(
 		private client: PoolClient,
 		dialect: PgDialect,
-		private relations: TRelations,
+		_relations: TRelations,
 		private options: NeonHttpSessionOptions = {},
 	) {
 		super(dialect);
