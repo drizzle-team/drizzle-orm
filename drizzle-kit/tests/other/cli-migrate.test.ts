@@ -895,10 +895,10 @@ describe('migrate on PGlite', () => {
 		// Without a terminal (vitest's output) the folders are logged as they run, and the result is written last
 		const writes = write.mock.calls.map(([chunk]) => stripAnsi(String(chunk)));
 		console.log(writes);
-		expect(writes).toContain('\n  20260101000000_first (1 of 2)\n');
+		expect(writes).toContain('\n--  20260101000000_first (1 of 2)\n');
 		expect(writes).toContain('    -> CREATE TABLE "users" ("id" int);\n');
 		expect(writes).toContainEqual(expect.stringMatching(/^ {2}-- ok \(.+\)\n$/));
-		expect(writes).toContain('\n  20260102000000_second (2 of 2)\n');
+		expect(writes).toContain('\n--  20260102000000_second (2 of 2)\n');
 		expect(writes).toContain('    -> CREATE TABLE "posts" ("id" int);\n');
 		expect(writes).toContainEqual(expect.stringMatching(/^ {2}-- ok \(.+\)\n$/));
 		expect(writes.at(-1)).toBe('[✓] migrations applied successfully!\n');
