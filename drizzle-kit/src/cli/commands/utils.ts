@@ -120,6 +120,8 @@ export type GenerateConfig<S extends AnySchemaSource = AnySchemaSource> = {
 	fixConflicts?: boolean;
 	explain: boolean;
 	hints: HintsHandler;
+	/** Ask whether each index statement runs CONCURRENTLY */
+	pro?: boolean;
 };
 
 export type ExportConfig = {
@@ -145,6 +147,7 @@ export const prepareGenerateConfig = async (
 		// `string` arrives only from the CLI `--hints` flag; the SDK passes a raw `Hint[]`.
 		hints?: string | Hint[];
 		hintsFile?: string;
+		pro?: boolean;
 	},
 	from: 'config' | 'cli',
 ): Promise<GenerateConfig> => {
@@ -184,6 +187,7 @@ export const prepareGenerateConfig = async (
 		fixConflicts: options.fixConflicts !== undefined && options.fixConflicts,
 		explain: options.explain ?? false,
 		hints,
+		...(options.pro && { pro: options.pro }),
 	};
 };
 

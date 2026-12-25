@@ -1,7 +1,12 @@
-import type { CockroachSession } from '~/cockroach-core/session.ts';
-import type { MigrationMeta } from '~/migrator.utils.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import { getMigrationsToRun, matchMigrationRows, type MigrationMeta, type UpgradeResult } from '~/migrator.utils.ts';
 import { sql } from '~/sql/sql.ts';
-import { GET_VERSION_FOR, matchMigrationRows, type UpgradeResult } from './utils.ts';
+import type { CockroachSession } from './session.ts';
+
+const getLedgerVersion = (columns: string[]): number => {
+	if (columns.includes('name')) return 1;
+	return 0;
+};
 
 /**
  * Upgrade from version 0 to version 1:
@@ -51,7 +56,7 @@ const upToV1 = async (
  * Version 0: Original schema (id, hash, created_at)
  * Version 1: Extended schema (id, hash, created_at, name, applied_at)
  */
-export async function upgradeIfNeeded(
+async function upgradeIfNeeded(
 	migrationsSchema: string,
 	migrationsTable: string,
 	session: CockroachSession,
@@ -87,9 +92,108 @@ export async function upgradeIfNeeded(
         ORDER BY a.attnum;`,
 	);
 
-	const version = GET_VERSION_FOR.cockroach(rows.map((r) => r.column_name));
+	const version = getLedgerVersion(rows.map((r) => r.column_name));
 
 	if (version < 1) await upToV1(migrationsSchema, migrationsTable, session, localMigrations);
 
 	return { newDb: false };
+}
+
+/**
+ * Applies the migrations that the database doesn't have yet. With `init`, records the single local migration as
+ * applied, or gives the reason it can't
+ */
+export async function migrate(
+	migrations: MigrationMeta[],
+	session: CockroachSession,
+	config: string | MigrationConfig,
+): Promise<void | MigratorInitFailResponse> {
+	const migrationsTable = typeof config === 'string'
+		? '__drizzle_migrations'
+		: (config.migrationsTable ?? '__drizzle_migrations');
+	const migrationsSchema = typeof config === 'string'
+		? 'drizzle'
+		: (config.migrationsSchema ?? 'drizzle');
+
+	await session.execute(
+		sql`CREATE SCHEMA IF NOT EXISTS ${sql.identifier(migrationsSchema)}`,
+	);
+
+	const { newDb } = await upgradeIfNeeded(
+		migrationsSchema,
+		migrationsTable,
+		session,
+		migrations,
+	);
+
+	if (newDb) {
+		const migrationTableCreate = sql`
+		CREATE TABLE IF NOT EXISTS ${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)} (
+			id INT GENERATED ALWAYS AS IDENTITY,
+			hash text NOT NULL,
+			created_at bigint,
+			name text,
+			applied_at timestamp with time zone DEFAULT now()
+		)
+	`;
+
+		await session.execute(migrationTableCreate);
+	}
+
+	const dbMigrations = await session.objects<{
+		id: number;
+		hash: string;
+		created_at: string;
+		name: string | null;
+	}>(
+		sql`select id, hash, created_at, name from ${sql.identifier(migrationsSchema)}.${
+			sql.identifier(
+				migrationsTable,
+			)
+		}`,
+	);
+
+	if (typeof config === 'object' && config.init) {
+		if (dbMigrations.length) {
+			return { exitCode: 'databaseMigrations' as const };
+		}
+
+		if (migrations.length > 1) {
+			return { exitCode: 'localMigrations' as const };
+		}
+
+		const [migration] = migrations;
+
+		if (!migration) return;
+
+		await session.execute(
+			sql`insert into ${sql.identifier(migrationsSchema)}.${
+				sql.identifier(
+					migrationsTable,
+				)
+			} ("hash", "created_at", "name") 
+			values (${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
+		);
+
+		return;
+	}
+
+	const migrationsToRun = getMigrationsToRun({
+		localMigrations: migrations,
+		dbMigrations,
+	});
+	for await (const migration of migrationsToRun) {
+		await session.transaction(async (tx) => {
+			for (const stmt of migration.sql) {
+				await tx.execute(sql.raw(stmt));
+			}
+			await tx.execute(
+				sql`insert into ${sql.identifier(migrationsSchema)}.${
+					sql.identifier(
+						migrationsTable,
+					)
+				} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
+			);
+		});
+	}
 }

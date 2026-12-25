@@ -3,8 +3,6 @@ import { type CodecIdentifier, CodecsCollection, jsonObjectCodecs } from '~/code
 import { Column } from '~/column.ts';
 import { entityKind, is } from '~/entity.ts';
 import { DrizzleError } from '~/errors.ts';
-import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import type { MigrationMeta } from '~/migrator.utils.ts';
 import type {
 	AnyOne,
 	BuildRelationalQueryConfig,
@@ -26,7 +24,6 @@ import {
 	relationToSQL,
 	type RqbCustomColumn,
 } from '~/relations.ts';
-import { asyncMigrationRunner, runAsyncProgram } from '~/runtime/async.ts';
 import { commonStringChunks, StringChunk } from '~/sql/common-chunks.ts';
 import type { JsonArray, JsonObject, JsonObjectSelectionField } from '~/sql/sql.ts';
 import type { Name, Placeholder, Query, SQLChunk } from '~/sql/sql.ts';
@@ -35,7 +32,6 @@ import { chunkKindOf, chunkKinds, isChunk, isSQLWrapper, unqualifyColumns } from
 import { ValueRows } from '~/sql/sql.ts';
 import type { Subquery } from '~/subquery.ts';
 import { getTableName, Qualifier, Table, TableColumns } from '~/table.ts';
-import { migrate as migrateProgram } from '~/up-migrations/singlestore-program.ts';
 import {
 	assertUnreachable,
 	describeUnknown,
@@ -57,7 +53,6 @@ import type { SingleStoreDeleteConfig } from './query-builders/delete.ts';
 import type { SingleStoreInsertConfig } from './query-builders/insert.ts';
 import type { SelectedFieldsOrdered, SingleStoreSelectConfig } from './query-builders/select.types.ts';
 import type { SingleStoreUpdateConfig } from './query-builders/update.ts';
-import type { SingleStoreSession } from './session.ts';
 import { SingleStoreTable } from './table.ts';
 
 export interface SingleStoreDialectConfig {
@@ -123,20 +118,6 @@ export class SingleStoreDialect {
 				relationalRows: makeDefaultRqbMapper,
 				$returning: make$ReturningResponseMapper,
 			};
-	}
-
-	migrate(
-		migrations: MigrationMeta[],
-		session: SingleStoreSession,
-		config: Omit<MigrationConfig, 'migrationsSchema'>,
-	): Promise<void | MigratorInitFailResponse> {
-		const runner = asyncMigrationRunner({
-			execute: (query) => session.execute(query),
-			objects: (query) => session.objects(query),
-			transaction: (transaction) => session.transaction(transaction),
-		});
-
-		return runAsyncProgram(() => migrateProgram(migrations, runner, config));
 	}
 
 	escapeName(name: string): string {

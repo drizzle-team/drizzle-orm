@@ -1,10 +1,11 @@
+import type { MigrationRunner } from '~/migrator.utils.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { asyncMigrationRunner } from '~/runtime/async.ts';
 import { type SQL, sql } from '~/sql/sql.ts';
-import type { SQLiteAsyncDatabase } from '~/sqlite-core/async/db.ts';
-import type { SQLiteAsyncSession } from '~/sqlite-core/async/session.ts';
-import type { MigrationRunner } from './utils.ts';
+import type { SQLiteAsyncDatabase } from './db.ts';
+import type { SQLiteAsyncSession } from './session.ts';
 
+/** The migrator's view of a database whose driver runs queries synchronously */
 export function sqliteSyncMigrationRunner(
 	session: SQLiteAsyncSession<'sync', unknown, AnyRelations>,
 	atomically?: MigrationRunner['atomically'],
@@ -29,6 +30,7 @@ export function sqliteSyncMigrationRunner(
 	};
 }
 
+/** The migrator's view of an async database. `atomically` is for drivers without interactive transactions */
 export function sqliteAsyncMigrationRunner(
 	db: SQLiteAsyncDatabase<'async', unknown, AnyRelations>,
 	atomically?: MigrationRunner['atomically'],

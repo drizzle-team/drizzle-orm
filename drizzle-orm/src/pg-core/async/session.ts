@@ -1,15 +1,11 @@
 import { entityKind } from '~/entity.ts';
 import { TransactionRollbackError } from '~/errors.ts';
 import type { Logger } from '~/logger.ts';
-import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import type { PgMigrationMeta } from '~/migrator.utils.ts';
 import type { QueryRuntimeHKT } from '~/query-builders/runtime.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { runAsyncProgram, tracedAsyncQueryRuntime } from '~/runtime/async.ts';
+import { tracedAsyncQueryRuntime } from '~/runtime/async.ts';
 import type { QueryRuntime } from '~/runtime/core.ts';
 import { type Query, type SQL, sql } from '~/sql/sql.ts';
-import { migrate as migrateProgram } from '~/up-migrations/pg-program.ts';
-import { pgMigrationRunner } from '~/up-migrations/pg.ts';
 import type { PgDialect } from '../dialect.ts';
 import type { PgQueryResultHKT, PgTransactionConfig, PreparedQueryConfig } from '../session.ts';
 import { getTransactionConfigStatements, PgBasePreparedQuery, PgBoundQuery, PgSession } from '../session.ts';
@@ -155,13 +151,4 @@ export abstract class PgAsyncTransaction<
 	abstract override transaction<T>(
 		transaction: (tx: PgAsyncTransaction<TQueryResult, TRelations>) => Promise<T>,
 	): Promise<T>;
-}
-
-/** Runs the shared Postgres migrator (`up-migrations/pg-program.ts`) with Promises */
-export function migrate(
-	migrations: PgMigrationMeta[],
-	db: PgAsyncDatabase<PgQueryResultHKT, any>,
-	config: string | MigrationConfig,
-): Promise<void | MigratorInitFailResponse> {
-	return runAsyncProgram(() => migrateProgram(migrations, pgMigrationRunner(db), config));
 }

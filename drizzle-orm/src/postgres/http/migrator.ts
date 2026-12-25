@@ -1,9 +1,9 @@
 import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import { readPgMigrationFiles } from '~/migrator.ts';
+import { readMigrationFiles } from '~/migrator.ts';
+import { pgMigrationRunner } from '~/pg-core/async/migration-runner.ts';
+import { migrate as migrateProgram } from '~/pg-core/migration-program.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { runAsyncProgram } from '~/runtime/async.ts';
-import { migrate as migrateProgram } from '~/up-migrations/pg-program.ts';
-import { pgMigrationRunner } from '~/up-migrations/pg.ts';
 import type { PostgresHttpDatabase } from './driver.ts';
 
 /**
@@ -16,7 +16,7 @@ export function migrate<TRelations extends AnyRelations>(
 	db: PostgresHttpDatabase<TRelations>,
 	config: MigrationConfig,
 ): Promise<void | MigratorInitFailResponse> {
-	const migrations = readPgMigrationFiles(config);
+	const migrations = readMigrationFiles(config);
 	// HTTP has no interactive transactions: statements apply atomically as one batch
 	return runAsyncProgram(() => migrateProgram(migrations, pgMigrationRunner(db, 'batch'), config));
 }

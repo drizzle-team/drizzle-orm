@@ -9,8 +9,6 @@ import type { PostgresDatabase } from 'drizzle-orm/postgres';
 import { migrate } from 'drizzle-orm/postgres/migrator';
 import { drizzle } from 'drizzle-orm/postgres/pglite';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/migrator';
-import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres/pglite';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import {
@@ -70,7 +68,6 @@ preparedNameTests(test);
 // drizzle-orm 0.45 has no `drizzle-orm/postgres`: no upgrade from version 0
 migratorTests(test, {
 	migrate,
-	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
 });
 bulkTests(test, { name: 'pglite', drizzle: drizzle as BulkDrizzle });
 

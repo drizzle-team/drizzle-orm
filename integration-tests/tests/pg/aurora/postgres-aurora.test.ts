@@ -1,14 +1,11 @@
 import { client as createAuroraClient } from '@drizzle-team/postgres/aurora';
-import { and, defineRelations, eq, getColumns, inArray, not, type RelationsBuilder, sql } from 'drizzle-orm';
+import { and, eq, getColumns, inArray, not, sql } from 'drizzle-orm';
 import {
 	boolean,
-	customType,
-	date,
 	foreignKey,
 	getTableConfig,
 	index,
 	integer,
-	json,
 	jsonb,
 	numeric,
 	pgEnum,
@@ -18,22 +15,21 @@ import {
 	serial,
 	snakeCase,
 	text,
-	time,
 	timestamp,
 	uniqueIndex,
 	uuid,
 } from 'drizzle-orm/pg-core';
 import { drizzle as drizzleAurora, type PostgresAuroraDatabase } from 'drizzle-orm/postgres/aurora';
 import { migrate } from 'drizzle-orm/postgres/aurora/migrator';
+import { migrate as migratePro, resolveMigration } from 'drizzle-orm/postgres/pro-migrations/aurora';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres/aurora';
-import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/aurora/migrator';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import { assertAllTypesBounds, boundsRelations, boundsSchema } from '../all-types';
 import { tests } from '../common';
 import { auroraClientConfig, hostedDataApiConfig, postgresAuroraTest as test } from '../instrumentation';
 import { tests as migratorTests } from '../migrator';
+import { proTests } from '../migrator-pro';
 import { usersMigratorTable } from '../schema';
 import { assertSnapshotIsolatesTransaction } from '../snapshot';
 import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from '../unsupported-types';
@@ -113,7 +109,13 @@ describe('postgres/aurora', () => {
 	// drizzle-orm 0.45 has no `postgres/aurora`
 	migratorTests(test, {
 		migrate,
-		migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+	});
+	proTests(test, {
+		connection: ({ database }) => auroraClientConfig(database!),
+		migrate: migratePro,
+		resolveMigration,
+		normalMigrate: migrate,
+		progress: true,
 	});
 	allTypesWithReplacementsTests(test, {
 		// Data API converts `timestamptz` to UTC dropping the session's offset

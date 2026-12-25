@@ -20,8 +20,6 @@ import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Predicate from 'effect/Predicate';
 import * as Result from 'effect/Result';
-import * as PostgresAuroraDrizzleRc6 from 'ormRc6/postgres/effect/aurora';
-import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/effect/aurora/migrator';
 import { beforeAll } from 'vitest';
 import { randomString } from '~/utils';
 import { assertAllTypesBounds, boundsRelations, boundsSchema } from '../all-types';
@@ -354,17 +352,10 @@ runCommonEffectPgTests<DBTag | DrizzleAuroraClient.DrizzleAuroraClient>({
 	},
 });
 
-/** The suite's database, with the client rc.6's driver looks up */
-const MigratorLive = Layer.merge(
-	ClientLive,
-	Layer.effect(CommonDB, PostgresAuroraDrizzle.makeWithDefaults({ relations: commonRelations })).pipe(
+/** The suite's database */
+const MigratorLive = Layer.effect(CommonDB, PostgresAuroraDrizzle.makeWithDefaults({ relations: commonRelations }))
+	.pipe(
 		Layer.provide(ClientLive),
-	),
-);
+	);
 
-// drizzle-orm 0.45 has no `postgres/effect/aurora`. rc.6 runs on the Data API client of `ClientLive`
-effectMigratorTests(MigratorLive, {
-	migrate,
-	migrateV1: (config) =>
-		PostgresAuroraDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
-});
+effectMigratorTests(MigratorLive, { migrate });

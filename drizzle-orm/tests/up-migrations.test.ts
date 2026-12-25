@@ -6,10 +6,10 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { drizzle as betterSqlite } from '~/better-sqlite3/driver.ts';
 import { migrate as migrateBetterSqlite } from '~/better-sqlite3/migrator.ts';
-import { type MigrationMeta, readMigrationFiles } from '~/migrator.ts';
+import { readMigrationFiles } from '~/migrator.ts';
+import { matchMigrationRows, type MigrationMeta } from '~/migrator.utils.ts';
 import { drizzle as pglite } from '~/pglite/driver.ts';
 import { migrate as migratePglite } from '~/pglite/migrator.ts';
-import { matchMigrationRows } from '~/up-migrations/utils.ts';
 
 const sqlA = 'CREATE TABLE counter (n integer NOT NULL);\n--> statement-breakpoint\nINSERT INTO counter VALUES (0);';
 const sqlB = 'UPDATE counter SET n = n + 1;';

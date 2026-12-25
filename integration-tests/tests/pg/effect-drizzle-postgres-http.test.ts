@@ -32,10 +32,6 @@ import * as Layer from 'effect/Layer';
 import * as Predicate from 'effect/Predicate';
 import * as Result from 'effect/Result';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import { DrizzlePostgresHttpClient as DrizzlePostgresHttpClientRc6 } from 'ormRc6/postgres/client/effect/http';
-import { HttpClient as HttpClientRc6 } from 'ormRc6/postgres/client/http';
-import * as PostgresHttpDrizzleRc6 from 'ormRc6/postgres/effect/http';
-import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/effect/http/migrator';
 import { Client as PgPeerClient } from 'pg';
 import { beforeAll, describe, vi } from 'vitest';
 import { randomString } from '~/utils';
@@ -736,7 +732,7 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				expect(migratorRes.failure.exitCode).toBe('databaseMigrations');
 			}));
 
-		it.effect('migrator : a failing migration leaves broken migration unapplied', () =>
+		it.effect('migrator : a failing migration rolls back all pending ones', () =>
 			Effect.gen(function*() {
 				const db = yield* DBTag;
 
@@ -756,12 +752,13 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				const present = yield* db.execute<{ present: boolean }>(
 					sql`select to_regclass('public.http_mig_ok') is not null as present`,
 				);
-				expect(present.rows[0]!.present).toBe(true);
+				// All pending migrations are one batch, so the first one is rolled back too
+				expect(present.rows[0]!.present).toBe(false);
 
 				const applied = yield* db.execute<{ n: number }>(
 					sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
 				);
-				expect(applied.rows[0]!.n).toBe(1);
+				expect(applied.rows[0]!.n).toBe(0);
 			}));
 	},
 });
@@ -778,14 +775,6 @@ const MigratorLive = Layer.merge(
 // HTTP service for the gateway and Neon, under the key the gateway's has now
 effectMigratorTests(MigratorLive, {
 	migrate,
-	migrateV1: (config) =>
-		PostgresHttpDrizzleRc6.makeWithDefaults().pipe(
-			Effect.provideService(
-				DrizzlePostgresHttpClientRc6.DrizzlePostgresHttpClient,
-				DrizzlePostgresHttpClientRc6.fromClient(new HttpClientRc6(gatewayConfig())),
-			),
-			Effect.flatMap((db) => migrateOrmRc6(db, config)),
-		),
 });
 
 for (

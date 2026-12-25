@@ -7,7 +7,9 @@ import type {
 import { readMigrationFiles } from '~/migrator.ts';
 import type { MigrationMeta } from '~/migrator.utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { migrateSync } from '~/sqlite-core/async/session.ts';
+import { runSyncProgram } from '~/runtime/sync.ts';
+import { sqliteSyncMigrationRunner } from '~/sqlite-core/async/migration-runner.ts';
+import { migrate as migrateProgram } from '~/sqlite-core/migration-program.ts';
 import type { SQLiteBunDatabase } from './driver.ts';
 
 export function migrate<TRelations extends AnyRelations = EmptyRelations>(
@@ -34,11 +36,15 @@ export function migrate<TRelations extends AnyRelations = EmptyRelations>(
 			name: d.name,
 		}));
 
-		return migrateSync(migrations, db.session, {
-			migrationsTable,
-		});
+		return runSyncProgram(() => migrateProgram(migrations, sqliteSyncMigrationRunner(db.session), { migrationsTable }));
 	}
 
 	const migrations = readMigrationFiles(config as MigrationConfig);
-	return migrateSync(migrations, db.session, config as MigrationConfig);
+	return runSyncProgram(() =>
+		migrateProgram(
+			migrations,
+			sqliteSyncMigrationRunner(db.session),
+			config as MigrationConfig,
+		)
+	);
 }

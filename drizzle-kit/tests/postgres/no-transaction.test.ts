@@ -1,7 +1,7 @@
 import { borrowPGlite, returnPGlite } from '@drizzle/test-utils/pglite';
 import { sql } from 'drizzle-orm';
-import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/migrator.utils';
 import { index, integer, pgSchema, pgTable, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
+import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/postgres/pro-migrations/migration-program';
 import { stripAnsi } from 'hanji/utils';
 import { postponed } from 'node_modules/@drizzle/test-utils/src';
 import { BREAKPOINT } from 'src/utils';
@@ -22,8 +22,18 @@ const v2 = {
 	]),
 };
 
-test('without a terminal, generate stops with a concurrently missing hint for each new index and writes nothing', async () => {
+test('without a terminal, generate does not stop with a concurrently missing hint for each new index and writes nothing without pro migrations', async () => {
 	const flow = createMigrationFlow();
+	await flow.generate('main', v1);
+
+	const result = await flow.tryGenerate('main', v2);
+
+	expect(result.status).toStrictEqual('ok');
+	expect(flow.folders('main')).toHaveLength(2);
+});
+
+test('without a terminal, generate stops with a concurrently missing hint for each new index and writes nothing', async () => {
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', v1);
 
 	const result = await flow.tryGenerate('main', v2);
@@ -38,8 +48,27 @@ test('without a terminal, generate stops with a concurrently missing hint for ea
 	expect(flow.folders('main')).toHaveLength(1);
 });
 
-test('a true hint writes the statement with CONCURRENTLY, and the migration starts with the no-transaction line', async () => {
+test('without pro: a true hint writes the statement without CONCURRENTLY, and the migration does not start with the no-transaction line', async () => {
 	const flow = createMigrationFlow();
+	await flow.generate('main', v1);
+
+	const second = await flow.generate('main', v2, {
+		hints: [
+			{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_email_idx'], value: true },
+			{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_name_idx'], value: false },
+		],
+	});
+
+	const sql = flow.sql('main', second.folder);
+	expect(!sql.startsWith(`${NO_TRANSACTION_DIRECTIVE}\n`)).toBe(true);
+	expect(sql).toStrictEqual(
+		'CREATE INDEX "users_email_idx" ON "users" ("email");' + BREAKPOINT
+			+ 'CREATE INDEX "users_name_idx" ON "users" ("name");',
+	);
+});
+
+test('a true hint writes the statement with CONCURRENTLY, and the migration starts with the no-transaction line', async () => {
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', v1);
 
 	const second = await flow.generate('main', v2, {
@@ -59,7 +88,7 @@ test('a true hint writes the statement with CONCURRENTLY, and the migration star
 });
 
 test('only false hints write the migration without the no-transaction line', async () => {
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', v1);
 
 	const second = await flow.generate('main', v2, {
@@ -78,7 +107,7 @@ test('only false hints write the migration without the no-transaction line', asy
 });
 
 test('the indexes of a table created in the same migration take no hint, and the migration keeps its transaction', async () => {
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 
 	const first = await flow.generate('main', v2);
 
@@ -92,7 +121,7 @@ test('the indexes of a table created in the same migration take no hint, and the
 });
 
 test('a new table and a new index on an existing table: only the existing table index takes a hint', async () => {
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 	const v1 = { users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }) };
 	await flow.generate('main', v1);
 	const v3 = {
@@ -124,7 +153,7 @@ test('a new table and a new index on an existing table: only the existing table 
 });
 
 test('a dropped index and a recreated index take one hint each, and a recreated index drops before it creates', async () => {
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', v1);
 	await flow.generate('main', v2, {
 		hints: [
@@ -166,7 +195,7 @@ test('a dropped index and a recreated index take one hint each, and a recreated 
 });
 
 test('after a migration with CONCURRENTLY, the next generate has no changes', async () => {
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', v1);
 	await flow.generate('main', v2, {
 		hints: [
@@ -180,7 +209,7 @@ test('after a migration with CONCURRENTLY, the next generate has no changes', as
 });
 
 test('generate --explain in json asks for the concurrently hints first, then shows the decision on each index statement', async () => {
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', v1);
 
 	const missing = await flow.tryGenerate('main', v2, { explain: true });
@@ -211,7 +240,7 @@ test('generate --explain in json asks for the concurrently hints first, then sho
 });
 
 test('generate --explain in text shows a recreated index with CONCURRENTLY', async () => {
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', v2, {});
 	const unique = {
 		users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }, (t) => [
@@ -238,7 +267,7 @@ test('generate --explain in text shows a recreated index with CONCURRENTLY', asy
 
 // TODO: decide whether an explicit hint for an index of a new table should be honored. Ignored for now
 test('a concurrently hint for an index of a table created in the same migration is ignored', async () => {
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 
 	const first = await flow.generate('main', v2, {
 		hints: [
@@ -261,7 +290,7 @@ test('generate: a new index on a renamed table in a renamed schema takes its hin
 			index('members_email_idx').on(t.email),
 		]),
 	};
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', from);
 
 	// Until the renames are decided the table counts as a new one, whose indexes take no hint
@@ -323,6 +352,7 @@ test('push: a new index on a renamed table in a renamed schema takes its hint by
 			false,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 	expect(first).toStrictEqual({
 		status: 'missing_hints',
@@ -345,6 +375,7 @@ test('push: a new index on a renamed table in a renamed schema takes its hint by
 				{ type: 'rename', kind: 'schema', from: ['app'], to: ['app2'] },
 				{ type: 'rename', kind: 'table', from: ['app2', 'users'], to: ['app2', 'members'] },
 			]),
+			true,
 		));
 	expect(second).toStrictEqual({
 		status: 'missing_hints',
@@ -366,6 +397,7 @@ test('push: a new index on a renamed table in a renamed schema takes its hint by
 				{ type: 'rename', kind: 'table', from: ['app2', 'users'], to: ['app2', 'members'] },
 				{ type: 'concurrently', kind: 'create_index', entity: ['app2', 'members', 'members_email_idx'], value: true },
 			]),
+			true,
 		));
 
 	expect(third).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
@@ -399,6 +431,7 @@ test('push without a terminal stops with a concurrently missing hint for each ne
 			false,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 
 	expect(result).toStrictEqual({
@@ -427,6 +460,7 @@ test('push without a terminal does not stop with a concurrently missing hint for
 			false,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 
 	const indexes = await client.query(`select indexname from pg_indexes where tablename = 'users'`);
@@ -460,6 +494,7 @@ test('push creates an index CONCURRENTLY for a true hint and as usual for a fals
 				{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_email_idx'], value: true },
 				{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_name_idx'], value: false },
 			]),
+			true,
 		));
 
 	expect(result).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
@@ -495,6 +530,7 @@ test('push creates the indexes of a table it creates without a hint', async () =
 			false,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 
 	expect(result).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
@@ -525,6 +561,7 @@ test('push takes a hint for a dropped index, and drops it CONCURRENTLY for a tru
 			false,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 	expect(missing).toStrictEqual({
 		status: 'missing_hints',
@@ -544,6 +581,7 @@ test('push takes a hint for a dropped index, and drops it CONCURRENTLY for a tru
 			new HintsHandler([
 				{ type: 'concurrently', kind: 'drop_index', entity: ['public', 'users', 'users_email_idx'], value: true },
 			]),
+			true,
 		));
 
 	expect(result).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
@@ -570,6 +608,7 @@ test('push --explain in json asks for the concurrently hints first, then shows t
 			true,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 	expect(missing).toStrictEqual({
 		status: 'missing_hints',
@@ -592,6 +631,7 @@ test('push --explain in json asks for the concurrently hints first, then shows t
 				{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_email_idx'], value: true },
 				{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_name_idx'], value: false },
 			]),
+			true,
 		));
 	expect(explained).toMatchObject({ status: 'ok', dialect: 'postgresql' });
 	const statements = (explained as { statements: { type: string; index: { name: string }; concurrently?: boolean }[] })
@@ -623,6 +663,7 @@ test('push ignores a concurrently hint for an index of a table it creates', asyn
 			new HintsHandler([
 				{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_email_idx'], value: true },
 			]),
+			true,
 		));
 
 	expect(result).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
@@ -660,6 +701,7 @@ test('push takes one hint for a recreated index, and drops and creates it CONCUR
 			false,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 	expect(missing).toStrictEqual({
 		status: 'missing_hints',
@@ -679,6 +721,7 @@ test('push takes one hint for a recreated index, and drops and creates it CONCUR
 			new HintsHandler([
 				{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_name_idx'], value: true },
 			]),
+			true,
 		));
 
 	expect(result).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
@@ -712,6 +755,7 @@ test('push: a new table and a new index on an existing table: only the existing 
 			false,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 	expect(missing).toStrictEqual({
 		status: 'missing_hints',
@@ -731,6 +775,7 @@ test('push: a new table and a new index on an existing table: only the existing 
 			new HintsHandler([
 				{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_email_idx'], value: true },
 			]),
+			true,
 		));
 
 	expect(result).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
@@ -760,7 +805,7 @@ test('generate: the indexes of a dropped column and of a dropped table take no h
 		]),
 	};
 	const withoutEmail = { users: pgTable('users', { id: integer(), name: varchar() }) };
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', withEmail);
 
 	const second = await flow.generate('main', withoutEmail);
@@ -790,6 +835,7 @@ test('push: the indexes of a dropped column and of a dropped table take no hint'
 			false,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 	const dropTable = await runWithCliContext({ output: 'json', interactive: false }, () =>
 		pushPostgres(
@@ -801,6 +847,7 @@ test('push: the indexes of a dropped column and of a dropped table take no hint'
 			false,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 
 	expect(dropColumn).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
@@ -825,7 +872,7 @@ test('an index with a changed where: generate takes a recreate hint, while push 
 			index('users_email_idx').on(t.email).where(sql`email <> ''`),
 		]),
 	};
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', from);
 
 	const generated = await flow.tryGenerate('main', to);
@@ -849,6 +896,7 @@ test('an index with a changed where: generate takes a recreate hint, while push 
 			false,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 	expect(pushed).toStrictEqual({ status: 'no_changes', dialect: 'postgresql' });
 
@@ -863,7 +911,7 @@ test('an index that moves to a table created with it takes one hint, for its dro
 		users: pgTable('users', { id: integer(), email: varchar() }),
 		accounts: pgTable('accounts', { id: integer(), email: varchar() }, (t) => [index('email_idx').on(t.email)]),
 	};
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', from);
 
 	const generated = await flow.tryGenerate('main', to);
@@ -887,6 +935,7 @@ test('an index that moves to a table created with it takes one hint, for its dro
 			false,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 	expect(pushed).toStrictEqual({
 		status: 'missing_hints',
@@ -910,7 +959,7 @@ test('generate: the index of a recreated column takes a create hint', async () =
 			upper: varchar().generatedAlwaysAs(sql`upper(${from.users.name})`),
 		}, (t) => [index('users_upper_idx').on(t.upper)]),
 	};
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', from);
 
 	const generated = await flow.tryGenerate('main', to);
@@ -931,7 +980,7 @@ test('generate and push in text report a recreated index as one decision, with b
 			uniqueIndex('users_name_idx').on(t.name),
 		]),
 	};
-	const flow = createMigrationFlow();
+	const flow = createMigrationFlow(true);
 	await flow.generate('main', v2);
 	const client = await borrowPGlite();
 	await client.exec(`
@@ -951,6 +1000,7 @@ test('generate and push in text report a recreated index as one decision, with b
 			false,
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
+			true,
 		));
 
 	// The commands print this report of their result and exit with code 2
@@ -997,6 +1047,7 @@ test('push --explain in text shows a recreated index with CONCURRENTLY, and appl
 			new HintsHandler([
 				{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_name_idx'], value: true },
 			]),
+			true,
 		));
 
 	expect(result).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
@@ -1040,6 +1091,7 @@ test('push --verbose in text prints the statements of a recreated index with CON
 			new HintsHandler([
 				{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_name_idx'], value: true },
 			]),
+			true,
 		));
 
 	expect(result).toStrictEqual({ status: 'ok', dialect: 'postgresql' });
@@ -1086,6 +1138,7 @@ test('push: a unique index that fails to build CONCURRENTLY stops the push and l
 			new HintsHandler([
 				{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_name_idx'], value: true },
 			]),
+			true,
 		));
 
 	await expect(pushed).rejects.toThrow('could not create unique index "users_name_idx"');
@@ -1124,6 +1177,7 @@ test.skipIf(postponed)(
 				new HintsHandler([
 					{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_name_idx'], value: true },
 				]),
+				true,
 			));
 		await expect(pushed).rejects.toThrow();
 		await client.exec('DELETE FROM "users" WHERE "id" = 2;');
@@ -1141,6 +1195,7 @@ test.skipIf(postponed)(
 					{ type: 'concurrently', kind: 'create_index', entity: ['public', 'users', 'users_name_idx'], value: true },
 					{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_name_idx'], value: true },
 				]),
+				true,
 			));
 
 		const indexes = await client.query(

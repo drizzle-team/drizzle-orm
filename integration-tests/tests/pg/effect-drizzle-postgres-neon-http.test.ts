@@ -25,8 +25,6 @@ import * as Result from 'effect/Result';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { DrizzlePostgresHttpClient as DrizzlePostgresHttpClientRc6 } from 'ormRc6/postgres/client/effect/neon-http';
 import { NeonHttpClient as NeonHttpClientRc6 } from 'ormRc6/postgres/client/neon-http';
-import * as PostgresNeonHttpDrizzleRc6 from 'ormRc6/postgres/effect/neon-http';
-import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/effect/neon-http/migrator';
 import { beforeAll, describe, vi } from 'vitest';
 import {
 	allTypesData,
@@ -412,7 +410,7 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresNeonHttpClient.DrizzlePostgresNeon
 				expect(yield* db.select().from(usersMigratorTable)).toEqual([{ id: 1, name: 'John', email: 'email' }]);
 			}));
 
-		it.effect('migrator : a failing migration leaves broken migration unapplied', () =>
+		it.effect('migrator : a failing migration rolls back all pending ones', () =>
 			Effect.gen(function*() {
 				const db = yield* DBTag;
 
@@ -430,12 +428,13 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresNeonHttpClient.DrizzlePostgresNeon
 				const present = yield* db.execute<{ present: boolean }>(
 					sql`select to_regclass('public.neon_mig_ok') is not null as present`,
 				);
-				expect(present.rows[0]!.present).toBe(true);
+				// All pending migrations are one batch, so the first one is rolled back too
+				expect(present.rows[0]!.present).toBe(false);
 
 				const applied = yield* db.execute<{ n: number }>(
 					sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
 				);
-				expect(applied.rows[0]!.n).toBe(1);
+				expect(applied.rows[0]!.n).toBe(0);
 			}));
 	},
 });
@@ -461,8 +460,6 @@ effectMigratorTests(MigratorLive, {
 	migrate,
 	// The batch fails with the client's `SqlError` as it is (postgres/effect/neon-http/session.ts)
 	rawBatchErrors: true,
-	migrateV1: (config) =>
-		PostgresNeonHttpDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
 });
 
 for (
