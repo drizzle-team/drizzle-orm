@@ -1,4 +1,4 @@
-import { ast, parseAst, readNames } from 'open-grammar/postgres/query';
+import { applyEdits, ast, parseAst, readNames, tokenize } from 'open-grammar/postgres/query';
 import type { possibleIntervals } from '../../utils';
 import {
 	hasTimeZoneSuffix,
@@ -1819,12 +1819,16 @@ export function minRangeForIdentityBasedOn(columnType: string) {
 	subsequent ddl diffs
  */
 export const isSerialExpression = (expr: string, schema: string) => {
-	const schemaPrefix = schema === 'public' ? '' : `${schema}`;
-	return (expr.startsWith(`nextval('${schemaPrefix}`)
-		|| expr.startsWith(`nextval('"${schemaPrefix}"${schemaPrefix ? '.' : ''}`))
-		// Postgres appends a numeric suffix on name collision (`_seq`, `_seq1`, `_seq2`, …); `"?` allows a
-		// quoted identifier's closing double quote
-		&& /_seq\d*"?'::regclass\)$/.test(expr);
+	const call = parseAst(expr, ast.columnDefinition.parts.default.parts.expression).ast;
+	if (call?.kind !== 'functionCall' || call.name.join('.') !== 'nextval') return false;
+	const [argument] = call.arguments;
+	if (argument?.kind !== 'cast' || argument.expression.kind !== 'stringLiteral') return false;
+
+	// The text holds the name of the sequence as Postgres prints it, with or without its schema.
+	const sequence = parseAst(argument.expression.value, ast.expression).ast;
+	if (sequence?.kind !== 'columnReference') return false;
+	// Postgres appends a numeric suffix on name collision (`_seq`, `_seq1`, `_seq2`, …)
+	return (schema === 'public' || sequence.name[0] === schema) && /_seq\d*$/.test(sequence.name.at(-1)!);
 };
 
 export function stringFromDatabaseIdentityProperty(field: any): string | null {
@@ -2033,7 +2037,11 @@ export const columnsOfCheck = (
 
 export const parseViewDefinition = (value: string | null | undefined): string | null => {
 	if (!value) return null;
-	return value.replace(/\s+/g, ' ').replace(';', '').trim();
+	// Each run of white space becomes one space and the `;` goes away, but the text of a string stays as it is.
+	const edits = tokenize(value).tokens
+		.filter((token) => token.kind === 'whitespace' || token.kind === ';')
+		.map((token) => ({ start: token.start, end: token.end, text: token.kind === ';' ? '' : ' ' }));
+	return applyEdits(value, edits).trim();
 };
 
 export const defaultNameForIdentitySequence = (table: string, column: string) => {
