@@ -6,7 +6,6 @@ import { diffStringArrays } from '../../utils/sequence-matcher';
 import { type Delta, delta, diff, type FieldOf, type SameSql } from '../dialect';
 import { dependencyReader } from '../grammar';
 import { entityDiffer, entityKey, preserveEntityNames, sortCreateViews } from '../utils';
-import type { SchemaMetadata } from '../utils';
 import { fromJson } from './convertor';
 import type { Column, DiffEntities, ForeignKey, Index, PostgresDDL, PostgresEntities, View } from './ddl';
 import { createDDL, tablesFromDDL } from './ddl';
@@ -67,15 +66,13 @@ export const ddlDiffDry = async (
 	ddlFrom: PostgresDDL,
 	ddlTo: PostgresDDL,
 	mode: 'default' | 'push',
-	$metadata?: SchemaMetadata,
-) => ddlDiff(ddlFrom, ddlTo, () => mockResolver(new Set()), mode, $metadata);
+) => ddlDiff(ddlFrom, ddlTo, () => mockResolver(new Set()), mode);
 
 export const ddlDiff = async (
 	ddl1: PostgresDDL,
 	ddl2: PostgresDDL,
 	resolverOf: RenameResolverOf,
 	mode: 'default' | 'push',
-	$metadata?: SchemaMetadata,
 	// Keeps the old name of a constraint whose generated name differs between the states, so no statement
 	// changes it. With false, the constraint is dropped and created with its new name.
 	keepGeneratedNames = true,

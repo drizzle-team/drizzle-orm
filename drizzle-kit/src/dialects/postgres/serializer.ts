@@ -6,8 +6,8 @@ import type { PreparedPostgresSchema } from './drizzle';
 // schema is. `stage` names the step that gave the errors, and `ddl` is null when `fromDrizzleSchema` fails.
 export const stateOfSchema = (prepared: PreparedPostgresSchema) => {
 	// TODO: do we wan't to export everything or ignore .existing and respect entity filters in config
-	const { schema, metadata, errors, warnings } = fromDrizzleSchema(prepared, () => true);
-	if (errors.length > 0) return { stage: 'schema' as const, ddl: null, metadata, errors, warnings };
+	const { schema, errors, warnings } = fromDrizzleSchema(prepared, () => true);
+	if (errors.length > 0) return { stage: 'schema' as const, ddl: null, errors, warnings };
 	const { ddl, errors: ddlErrors } = interimToDDL(schema);
-	return { stage: 'ddl' as const, ddl, metadata, errors: ddlErrors, warnings };
+	return { stage: 'ddl' as const, ddl, errors: ddlErrors, warnings };
 };

@@ -78,7 +78,7 @@ export type DeltaFormat<TState extends State = any, TStatement = any> = {
 	// the postgres source for every other dialect, so cockroach, mysql and mssql ignore `schemaSource`. `ddl` is null when
 	// `stage` failed.
 	loadSchema: (filenames: string[], schemaSource?: { load(): Promise<any> }) => Promise<
-		{ stage: string; ddl: TState | null; metadata: SchemaMetadata; errors: string[]; warnings: string[] }
+		{ stage: string; ddl: TState | null; metadata?: SchemaMetadata; errors: string[]; warnings: string[] }
 	>;
 	// The conversion of the last format that stores the full state in `ddl`.
 	up: {
