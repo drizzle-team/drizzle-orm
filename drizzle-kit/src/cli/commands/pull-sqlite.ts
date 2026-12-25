@@ -1,18 +1,21 @@
 import chalk from 'chalk';
+import { randomUUID } from 'crypto';
 import { writeFileSync } from 'fs';
 import type { TaskView } from 'hanji';
 import { render, renderWithTask } from 'hanji';
 import { join } from 'path';
 import type { EntityFilter } from '../../dialects/pull-utils';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
+import { footprintsOf } from '../../dialects/sqlite/commutativity';
 import { createDDL, interimToDDL, sqliteToRelationsPull } from '../../dialects/sqlite/ddl';
 import { ddlDiffDry } from '../../dialects/sqlite/diff';
+import { sqliteFormat } from '../../dialects/sqlite/format';
 import { fromDatabaseForDrizzle } from '../../dialects/sqlite/introspect';
-import { toJsonSnapshot } from '../../dialects/sqlite/snapshot';
 import { ddlToTypeScript } from '../../dialects/sqlite/typescript';
+import { baseSnapshot } from '../../migrations/delta-format';
+import { assertHistory, readEntries } from '../../migrations/history';
 import { originUUID } from '../../utils';
 import type { SQLiteDB } from '../../utils';
-import { prepareOutFolder } from '../../utils/utils-node';
 import type { connectToSQLite } from '../connections';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
@@ -37,6 +40,10 @@ export const handle = async (
 	init: boolean,
 	db?: Awaited<ReturnType<typeof connectToSQLite>>,
 ) => {
+	const entries = readEntries(out);
+	assertHistory(entries, sqliteFormat);
+	const snapshots = entries.map((it) => it.path);
+
 	if (!db) {
 		const { connectToSQLite } = await import('../connections');
 		db = await connectToSQLite(credentials);
@@ -76,15 +83,18 @@ export const handle = async (
 	humanLog();
 	let snapshotPath: string;
 	let migrationPath: string | undefined;
-	const { snapshots } = prepareOutFolder(out);
-
 	if (snapshots.length === 0) {
-		const { sqlStatements, renames } = await ddlDiffDry(createDDL(), ddl, 'default');
+		const { sqlStatements, groupedStatements } = await ddlDiffDry(createDDL(), ddl, 'default');
 
 		({ snapshotPath, migrationPath } = writeResult({
-			snapshot: toJsonSnapshot(ddl, originUUID, [], renames),
+			snapshot: baseSnapshot(
+				sqliteFormat,
+				randomUUID(),
+				[originUUID],
+				footprintsOf(groupedStatements),
+				ddl.entities.list(),
+			),
 			sqlStatements,
-			renames,
 			outFolder: out,
 			breakpoints,
 			init,

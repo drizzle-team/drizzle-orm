@@ -21,7 +21,7 @@ const prefix = process.env.TEST_CONFIG_PATH_PREFIX || '';
 test('validate config #1', async (t) => {
 	const { path, name } = createConfig({ dialect: 'postgresql' }, prefix);
 
-	const res = await brotest(check, `--config=${name} --ignore-conflicts=false`);
+	const res = await brotest(check, `--config=${name}`);
 
 	unlinkSync(path);
 
@@ -31,14 +31,13 @@ test('validate config #1', async (t) => {
 	const expected: CheckConfig & { output: 'text' | 'json' } = {
 		dialect: 'postgresql',
 		out: 'drizzle',
-		ignoreConflicts: false,
 		output: 'text',
 	};
 	expect(res.options).toStrictEqual(expected);
 });
 
 test('validate config #2', async (t) => {
-	const res = await brotest(check, `--dialect=postgresql --out=test --ignore-conflicts=true`);
+	const res = await brotest(check, `--dialect=postgresql --out=test`);
 
 	assert.equal(res.type, 'handler');
 	if (res.type !== 'handler') assert.fail(res.type, 'handler');
@@ -46,7 +45,6 @@ test('validate config #2', async (t) => {
 	const expected: CheckConfig & { output: 'text' | 'json' } = {
 		dialect: 'postgresql',
 		out: 'test',
-		ignoreConflicts: true,
 		output: 'text',
 	};
 	expect(res.options).toStrictEqual(expected);
@@ -65,7 +63,6 @@ test('validate config #3', async (t) => {
 	const expected: CheckConfig & { output: 'text' | 'json' } = {
 		dialect: 'postgresql',
 		out: 'test',
-		ignoreConflicts: undefined,
 		output: 'text',
 	};
 	expect(res.options).toStrictEqual(expected);
@@ -110,7 +107,6 @@ test.each(['json', 'text'] as const)('output option parses %s mode', async (mode
 	const expected: CheckConfigWithOutput = {
 		dialect: 'postgresql',
 		out: 'test',
-		ignoreConflicts: undefined,
 		output: mode,
 	};
 	expect(res.options).toStrictEqual(expected);
@@ -126,7 +122,6 @@ test('the schema option passes the schema path to check', async () => {
 		dialect: 'postgresql',
 		out: 'test',
 		schema: 'src/schema.ts',
-		ignoreConflicts: undefined,
 		output: 'text',
 	};
 	expect(res.options).toStrictEqual(expected);
@@ -152,7 +147,6 @@ test('output defaults to text when omitted', async (t) => {
 	const expected: CheckConfigWithOutput = {
 		dialect: 'postgresql',
 		out: 'test',
-		ignoreConflicts: undefined,
 		output: 'text',
 	};
 	expect(res.options).toStrictEqual(expected);

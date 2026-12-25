@@ -10,9 +10,9 @@ import {
 	string,
 	type TypeOf,
 } from 'zod';
-import { originUUID } from '../../utils';
+import { type BaseSnapshot, deltaFormatValidator, type DiffSnapshot } from '../../migrations/delta-format';
 import { array, validator } from '../simpleValidator';
-import type { SQLiteDDL } from './ddl';
+import type { SqliteEntity } from './ddl';
 import { createDDL } from './ddl';
 
 // ------- V3 --------
@@ -154,23 +154,9 @@ export const schemaSquashed = object({
 export const sqliteSchemaV5 = schemaV5;
 export const sqliteSchemaV6 = schemaV6;
 
-export const toJsonSnapshot = (
-	ddl: SQLiteDDL,
-	id: string,
-	prevIds: string[],
-	renames: string[],
-): SqliteSnapshot => {
-	return {
-		dialect: 'sqlite',
-		id,
-		prevIds,
-		version: '7',
-		ddl: ddl.entities.list(),
-		renames,
-	};
-};
-
 const ddl = createDDL();
+// The snapshots of format 7 store the full state and the rename strings of their migration. `up` reads them and
+// writes format 8.
 export const snapshotValidator = validator({
 	version: ['7'],
 	dialect: ['sqlite'],
@@ -181,11 +167,23 @@ export const snapshotValidator = validator({
 });
 
 export type SqliteSnapshot = typeof snapshotValidator.shape;
-export const drySqliteSnapshot = snapshotValidator.strict({
-	version: '7',
-	dialect: 'sqlite',
-	id: originUUID,
-	prevIds: [],
-	ddl: [],
-	renames: [],
-});
+
+export const validateSnapshot = deltaFormatValidator('8', 'sqlite', ddl);
+
+export type SqliteBaseSnapshot = BaseSnapshot<SqliteEntity, '8', 'sqlite'>;
+export type SqliteDiffSnapshot = DiffSnapshot<'8', 'sqlite'>;
+// A merge snapshot is a diff snapshot with several parents, so it needs no shape of its own.
+export type SqliteDeltaSnapshot = SqliteBaseSnapshot | SqliteDiffSnapshot;
+
+// The full state that the programmatic API returns and takes. It has the id and the parents of a snapshot,
+// and a migrations folder never holds it.
+export type SqliteSchemaState = {
+	version: '8';
+	dialect: 'sqlite';
+	id: string;
+	prevIds: string[];
+	ddl: SqliteEntity[];
+	// The parents of the next migration, with the newest folder name first. `reconstruct` sets them when it gets no
+	// snapshot id. With several leaves, `ddl` is their combined state, and `id` is the id of the first leaf.
+	leafIds?: string[];
+};
