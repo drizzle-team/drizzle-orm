@@ -66,7 +66,6 @@ import {
 	minRangeForIdentityBasedOn,
 	Point,
 	splitIndexColumn,
-	splitSqlType,
 	stringFromIdentityProperty,
 	trimDefaultValueSuffix,
 	trimTimestampPrecisionSpace,
@@ -129,7 +128,6 @@ export const unwrapColumn = (column: AnyPgColumn) => {
 
 	sqlBaseType = trimTimestampPrecisionSpace(sqlBaseType);
 
-	const { type, options } = splitSqlType(sqlBaseType);
 	const sqlType = dimensions > 0 ? `${sqlBaseType}${'[]'.repeat(dimensions)}` : sqlBaseType;
 	return {
 		baseColumn,
@@ -137,8 +135,6 @@ export const unwrapColumn = (column: AnyPgColumn) => {
 		isEnum,
 		typeSchema,
 		sqlType,
-		baseType: type,
-		options,
 	};
 };
 

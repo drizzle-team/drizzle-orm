@@ -1,11 +1,11 @@
 import { applyEdits, ast, parseAst, readNames, tokenize } from 'open-grammar/postgres/query';
-import type { possibleIntervals } from '../../utils';
 import {
 	hasTimeZoneSuffix,
 	isDate,
 	isTime,
 	parseEWKB,
 	parseIntervalFields,
+	possibleIntervals,
 	stringifyArray,
 	stringifyTuplesArray,
 	trimChar,
@@ -31,8 +31,21 @@ import type { Import } from './typescript';
 // works only for string types - text, macaddr, uuid, etc.
 const isQuotedLiteral = (value: string) => /^'(?:[^']|'')*'$/s.test(value);
 
+// The array of a default such as `'{1,2}'` as TypeScript. The default stays SQL text if it is another expression, or if
+// `itemToTs` gives null for an item.
+const arrayToTs = (value: string, itemToTs: (item: string) => string | null) => {
+	try {
+		return stringifyArray(parseArray(trimChar(trimChar(value, ['(', ')']), "'")), 'ts', (item) => {
+			const text = itemToTs(item);
+			if (text === null) throw new Error(`Array item '${item}' has no TypeScript form`);
+			return text;
+		});
+	} catch {
+		return `sql\`${escapeForSqlTemplate(value)}\``;
+	}
+};
+
 export interface SqlType {
-	is(type: string): boolean;
 	drizzleImport(): Import;
 	defaultFromDrizzle<MODE = unknown>(value: unknown, mode?: MODE, config?: unknown): Column['default'];
 	defaultArrayFromDrizzle<MODE = unknown>(
@@ -51,7 +64,6 @@ export interface SqlType {
 }
 
 export const SmallInt: SqlType = {
-	is: (type: string) => /^\s*smallint(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'smallint',
 	defaultFromDrizzle: (value) => {
 		return String(value);
@@ -75,23 +87,11 @@ export const SmallInt: SqlType = {
 	toArrayTs: (_, value) => {
 		if (!value) return { default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				default: stringifyArray(res, 'ts', (v) => {
-					return `${v}`;
-				}),
-			};
-		} catch {
-			return { default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { default: arrayToTs(value, (v) => `${v}`) };
 	},
 };
 
 export const Int: SqlType = {
-	is: (type: string) => /^\s*integer(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'integer',
 	defaultFromDrizzle: SmallInt.defaultFromDrizzle,
 	defaultArrayFromDrizzle: SmallInt.defaultArrayFromDrizzle,
@@ -102,7 +102,6 @@ export const Int: SqlType = {
 };
 
 export const BigInt: SqlType = {
-	is: (type: string) => /^\s*bigint(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'bigint',
 	defaultFromDrizzle: (value) => {
 		return String(value);
@@ -123,21 +122,12 @@ export const BigInt: SqlType = {
 	},
 	toArrayTs: (_, value) => {
 		if (!value) return { options: { mode: 'number' }, default: '' };
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-			return {
-				options: { mode: 'bigint' },
-				default: stringifyArray(res, 'ts', (v) => `${v}n`),
-			};
-		} catch {
-			return { options: { mode: 'bigint' }, default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+
+		return { options: { mode: 'bigint' }, default: arrayToTs(value, (v) => `${v}n`) };
 	},
 };
 
 export const Numeric: SqlType = {
-	is: (type: string) => /^\s*numeric|decimal(?:\(\d+(?:,\d+)?\))?(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'numeric',
 	defaultFromDrizzle: (value) => {
 		return `'${value}'`;
@@ -201,7 +191,6 @@ export const Numeric: SqlType = {
 };
 
 export const Real: SqlType = {
-	is: (type: string) => /^\s*real(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'real',
 	defaultFromDrizzle: (value) => {
 		return String(value);
@@ -224,23 +213,11 @@ export const Real: SqlType = {
 	toArrayTs: (_, value) => {
 		if (!value) return { default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				default: stringifyArray(res, 'ts', (v) => {
-					return `${v}`;
-				}),
-			};
-		} catch {
-			return { default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { default: arrayToTs(value, (v) => `${v}`) };
 	},
 };
 
 export const Double: SqlType = {
-	is: (type: string) => /^\s*(?:double|double precision)(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'doublePrecision',
 	defaultFromDrizzle: Real.defaultFromDrizzle,
 	defaultArrayFromDrizzle: Real.defaultArrayFromDrizzle,
@@ -251,7 +228,6 @@ export const Double: SqlType = {
 };
 
 export const Boolean: SqlType = {
-	is: (type: string) => /^\s*boolean(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'boolean',
 	defaultFromDrizzle: (value) => {
 		return String(value);
@@ -277,23 +253,11 @@ export const Boolean: SqlType = {
 	toArrayTs: (_, value) => {
 		if (!value) return { default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				default: stringifyArray(res, 'ts', (v) => {
-					return v === 't' ? 'true' : 'false';
-				}),
-			};
-		} catch {
-			return { default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { default: arrayToTs(value, (v) => (v === 't' ? 'true' : 'false')) };
 	},
 };
 
 export const Char: SqlType = {
-	is: (type: string) => /^\s*char|character(?:\(\d+\))?(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'char',
 	defaultFromDrizzle: (value) => {
 		const escaped = escapeForSqlDefault(value as string);
@@ -338,25 +302,14 @@ export const Char: SqlType = {
 		if (length) options['length'] = Number(length);
 		if (!value) return { options, default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				options,
-				default: stringifyArray(res, 'ts', (v) => {
-					const escaped = escapeForTsLiteral(unescapeFromSqlDefault(trimChar(v, "'"), 'arr'));
-					return escaped;
-				}),
-			};
-		} catch {
-			return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return {
+			options,
+			default: arrayToTs(value, (v) => escapeForTsLiteral(unescapeFromSqlDefault(trimChar(v, "'"), 'arr'))),
+		};
 	},
 };
 
 export const Varchar: SqlType = {
-	is: (type: string) => /^\s*varchar|character varying(?:\(\d+\))?(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'varchar',
 	defaultFromDrizzle: Char.defaultFromDrizzle,
 	defaultArrayFromDrizzle: Char.defaultArrayFromDrizzle,
@@ -367,7 +320,6 @@ export const Varchar: SqlType = {
 };
 
 export const Text: SqlType = {
-	is: (type: string) => /^\s*text(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'text',
 	defaultFromDrizzle: Char.defaultFromDrizzle,
 	defaultArrayFromDrizzle: Char.defaultArrayFromDrizzle,
@@ -401,7 +353,6 @@ export const toDefaultArray = (
 };
 
 export const Json: SqlType = {
-	is: (type: string) => /^\s*json(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'json',
 	defaultFromDrizzle: (value) => {
 		const stringified = stringify(value, (_, value) => {
@@ -446,7 +397,6 @@ export const Json: SqlType = {
 };
 
 export const Jsonb: SqlType = {
-	is: (type: string) => /^\s*jsonb(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'jsonb',
 	defaultFromDrizzle: (value) => {
 		const stringified = stringify(value, (_, value) => {
@@ -475,7 +425,6 @@ export const Jsonb: SqlType = {
 };
 
 export const Time: SqlType = {
-	is: (type: string) => /^\s*time(?:\(\d+\))?(?:\[\])*?\s*$/i.test(type),
 	drizzleImport: () => 'time',
 	defaultFromDrizzle: (value) => {
 		return wrapWith(String(value), "'");
@@ -498,8 +447,7 @@ export const Time: SqlType = {
 		if (precision) options['precision'] = Number(precision);
 
 		if (!value) return { options, default: '' };
-		const trimmed = trimChar(value, "'");
-		if (!isTime(trimmed)) return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
+		if (!isQuotedLiteral(value) || !isTime(value)) return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
 
 		return { options, default: value };
 	},
@@ -510,25 +458,16 @@ export const Time: SqlType = {
 
 		if (!value) return { options, default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-			return {
-				options,
-				default: stringifyArray(res, 'ts', (v) => {
-					const trimmed = trimChar(v, "'");
-
-					if (!isTime(trimmed)) return `sql\`${trimmed}\``;
-					return wrapWith(v, "'");
-				}),
-			};
-		} catch {
-			return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return {
+			options,
+			default: arrayToTs(value, (v) => {
+				const trimmed = trimChar(v, "'");
+				return isTime(trimmed) ? wrapWith(v, "'") : `sql\`${trimmed}\``;
+			}),
+		};
 	},
 };
 export const TimeTz: SqlType = {
-	is: (type: string) => /^\s*time(?:\(\d+\))?\s+with time zone(?:\[\])*?\s*$/i.test(type),
 	drizzleImport: () => 'time',
 	defaultFromDrizzle: (value) => {
 		const v = String(value);
@@ -556,8 +495,7 @@ export const TimeTz: SqlType = {
 		options['withTimezone'] = true;
 
 		if (!value) return { options, default: '' };
-		const trimmed = trimChar(value, "'");
-		if (!isTime(trimmed)) return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
+		if (!isQuotedLiteral(value) || !isTime(value)) return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
 
 		return { options, default: value };
 	},
@@ -569,29 +507,11 @@ export const TimeTz: SqlType = {
 
 		if (!value) return { options, default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			let isDrizzleSql: boolean = false;
-			const def = stringifyArray(res, 'ts', (v) => {
-				const trimmed = trimChar(v, "'");
-
-				if (!isTime(trimmed)) isDrizzleSql = true;
-				return wrapWith(v, "'");
-			});
-			return {
-				options,
-				default: isDrizzleSql ? `sql\`${value}\`` : def,
-			};
-		} catch {
-			return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { options, default: arrayToTs(value, (v) => isTime(v) ? wrapWith(v, "'") : null) };
 	},
 };
 
 export const DateType: SqlType = {
-	is: (type: string) => /^\s*date(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'date',
 	defaultFromDrizzle: (value) => {
 		if (typeof value === 'string') return wrapWith(value, "'");
@@ -652,10 +572,6 @@ export const DateType: SqlType = {
 };
 
 export const Timestamp: SqlType = {
-	// TODO
-	// ORM returns precision with space before type, why?
-	// timestamp or timestamp[] or timestamp (3) or timestamp (3)[]
-	is: (type: string) => /^\s*timestamp(?:\s)?(?:\(\d+\))?(?:\[\])*?\s*$/i.test(type),
 	drizzleImport: () => 'timestamp',
 	defaultFromDrizzle: (value, _type) => {
 		if (typeof value === 'string') return wrapWith(value, "'");
@@ -716,34 +632,16 @@ export const Timestamp: SqlType = {
 
 		if (!value) return { options, default: '' };
 
-		let isDrizzleSql: boolean = false;
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			const def = stringifyArray(res, 'ts', (v) => {
+		return {
+			options,
+			default: arrayToTs(value, (v) => {
 				const patched = v.includes('T') ? v : v.replace(' ', 'T') + 'Z';
-				const check = new Date(patched);
-				if (isNaN(check.getTime())) isDrizzleSql = true;
-				return `new Date("${patched}")`;
-			});
-			return {
-				options,
-				default: isDrizzleSql ? `sql\`${value}\`` : def,
-			};
-		} catch {
-			return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+				return isNaN(new Date(patched).getTime()) ? null : `new Date("${patched}")`;
+			}),
+		};
 	},
 };
 export const TimestampTz: SqlType = {
-	// TODO
-	// ORM returns precision with space before type, why?
-	// timestamp with time zone or timestamp with time zone[] or timestamp (3) with time zone or timestamp (3) with time zone[]
-	is: (type: string) =>
-		/^\s*timestamp(?:\s)?(?:\(\d+\))?\s+with time zone(?:\[\])*?\s*$/i.test(
-			type,
-		),
 	drizzleImport: () => 'timestamp',
 	defaultFromDrizzle: (value, _type) => {
 		if (typeof value === 'string') {
@@ -810,30 +708,17 @@ export const TimestampTz: SqlType = {
 
 		if (!value) return { options, default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			let isDrizzleSql: boolean = false;
-			const def = stringifyArray(res, 'ts', (v) => {
+		return {
+			options,
+			default: arrayToTs(value, (v) => {
 				const trimmed = trimChar(v, "'");
-				const check = new Date(trimmed);
-
-				if (isNaN(check.getTime())) isDrizzleSql = true;
-				return `new Date("${trimmed}")`;
-			});
-			return {
-				options,
-				default: isDrizzleSql ? `sql\`${value}\`` : def,
-			};
-		} catch {
-			return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+				return isNaN(new Date(trimmed).getTime()) ? null : `new Date("${trimmed}")`;
+			}),
+		};
 	},
 };
 
 export const Uuid: SqlType = {
-	is: (type: string) => /^\s*uuid(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'uuid',
 	defaultFromDrizzle: (value) => {
 		return `'${value}'`;
@@ -871,26 +756,11 @@ export const Uuid: SqlType = {
 		const options: any = {};
 		if (!value) return { options, default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				options,
-				default: stringifyArray(res, 'ts', (v) => {
-					return `"${v}"`;
-				}),
-			};
-		} catch {
-			return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { options, default: arrayToTs(value, (v) => `"${v}"`) };
 	},
 };
 
 export const Interval: SqlType = {
-	is: (type: string) =>
-		/^interval(\s+(year|month|day|hour|minute|second)(\s+to\s+(month|day|hour|minute|second))?)?(?:\((\d+)\))?(?:\s*\[\s*\])*\s*$/i
-			.test(type),
 	drizzleImport: () => 'interval',
 	defaultFromDrizzle: (value) => {
 		return `'${value}'`;
@@ -933,26 +803,11 @@ export const Interval: SqlType = {
 
 		if (!value) return { options, default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				options,
-				default: stringifyArray(res, 'ts', (v) => {
-					return `"${v}"`;
-				}),
-			};
-		} catch {
-			return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { options, default: arrayToTs(value, (v) => `"${v}"`) };
 	},
 };
 
 export const Inet: SqlType = {
-	is: (type: string) =>
-		/^inet(?:\((\d+)\))?(\[\])?$/i
-			.test(type),
 	drizzleImport: () => 'inet',
 	defaultFromDrizzle: (value) => {
 		return `'${value}'`;
@@ -983,25 +838,11 @@ export const Inet: SqlType = {
 	toArrayTs: (_, value) => {
 		if (!value) return { default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				default: stringifyArray(res, 'ts', (v) => {
-					return `"${v}"`;
-				}),
-			};
-		} catch {
-			return { default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { default: arrayToTs(value, (v) => `"${v}"`) };
 	},
 };
 
 export const Cidr: SqlType = {
-	is: (type: string) =>
-		/^cidr(?:\((\d+)\))?(\[\])?$/i
-			.test(type),
 	drizzleImport: () => 'cidr',
 	defaultFromDrizzle: (value) => {
 		return `'${value}'`;
@@ -1032,23 +873,11 @@ export const Cidr: SqlType = {
 	toArrayTs: (_, value) => {
 		if (!value) return { default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				default: stringifyArray(res, 'ts', (v) => {
-					return `"${v}"`;
-				}),
-			};
-		} catch {
-			return { default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { default: arrayToTs(value, (v) => `"${v}"`) };
 	},
 };
 
 export const MacAddr: SqlType = {
-	is: (type: string) => /^macaddr(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'macaddr',
 	defaultFromDrizzle: (value) => {
 		return `'${value}'`;
@@ -1079,22 +908,10 @@ export const MacAddr: SqlType = {
 	toArrayTs: (_, value) => {
 		if (!value) return { default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				default: stringifyArray(res, 'ts', (v) => {
-					return `"${v}"`;
-				}),
-			};
-		} catch {
-			return { default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { default: arrayToTs(value, (v) => `"${v}"`) };
 	},
 };
 export const MacAddr8: SqlType = {
-	is: (type: string) => /^macaddr8(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'macaddr8',
 	defaultFromDrizzle: MacAddr.defaultFromDrizzle,
 	defaultArrayFromDrizzle: MacAddr.defaultArrayFromDrizzle,
@@ -1105,7 +922,6 @@ export const MacAddr8: SqlType = {
 };
 
 export const Vector: SqlType = {
-	is: (type: string) => /^\s*vector(?:\(\d+\))?(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'vector',
 	defaultFromDrizzle: (value) => {
 		return `'[${String(value).replaceAll(' ', '')}]'`;
@@ -1139,23 +955,10 @@ export const Vector: SqlType = {
 		if (dimensions) options['dimensions'] = Number(dimensions);
 		if (!value) return { options, default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				options,
-				default: stringifyArray(res, 'ts', (v) => {
-					return v;
-				}, Number(dimensions)),
-			};
-		} catch {
-			return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { options, default: arrayToTs(value, (v) => v) };
 	},
 };
 export const HalfVec: SqlType = {
-	is: (type: string) => /^\s*halfvec(?:\(\d+(?:,\d+)?\))?(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'halfvec',
 	defaultFromDrizzle: Vector.defaultFromDrizzle,
 	defaultArrayFromDrizzle: Vector.defaultArrayFromDrizzle,
@@ -1165,7 +968,6 @@ export const HalfVec: SqlType = {
 	toArrayTs: Vector.toArrayTs,
 };
 export const SparseVec: SqlType = {
-	is: (type: string) => /^\s*sparsevec(?:\(\d+(?:,\d+)?\))?(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'sparsevec',
 	defaultFromDrizzle: (value) => {
 		return wrapWith(String(value), "'");
@@ -1198,24 +1000,11 @@ export const SparseVec: SqlType = {
 		if (dimensions) options['dimensions'] = Number(dimensions);
 		if (!value) return { options, default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				options,
-				default: stringifyArray(res, 'ts', (v) => {
-					return wrapWith(v, "'");
-				}),
-			};
-		} catch {
-			return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { options, default: arrayToTs(value, (v) => wrapWith(v, "'")) };
 	},
 };
 
 export const Bit: SqlType = {
-	is: (type: string) => /^\s*bit(?:\(\d+(?:,\d+)?\))?(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'bit',
 	defaultFromDrizzle: (value, _) => {
 		return `'${value}'`;
@@ -1247,28 +1036,11 @@ export const Bit: SqlType = {
 
 		if (!value) return { default: '' };
 
-		let isDrizzleSql: boolean = false;
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			const def = stringifyArray(res, 'ts', (v) => {
-				if (!/^[01]+$/.test(v)) isDrizzleSql = true;
-				return `"${v}"`;
-			});
-
-			return {
-				options,
-				default: isDrizzleSql ? `sql\`${value}\`` : def,
-			};
-		} catch {
-			return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { options, default: arrayToTs(value, (v) => /^[01]+$/.test(v) ? `"${v}"` : null) };
 	},
 };
 
 export const Point: SqlType = {
-	is: (type: string) => /^\s*point(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'point',
 	defaultFromDrizzle: (value, mode) => {
 		if (!value) return '';
@@ -1322,27 +1094,11 @@ export const Point: SqlType = {
 	toArrayTs: function(type: string, value: string | null): { options?: Record<string, unknown>; default: string } {
 		if (!value) return { default: '' };
 
-		let isDrizzleSql: boolean = false;
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			const def = stringifyArray(res, 'ts', (v) => {
-				if (!/^\(\d+,\d+\)$/.test(v)) isDrizzleSql = true;
-				return v.replace('(', '[').replace(')', ']');
-			});
-
-			return {
-				default: isDrizzleSql ? `sql\`${value}\`` : def,
-			};
-		} catch {
-			return { default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { default: arrayToTs(value, (v) => /^\(\d+,\d+\)$/.test(v) ? v.replace('(', '[').replace(')', ']') : null) };
 	},
 };
 
 export const Line: SqlType = {
-	is: (type: string) => /^\s*line(?:\s*\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'line',
 	defaultFromDrizzle: (value, mode) => {
 		if (!value) return '';
@@ -1401,27 +1157,13 @@ export const Line: SqlType = {
 	toArrayTs: function(type: string, value: string | null): { options?: Record<string, unknown>; default: string } {
 		if (!value) return { default: '' };
 
-		let isDrizzleSql: boolean = false;
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			const def = stringifyArray(res, 'ts', (v) => {
-				if (!/^\{\d+,\d+,\d+\}$/.test(v)) isDrizzleSql = true;
-				return v.replace('{', '[').replace('}', ']');
-			});
-
-			return {
-				default: isDrizzleSql ? `sql\`${value}\`` : def,
-			};
-		} catch {
-			return { default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return {
+			default: arrayToTs(value, (v) => /^\{\d+,\d+,\d+\}$/.test(v) ? v.replace('{', '[').replace('}', ']') : null),
+		};
 	},
 };
 
 export const GeometryPoint: SqlType = {
-	is: (type: string) => /^\s*geometry\(point(?:,\d+)?\)(?:\[\s*\])*\s*$/i.test(type),
 	drizzleImport: () => 'geometry',
 	defaultFromDrizzle: (value, mode, config) => {
 		if (!value) return '';
@@ -1527,16 +1269,15 @@ export const GeometryPoint: SqlType = {
 		if (!value) return { default: '' };
 
 		const options: { srid?: number; type: 'point' } = { type: 'point' };
-
-		const sridOption = splitSqlType(type).options?.split(',')[1];
-		if (sridOption) options.srid = Number(sridOption);
+		const srid = sridOf(type);
+		if (srid !== undefined) options.srid = srid;
 
 		if (!value.includes('POINT(')) {
 			return { default: `sql\`${escapeForSqlTemplate(value)}\``, options };
 		}
 
 		const sridInDef = value.startsWith("'SRID=") ? Number(value.split('SRID=')[1].split(';')[0]) : undefined;
-		if (!sridOption && sridInDef) {
+		if (srid === undefined && sridInDef) {
 			return { default: `sql\`${escapeForSqlTemplate(value)}\``, options };
 		}
 
@@ -1548,8 +1289,8 @@ export const GeometryPoint: SqlType = {
 		if (!value) return { default: '' };
 
 		const options: { srid?: number; type: 'point' } = { type: 'point' };
-		const sridOption = splitSqlType(type).options?.split(',')[1];
-		if (sridOption) options.srid = Number(sridOption);
+		const srid = sridOf(type);
+		if (srid !== undefined) options.srid = srid;
 
 		if (!value) return { default: '', options };
 
@@ -1574,7 +1315,7 @@ export const GeometryPoint: SqlType = {
 			if (!isDrizzleSql) isDrizzleSql = srids.some((it) => it !== srids[0]);
 			// if there is no srid in type and user defines srids in default
 			// we need to return point with srids
-			if (!isDrizzleSql && !sridOption && srids.length > 0) isDrizzleSql = true;
+			if (!isDrizzleSql && srid === undefined && srids.length > 0) isDrizzleSql = true;
 
 			return {
 				options,
@@ -1587,9 +1328,6 @@ export const GeometryPoint: SqlType = {
 };
 
 export const Enum: SqlType = {
-	is: (_type: string) => {
-		throw Error('Mocked');
-	},
 	drizzleImport: () => 'pgEnum',
 	defaultFromDrizzle: (value) => {
 		if (!value) return '';
@@ -1618,6 +1356,7 @@ export const Enum: SqlType = {
 		const [length] = parseParams(type);
 		if (length) options['length'] = Number(length);
 		if (!value) return { options, default: '' };
+		if (!isQuotedLiteral(value)) return { options, default: `sql\`${escapeForSqlTemplate(value)}\`` };
 		const escaped = escapeForTsLiteral(
 			trimChar(value, "'").replaceAll("''", "'"),
 		);
@@ -1626,26 +1365,11 @@ export const Enum: SqlType = {
 	toArrayTs: (type, value) => {
 		if (!value) return { default: '' };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				default: stringifyArray(res, 'ts', (v) => {
-					const escaped = escapeForTsLiteral(
-						unescapeFromSqlDefault(trimChar(v, "'")),
-					);
-					return escaped;
-				}),
-			};
-		} catch {
-			return { default: `sql\`${escapeForSqlTemplate(value)}\`` };
-		}
+		return { default: arrayToTs(value, (v) => escapeForTsLiteral(unescapeFromSqlDefault(trimChar(v, "'")))) };
 	},
 };
 
 export const Serial: SqlType = {
-	is: (type: string) => /^(?:serial)(?:[\s(].*)?$/i.test(type),
 	drizzleImport: () => 'serial',
 	defaultFromDrizzle: (value) => {
 		throw new Error(`Unexpected default for serial type: ${value}`);
@@ -1668,7 +1392,6 @@ export const Serial: SqlType = {
 };
 
 export const BigSerial: SqlType = {
-	is: (type: string) => /^(?:bigserial)(?:[\s(].*)?$/i.test(type),
 	drizzleImport: () => 'bigserial',
 	defaultFromDrizzle: Serial.defaultFromDrizzle,
 	defaultArrayFromDrizzle: Serial.defaultArrayFromDrizzle,
@@ -1682,7 +1405,6 @@ export const BigSerial: SqlType = {
 	},
 };
 export const SmallSerial: SqlType = {
-	is: (type: string) => /^(?:smallserial)(?:[\s(].*)?$/i.test(type),
 	drizzleImport: () => 'smallserial',
 	defaultFromDrizzle: Serial.defaultFromDrizzle,
 	defaultArrayFromDrizzle: Serial.defaultArrayFromDrizzle,
@@ -1693,9 +1415,6 @@ export const SmallSerial: SqlType = {
 };
 
 export const Custom: SqlType = {
-	is: (_type: string) => {
-		throw Error('Mocked');
-	},
 	drizzleImport: () => 'customType',
 	defaultFromDrizzle: (value) => {
 		return String(value);
@@ -1718,72 +1437,70 @@ export const Custom: SqlType = {
 	toArrayTs: (type, value) => {
 		if (!value) return { default: '', customType: type };
 
-		try {
-			const trimmed = trimChar(trimChar(value, ['(', ')']), "'");
-			const res = parseArray(trimmed);
-
-			return {
-				default: stringifyArray(res, 'ts', (v) => {
-					const escaped = escapeForTsLiteral(v);
-					return escaped;
-				}),
-				customType: type,
-			};
-		} catch {
-			return { default: `sql\`${escapeForSqlTemplate(value)}\``, customType: type };
-		}
+		return { default: arrayToTs(value, escapeForTsLiteral), customType: type };
 	},
 };
 
+const sqlTypes = new Map<string, SqlType>([
+	['smallint', SmallInt],
+	['integer', Int],
+	['bigint', BigInt],
+	['numeric', Numeric],
+	['decimal', Numeric],
+	['real', Real],
+	['double', Double],
+	['double precision', Double],
+	['boolean', Boolean],
+	['char', Char],
+	['character', Char],
+	['varchar', Varchar],
+	['char varying', Varchar],
+	['character varying', Varchar],
+	['text', Text],
+	['json', Json],
+	['jsonb', Jsonb],
+	['time', Time],
+	['time with time zone', TimeTz],
+	['timestamp', Timestamp],
+	['timestamp with time zone', TimestampTz],
+	['date', DateType],
+	['uuid', Uuid],
+	['interval', Interval],
+	...possibleIntervals.map((fields): [string, SqlType] => [`interval ${fields}`, Interval]),
+	['inet', Inet],
+	['cidr', Cidr],
+	['macaddr', MacAddr],
+	['macaddr8', MacAddr8],
+	['vector', Vector],
+	['halfvec', HalfVec],
+	['sparsevec', SparseVec],
+	['bit', Bit],
+	['point', Point],
+	['line', Line],
+	['geometry point', GeometryPoint],
+	['serial', Serial],
+	['smallserial', SmallSerial],
+	['bigserial', BigSerial],
+]);
+
 export const typeFor = (type: string, isEnum: boolean): SqlType => {
 	if (isEnum) return Enum;
-	if (SmallInt.is(type)) return SmallInt;
-	if (Int.is(type)) return Int;
-	if (BigInt.is(type)) return BigInt;
-	if (Numeric.is(type)) return Numeric;
-	if (Real.is(type)) return Real;
-	if (Double.is(type)) return Double;
-	if (Boolean.is(type)) return Boolean;
-	if (Char.is(type)) return Char;
-	if (Varchar.is(type)) return Varchar;
-	if (Text.is(type)) return Text;
-	if (Json.is(type)) return Json;
-	if (Jsonb.is(type)) return Jsonb;
-	if (Time.is(type)) return Time;
-	if (TimeTz.is(type)) return TimeTz;
-	if (Timestamp.is(type)) return Timestamp;
-	if (TimestampTz.is(type)) return TimestampTz;
-	if (Uuid.is(type)) return Uuid;
-	if (Interval.is(type)) return Interval;
-	if (Inet.is(type)) return Inet;
-	if (Cidr.is(type)) return Cidr;
-	if (MacAddr.is(type)) return MacAddr;
-	if (MacAddr8.is(type)) return MacAddr8;
-	if (Vector.is(type)) return Vector;
-	if (HalfVec.is(type)) return HalfVec;
-	if (SparseVec.is(type)) return SparseVec;
-	if (Bit.is(type)) return Bit;
-	if (Point.is(type)) return Point;
-	if (Line.is(type)) return Line;
-	if (DateType.is(type)) return DateType;
-	if (GeometryPoint.is(type)) return GeometryPoint;
-	if (Serial.is(type)) return Serial;
-	if (SmallSerial.is(type)) return SmallSerial;
-	if (BigSerial.is(type)) return BigSerial;
-	return Custom;
+	// `timestamp(3) with time zone[]` has the words `timestamp with time zone`, and `geometry(point,4326)` has the
+	// words `geometry point`. A parsed type has one name for `int4` and `integer`, but `int4` is a custom type here.
+	// An array of a fixed size, such as `text[3]`, is a custom type too, so the size counts as a word.
+	const words = tokenize(type).tokens
+		.map((token) => type.slice(token.start, token.end).toLowerCase())
+		.filter((word, index, all) => /^[a-z]/.test(word) || (all[index - 1] === '[' && word !== ']'));
+	return sqlTypes.get(words.join(' ')) ?? Custom;
 };
 
 // drizzle-orm 0.x writes `timestamp (3)`, the current drizzle-orm writes `timestamp(3)`
 export const trimTimestampPrecisionSpace = (type: string) => type.replace(/^timestamp \(/, 'timestamp(');
 
-export const splitSqlType = (sqlType: string) => {
-	// timestamp(6) with time zone -> [timestamp, 6, with time zone]
-	const toMatch = sqlType.replaceAll('[]', '');
-	const match = toMatch.match(/^(\w+(?:\s+\w+)*)\(([^)]*)\)(?:\s+with time zone)?$/i);
-	let type = match ? (match[1] + (match[3] ?? '')) : toMatch;
-	let options = match ? match[2].replaceAll(', ', ',') : null;
-
-	return { type, options };
+// The SRID of `geometry(point,4326)`.
+const sridOf = (type: string) => {
+	const srid = parseAst(type, ast.columnDefinition.parts.type).ast?.modifiers[1];
+	return srid?.kind === 'integerLiteral' ? srid.value : undefined;
 };
 
 export const vectorOps = [
@@ -2070,10 +1787,21 @@ export const defaultNameForIndex = (table: string, columns: string[]) => {
 	return `${table}_${columns.join('_')}_idx`;
 };
 
+// Removes the casts at the end of a default: `'abc'::character varying` gives `'abc'`.
 export const trimDefaultValueSuffix = (value: string) => {
-	let res = value.endsWith('[]') ? value.slice(0, -2) : value;
-	res = res.replace(/(::["\w.\s-]+(?:\([^)]*\))?(?:\swith(?:out)?\stime\szone)?(?:\[\])?)+$/gi, '');
-	return res;
+	const { ast: expression } = parseAst(value, ast.columnDefinition.parts.default.parts.expression);
+	// A json default of an old snapshot can hold a single quote that is not doubled, such as `'{"a":"it's"}'::jsonb`.
+	if (!expression) return value.replace(/::jsonb?(\[\])*$/, '');
+
+	let text = value;
+	// `-5::integer` is the minus of a cast.
+	let node = expression.kind === 'unaryExpression' ? expression.operand : expression;
+	// The type does not end the text in `CAST(a AS text)`, `date '2020-01-01'` and `(a::text)`, which stay as they are.
+	while (node.kind === 'cast' && node.type.start > node.expression.end && node.type.end === text.trimEnd().length) {
+		text = text.slice(0, text.lastIndexOf('::', node.type.start));
+		node = node.expression;
+	}
+	return text;
 };
 
 export const defaultForColumn = (
