@@ -86,7 +86,7 @@ export async function acquireFromOwnPool(pool: Pool) {
 
 /** Run `fn` with a fresh connection that is always ended afterwards. */
 export async function withConn<T>(
-	fn: (c: Awaited<ReturnType<typeof connect>>) => Promise<T>,
+	fn: (c: Awaited<ReturnType<typeof connect>>) => PromiseLike<T>,
 	o: Partial<ConnectConfig> = {},
 ): Promise<T> {
 	const c = await testConnect(o);
@@ -111,7 +111,7 @@ export async function withPooledConn<T>(
 }
 
 /** Capture a rejection; throws if the operation unexpectedly resolves. Accepts any thenable/value
- *  (e.g. a lazy PoolQuery, which `await` forces to run), not just a Promise. */
+ *  (e.g. a lazy query, which `await` forces to run), not just a Promise. */
 export async function caught(fn: () => unknown): Promise<unknown> {
 	try {
 		await fn();

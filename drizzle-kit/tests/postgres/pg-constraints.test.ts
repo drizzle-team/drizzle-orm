@@ -2890,6 +2890,7 @@ test('Issue No6472. Drop column that is in constraint', async () => {
 	expect(pst1).toStrictEqual(st0);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6509
 test('rename a unique constraint to the old name of another renamed unique constraint', async () => {
 	const from = {
 		cats: pgTable('cats', { a: integer() }, (t) => [unique('key_a').on(t.a)]),
@@ -2914,6 +2915,7 @@ test('rename a unique constraint to the old name of another renamed unique const
 	expect(pst).toStrictEqual(st0);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6509
 test('rename a primary key to the old name of a renamed unique constraint', async () => {
 	const from = {
 		cats: pgTable('cats', { a: integer(), b: integer() }, (t) => [

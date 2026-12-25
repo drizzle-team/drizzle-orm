@@ -18,12 +18,39 @@ import { addBrand } from './brand.ts';
 import { decodeRow } from './decode.ts';
 import { encodeJsonParams, setTransactionSnapshotSql } from './encode.ts';
 import { parseErrorFields, PgError } from './errors.ts';
+import { isLazyQuery, LazyQuery } from './lazy-query.ts';
 import { parseCommandComplete, Parser, type RawMessage } from './protocol.ts';
-import { checkIsolation, checkStatement, declaredParamOids, queryArgs, resultMode } from './query-args.ts';
+import { checkIsolation, checkStatement, declaredParamOids, queryArgs, resultMode, splitArgs } from './query-args.ts';
 import type { ShapeMapper } from './shape.ts';
 import type { ParamType, ShapeSpec } from './spec.ts';
-import { ResultPlanner, transactionKeyword, withTimeout } from './stateless.ts';
-import type { BatchOptions, DecodeConfig, Decoder, Field, QueryResult, ResultMode } from './types.ts';
+import {
+	adoptResults,
+	endpointServer,
+	type HttpStatement,
+	prepareEach,
+	ResultPlanner,
+	setStatements,
+	transactionKeyword,
+	withTimeout,
+} from './stateless.ts';
+import type {
+	BatchOptions,
+	BatchResults,
+	DecodeConfig,
+	Field,
+	HttpAnyOptions,
+	HttpArrayOptions,
+	HttpBufferOptions,
+	HttpObjectOptions,
+	HttpRawOptions,
+	HttpResultMode,
+	HttpShapeOptions,
+	QueryArgs,
+	QueryArgsWith,
+	QueryResult,
+	ResultMode,
+	SettledResults,
+} from './types.ts';
 
 export interface HttpConfig extends DecodeConfig {
 	/** The gateway's query endpoint, e.g. 'https://db.example.com/query'. */
@@ -39,8 +66,9 @@ export interface HttpConfig extends DecodeConfig {
 }
 
 export interface HttpQueryOptions {
-	/** Row form: 'array' (default without a shape) or 'object' (default with one). */
-	mode?: ResultMode;
+	/** Row form: 'array' (default without a shape), 'object' (default with one), 'buffer' (each cell's raw bytes)
+	 *  or 'raw' (each row as a DataRow body). */
+	mode?: HttpResultMode;
 	/** Decode with a declared column shape, as on the wire entries: positional (entry i describes column i),
 	 *  `'unknown'` takes a column's type from the result, and it implies `mode: 'object'` unless `mode` says
 	 *  otherwise. The protocol carries text, so no column is read in binary. */
@@ -60,21 +88,21 @@ export interface HttpQueryOptions {
 /** The settings of a request: `timeout`, `signal` and `authToken`, as in query options. */
 export type HttpRequestOptions = Pick<HttpQueryOptions, 'timeout' | 'signal' | 'authToken'>;
 
-/** One statement of `batch()` or `pipeline()`: its SQL, params, declared `paramTypes`, `mode` and `shape`, as for
- *  `query()`. */
-export interface HttpBatchQuery {
-	sql: string;
-	params?: unknown[];
-	paramTypes?: readonly ParamType[];
-	mode?: ResultMode;
-	shape?: ShapeSpec | ShapeMapper;
-}
+/** A statement of `batch()`, `pipeline()` and `parallel()` in object form: its SQL, params, declared `paramTypes`,
+ *  `mode` and `shape`, as `query()` takes them. */
+export type HttpBatchQuery = HttpStatement;
+
+/** The request options of a query: what a query takes besides `mode` and `shape`. */
+type HttpBaseOptions = Omit<HttpQueryOptions, 'mode' | 'shape'>;
+
+/** What `batch()`, `pipeline()` and `parallel()` take: lazy queries of `query()`, statements in object form, or
+ *  both. */
+export type HttpBatchElement = LazyQuery<QueryResult<unknown>, HttpQueryOptions> | HttpStatement;
 
 /** The transaction settings of `batch()` (isolation, readOnly, deferrable, snapshot), and the request's settings, as
  *  in query options. */
 export type HttpBatchOptions = BatchOptions & HttpRequestOptions;
 
-/** pipeline(): per-statement outcomes — statement i failed while the others committed (autocommit). */
 /** One statement's outcome from `pipeline()` — the same shape `parallel()` returns. */
 export type HttpPipelineResult = PromiseSettledResult<QueryResult<unknown>>;
 
@@ -118,6 +146,12 @@ export class HttpClient {
 	// from every T seen — including batch responses — self-correcting: a response WITH T overwrites.
 	// desc: a copy of the T body — the row mapper is found by it, kept so a T-less response still finds one.
 	private descCache = new Map<string, { hash: string; fields: Field[]; desc: Buffer }>();
+	private readonly server: { host: string; port: number };
+
+	/** @internal The gateway the client sends to, read from its config: its host and port. */
+	serverTarget(): { host: string; port: number; database?: string } {
+		return this.server;
+	}
 
 	/** For API symmetry with the wire driver — an HTTP client is always "ready" (no socket). */
 	get state(): 'ready' {
@@ -128,6 +162,7 @@ export class HttpClient {
 		if (!config.url) {
 			throw new Error('@drizzle-team/postgres/http: config.url (the gateway /query endpoint) is required');
 		}
+		this.server = endpointServer(config.url, "@drizzle-team/postgres/http: config.url, the gateway's /query endpoint,");
 		this.cfg = config;
 		const f = config.fetch ?? globalThis.fetch;
 		if (!f) throw new Error('@drizzle-team/postgres/http: no fetch available — pass { fetch }');
@@ -284,23 +319,83 @@ export class HttpClient {
 	}
 
 	// ---- public API ----
-	/** One statement. Rejects with the backend's PgError when the statement failed (an E under 200 is normal). */
+	/** One statement, as a lazy query: it runs when awaited, `.execute()`d, or passed to `batch()` / `pipeline()` /
+	 *  `parallel()`, in that call's request. The row type follows `mode` and `shape`, as on the wire entries. */
+	query<K extends string>(
+		sql: string,
+		...args: QueryArgsWith<HttpShapeOptions<HttpBaseOptions, K>, readonly unknown[]>
+	): LazyQuery<QueryResult<Record<string, unknown>>, HttpQueryOptions>;
+	// the same, not generic: the overload a union of clients keeps
 	query(
 		sql: string,
-		params: unknown[],
-		opts: HttpQueryOptions & { mode: 'object' },
-	): Promise<QueryResult<Record<string, unknown>>>;
+		...args: QueryArgsWith<HttpShapeOptions<HttpBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<Record<string, unknown>>, HttpQueryOptions>;
 	query(
 		sql: string,
-		params: unknown[],
-		// an explicit 'array' mode keeps arrays: the overload below
-		opts: HttpQueryOptions & { shape: ShapeSpec | ShapeMapper; mode?: 'object' },
+		...args: QueryArgs<HttpArrayOptions<HttpBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<unknown[]>, HttpQueryOptions>;
+	query(
+		sql: string,
+		...args: QueryArgsWith<HttpObjectOptions<HttpBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<Record<string, unknown>>, HttpQueryOptions>;
+	query(
+		sql: string,
+		...args: QueryArgsWith<HttpBufferOptions<HttpBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<(Buffer | null)[]>, HttpQueryOptions>;
+	query(
+		sql: string,
+		...args: QueryArgsWith<HttpRawOptions<HttpBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<Buffer>, HttpQueryOptions>;
+	// options whose `mode` isn't known statically: rows typed `unknown`, as on the wire entries
+	query(
+		sql: string,
+		...args: QueryArgs<HttpAnyOptions<HttpBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<unknown>, HttpQueryOptions>;
+	query(
+		sql: string,
+		params?: readonly unknown[] | HttpQueryOptions,
+		opts?: HttpQueryOptions,
+	): LazyQuery<any, HttpQueryOptions> {
+		return new LazyQuery<any, HttpQueryOptions>(this, sql, ...splitArgs(params, opts));
+	}
+
+	/** One statement, sent at once. Rejects with the backend's PgError when the statement failed (an E under 200 is
+	 *  normal). The row type follows `mode` and `shape`, as for `query()`. */
+	execute<K extends string>(
+		sql: string,
+		...args: QueryArgsWith<HttpShapeOptions<HttpBaseOptions, K>, readonly unknown[]>
 	): Promise<QueryResult<Record<string, unknown>>>;
-	query(sql: string, params?: unknown[], opts?: HttpQueryOptions & { mode?: 'array' }): Promise<QueryResult<unknown[]>>;
-	// options whose `mode` isn't known statically: rows typed `unknown`, as on the pool
-	query(sql: string, params?: unknown[], opts?: HttpQueryOptions): Promise<QueryResult<unknown>>;
-	async query(sql: string, params: unknown[] = [], opts: HttpQueryOptions = {}): Promise<QueryResult<never>> {
-		[params, opts] = queryArgs(params, opts);
+	execute(
+		sql: string,
+		...args: QueryArgsWith<HttpShapeOptions<HttpBaseOptions>, readonly unknown[]>
+	): Promise<QueryResult<Record<string, unknown>>>;
+	execute(
+		sql: string,
+		...args: QueryArgs<HttpArrayOptions<HttpBaseOptions>, readonly unknown[]>
+	): Promise<QueryResult<unknown[]>>;
+	execute(
+		sql: string,
+		...args: QueryArgsWith<HttpObjectOptions<HttpBaseOptions>, readonly unknown[]>
+	): Promise<QueryResult<Record<string, unknown>>>;
+	execute(
+		sql: string,
+		...args: QueryArgsWith<HttpBufferOptions<HttpBaseOptions>, readonly unknown[]>
+	): Promise<QueryResult<(Buffer | null)[]>>;
+	execute(
+		sql: string,
+		...args: QueryArgsWith<HttpRawOptions<HttpBaseOptions>, readonly unknown[]>
+	): Promise<QueryResult<Buffer>>;
+	execute(
+		sql: string,
+		...args: QueryArgs<HttpAnyOptions<HttpBaseOptions>, readonly unknown[]>
+	): Promise<QueryResult<unknown>>;
+	async execute(
+		sql: string,
+		params?: readonly unknown[] | HttpQueryOptions,
+		opts?: HttpQueryOptions,
+	): Promise<QueryResult<never>> {
+		[params, opts] = splitArgs(params, opts);
+		params = queryArgs(params);
 		checkStatement(sql, params.length);
 		this.guard(sql);
 		const oids = declaredParamOids(opts.paramTypes, params.length);
@@ -318,28 +413,29 @@ export class HttpClient {
 		return this.decode(results[0]!, sql, opts.mode, opts.shape);
 	}
 
-	/** Atomic batch: BEGIN…COMMIT on one gateway connection. Any failure — including one that fires AT
-	 *  COMMIT (deferred constraint, serializable 40001) — rejects the whole call with the FIRST error;
-	 *  every result set is discarded (they describe undone work). */
-	async batch(queries: HttpBatchQuery[], opts: HttpBatchOptions = {}): Promise<QueryResult<unknown>[]> {
-		const oids = queries.map((q) => {
-			checkStatement(q.sql, (q.params ?? []).length);
-			this.guard(q.sql);
-			return declaredParamOids(q.paramTypes, (q.params ?? []).length);
-		});
+	/** Atomic batch: BEGIN…COMMIT on one gateway connection, in one request. Takes lazy queries of `query()`, statements
+	 *  in object form, or both; a lazy query's `timeout`, `signal` and `authToken` would be lost in the request, so
+	 *  they throw - pass them here. Any failure — including one that fires AT COMMIT (deferred constraint,
+	 *  serializable 40001) — rejects the whole call with the FIRST error; every result set is discarded (they describe
+	 *  undone work). Results are typed as their queries', in input order. */
+	batch<const Q extends readonly HttpBatchElement[]>(queries: Q, opts?: HttpBatchOptions): Promise<BatchResults<Q>>;
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- `any`: no array relates to the overload's mapped results
+	batch(queries: readonly HttpBatchElement[], opts: HttpBatchOptions = {}): Promise<any> {
+		let run: Promise<QueryResult<unknown>[]>;
+		try {
+			run = this.sendBatch(setStatements(queries, '@drizzle-team/postgres/http', 'batch'), opts);
+		} catch (e) {
+			return Promise.reject(e);
+		}
+		adoptResults(queries, run);
+		return run;
+	}
+
+	private async sendBatch(queries: readonly HttpStatement[], opts: HttpBatchOptions): Promise<QueryResult<unknown>[]> {
+		const statements = prepareEach(queries, (q) => this.statement(q));
 		// the snapshot import has to be the transaction's first statement: it rides as statement 0
 		const head = opts.snapshot != null ? [{ sql: setTransactionSnapshotSql(opts.snapshot), params: [] }] : [];
-		const body: Record<string, unknown> = {
-			mode: 'batch',
-			queries: [
-				...head,
-				...queries.map((q, i) => ({
-					sql: q.sql,
-					params: encodeJsonParams(q.params ?? [], oids[i]),
-					...(q.paramTypes ? { types: q.paramTypes } : {}),
-				})),
-			],
-		};
+		const body: Record<string, unknown> = { mode: 'batch', queries: [...head, ...statements] };
 		if (opts.isolation) {
 			checkIsolation(opts.isolation, '@drizzle-team/postgres/http');
 			body.isolation = opts.isolation;
@@ -370,26 +466,44 @@ export class HttpClient {
 		return results.map((r, i) => this.decode(r, queries[i]!.sql, queries[i]!.mode, queries[i]!.shape));
 	}
 
-	/** Pipelined, NO transaction: each statement autocommits, so statement i can fail while the others
-	 *  committed. Never rejects for a statement error: returns one `Promise.allSettled`-style outcome per
-	 *  statement, in input order — the same shape as `parallel()`. */
-	async pipeline(
-		queries: HttpBatchQuery[],
-		opts: HttpRequestOptions = {},
+	/** Pipelined, NO transaction, in one request: each statement autocommits, so statement i can fail while the others
+	 *  committed. Takes what `batch()` takes. Never rejects for a statement error: returns one
+	 *  `Promise.allSettled`-style outcome per statement, in input order — the same shape as `parallel()`. */
+	pipeline<const Q extends readonly HttpBatchElement[]>(
+		queries: Q,
+		opts?: HttpRequestOptions,
+	): Promise<SettledResults<Q>>;
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- as batch's
+	pipeline(queries: readonly HttpBatchElement[], opts: HttpRequestOptions = {}): Promise<any> {
+		let run: Promise<PromiseSettledResult<QueryResult<unknown>>[]>;
+		try {
+			run = this.sendPipeline(setStatements(queries, '@drizzle-team/postgres/http', 'pipeline'), opts);
+		} catch (e) {
+			return Promise.reject(e);
+		}
+		// a lazy query's own result: its value, or its rejection
+		adoptResults(queries, run, (r) => r.status === 'fulfilled' ? r.value : Promise.reject(r.reason));
+		return run;
+	}
+
+	private async sendPipeline(
+		all: readonly HttpStatement[],
+		opts: HttpRequestOptions,
 	): Promise<PromiseSettledResult<QueryResult<unknown>>[]> {
-		const oids = queries.map((q) => {
-			checkStatement(q.sql, (q.params ?? []).length);
-			this.guard(q.sql);
-			return declaredParamOids(q.paramTypes, (q.params ?? []).length);
-		});
-		const body = {
-			mode: 'pipeline',
-			queries: queries.map((q, i) => ({
-				sql: q.sql,
-				params: encodeJsonParams(q.params ?? [], oids[i]),
-				...(q.paramTypes ? { types: q.paramTypes } : {}),
-			})),
-		};
+		// a statement that fails before it is sent settles as rejected, and the others go, as on the wire entries
+		const outcomes: (PromiseSettledResult<QueryResult<unknown>> | undefined)[] = new Array(all.length);
+		const queries: HttpStatement[] = [];
+		const statements: ReturnType<HttpClient['statement']>[] = [];
+		for (let i = 0; i < all.length; i++) {
+			try {
+				statements.push(this.statement(all[i]!));
+				queries.push(all[i]!);
+			} catch (reason) {
+				outcomes[i] = { status: 'rejected', reason };
+			}
+		}
+		if (queries.length === 0) return outcomes as PromiseSettledResult<QueryResult<unknown>>[];
+		const body = { mode: 'pipeline', queries: statements };
 		const { results, trailing } = this.split(await this.post(body, opts), queries.map((q) => q.sql));
 		if (trailing) throw trailing; // impossible in autocommit mode — protocol desync if it happens
 		if (results.length !== queries.length) {
@@ -397,37 +511,52 @@ export class HttpClient {
 				`@drizzle-team/postgres/http: ${queries.length} statements but ${results.length} results — refusing to mis-attribute`,
 			);
 		}
-		return results.map((r, i) => {
-			if (r.error) return { status: 'rejected' as const, reason: r.error };
-			try {
-				return {
-					status: 'fulfilled' as const,
-					value: this.decode(r, queries[i]!.sql, queries[i]!.mode, queries[i]!.shape),
-				};
-			} catch (e) {
-				return { status: 'rejected' as const, reason: e as PgError };
+		let next = 0;
+		for (let i = 0; i < outcomes.length; i++) {
+			if (outcomes[i]) continue;
+			const r = results[next]!;
+			const q = queries[next++]!;
+			if (r.error) outcomes[i] = { status: 'rejected', reason: r.error };
+			else {
+				try {
+					outcomes[i] = { status: 'fulfilled', value: this.decode(r, q.sql, q.mode, q.shape) };
+				} catch (reason) {
+					outcomes[i] = { status: 'rejected', reason };
+				}
 			}
-		});
+		}
+		return outcomes as PromiseSettledResult<QueryResult<unknown>>[];
+	}
+
+	/** A statement of a set as the gateway takes it, once it passes the checks a query's statement does */
+	private statement(q: HttpStatement) {
+		const params = queryArgs(q.params);
+		checkStatement(q.sql, params.length);
+		this.guard(q.sql);
+		const oids = declaredParamOids(q.paramTypes, params.length);
+		return {
+			sql: q.sql,
+			params: encodeJsonParams(params, oids),
+			...(q.paramTypes ? { types: q.paramTypes } : {}),
+		};
 	}
 
 	/** Concurrent, NO transaction: each statement is its OWN request (and autocommit), all in flight at
-	 *  once. Never rejects for a statement error: waits for every request and returns one
-	 *  `Promise.allSettled`-style outcome per statement, in input order. */
-	parallel(
-		queries: HttpBatchQuery[],
-		opts: HttpRequestOptions = {},
-	): Promise<PromiseSettledResult<QueryResult<unknown>>[]> {
+	 *  once. Takes what `batch()` takes; `opts` applies to each request, under a lazy query's own settings. Never
+	 *  rejects for a statement error: waits for every request and returns one `Promise.allSettled`-style outcome per
+	 *  statement, in input order. */
+	parallel<const Q extends readonly HttpBatchElement[]>(
+		queries: Q,
+		opts?: HttpRequestOptions,
+	): Promise<SettledResults<Q>>;
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- as batch's
+	parallel(queries: readonly HttpBatchElement[], opts: HttpRequestOptions = {}): Promise<any> {
 		return Promise.allSettled(
-			queries.map((q) =>
-				this.query(q.sql, q.params ?? [], {
-					mode: q.mode,
-					shape: q.shape,
-					paramTypes: q.paramTypes,
-					timeout: opts.timeout,
-					signal: opts.signal,
-					authToken: opts.authToken,
-				})
-			),
+			queries.map((q) => {
+				if (isLazyQuery(q)) return (q as LazyQuery<unknown, HttpQueryOptions>).runWith(this, opts);
+				const s = q as HttpStatement;
+				return this.execute(s.sql, s.params ?? [], { ...opts, mode: s.mode, shape: s.shape, paramTypes: s.paramTypes });
+			}),
 		);
 	}
 
@@ -437,10 +566,12 @@ export class HttpClient {
 
 addBrand(HttpClient, 'HttpClient');
 
-/** Create a gateway client. HTTP is connectionless — there is no pool to manage, so the factory
- *  is just `client()`. */
-export function client(config: HttpConfig): HttpClient {
-	return new HttpClient(config);
+/** Create a gateway client from its /query endpoint URL or a config object. HTTP is connectionless: nothing is opened,
+ *  and there is no pool to manage. */
+export function client(config: string | HttpConfig): HttpClient {
+	return new HttpClient(typeof config === 'string' ? { url: config } : config);
 }
-export { PgError };
-export type { Decoder, QueryResult, ResultMode };
+
+export * from './api-shared.ts';
+export { LazyQuery };
+export type { BatchResults, HttpResultMode, SettledResults };

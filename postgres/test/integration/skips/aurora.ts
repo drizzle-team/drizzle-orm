@@ -3,7 +3,7 @@
 // driver, after which its tests leave this list. The rest follow from the transport.
 export const skipTests: string[] = [
 	// a stateless HTTP client: no connection or pool surface (stream, cursor, COPY, begin/transaction, acquire,
-	// bulk writes, execute, stats, serverParams, backendKey, the debug plan)
+	// bulk writes, stats, serverParams, backendKey, the debug plan)
 	'binary-params > pipelined named-statement burst (42P05 regression) > pool.batch with a shared named statement (the real-world shape that used to die)',
 	'basics > connection > connects, authenticates and reports server params',
 	'basics > statements',
@@ -72,7 +72,7 @@ export const skipTests: string[] = [
 	'errors-notices > catchable propagation — promise-only > socket fatal rejects in-flight AND every queued task',
 	'errors-notices > connection state integrity & recovery after error > error mid-stream rejects next(); the next query returns the full result set',
 	"pool-idle > attachDatabasePool() compatibility > 'release' event fires on release",
-	'pool-tx-guard > txGuard: the pool is banned inside its own transaction() > outsideTransaction() lifts the ban (survives the lazy PoolQuery)',
+	'pool-tx-guard > txGuard: the pool is banned inside its own transaction() > outsideTransaction() lifts the ban (survives the lazy query)',
 	'pool > lazy open & idle reuse > acquire/release/acquire reuses the SAME physical backend; idleCount restored',
 	'pool > lazy open & idle reuse > acquire with no query then release returns to idle; repeated on max:3 never hangs',
 	'pool > lazy open & idle reuse > idle reuse order is LIFO (idle.pop())',
@@ -99,6 +99,8 @@ export const skipTests: string[] = [
 	'pool > pipelined pool > behind a transaction pooler a batch pipelines and pool.pipeline() does not',
 	'pool > pipelined pool > pipeline: false keeps one query per connection',
 	'streaming > streaming :: async-iteration baselines (all result modes)',
+	'errors-notices > query() arg ergonomics > stream takes options in the params position, with the params as `params`',
+	'query/pool-batch > the pool takes what a connection takes > pool.stream takes options in the params position, with the params as `params`',
 	'streaming > streaming :: query options',
 	'snapshot-query > stream with { snapshot }',
 	'streaming > streaming :: backpressure & flow control (real TCP pause/resume) > fast consumer over 100k rows receives all in order with no artificial stall',
@@ -123,7 +125,7 @@ export const skipTests: string[] = [
 	"wire > mode:'wire' > select: [T, D…, C]; reparsed values match mode:object exactly",
 	"wire > mode:'wire' > prepared reuse: second run legitimately has no T — and stays TEXT (no binary-on-reuse upgrade)",
 	"wire > mode:'wire' > DDL-invalidated named statement: E resolves in-band (no transparent retry), next run self-heals with a fresh T",
-	"wire > mode:'wire' > connection-level failures still REJECT: timeout, and wire+shape/binary are refused",
+	"wire > mode:'wire' > connection-level failures still REJECT: timeout; shape and binary don't apply, the frames stay text",
 	"wire > mode:'wire' > >64KB pipelined burst: boundaries survive the mid-burst flush; every statement stays whole and ordered",
 	"wire > span coalescing: entry count is independent of row count ('nothing per message, nothing per row')",
 	'query/datatype-matrix > the big datatype matrix (engine: jit) > json/jsonb payload of mixed inner types — unshaped (JSON.parse parity) and shaped (scanner/targets)',
@@ -132,8 +134,11 @@ export const skipTests: string[] = [
 	'query/pipelining > pipelining (default on) > depth caps concurrency: with depth 4, at most 4 are ever in flight',
 	'query/pipelining > pipeline: false (gated) > one query in flight at a time even under Promise.all; results still correct',
 	"query/pipelining > depth: 'auto' follows the round trip > a connection keeps the floor of 100 below 1 ms of round trip, and follows it above",
+	'query/pool-batch > connection.query is lazy; connection.batch / pipeline',
+	'query/pool-batch > statements in object form',
+	'query/pool-batch > the pool takes what a connection takes > pool.stream iterates rows on a connection it checks out, and releases it when the loop breaks',
+	'query/pool-batch > the pool takes what a connection takes > pool.queryTyped runs on a connection it checks out',
 	'query/pool-batch > pool.query is lazy; pool.execute is eager > toSQL() previews a lazy query without executing it',
-	'query/pool-batch > pool.query is lazy; pool.execute is eager > pool.execute() runs now and returns a Promise',
 	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > batch runs the set on ONE connection, in input order',
 	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > batch is ONE round trip: BEGIN, the queries and COMMIT leave in a single socket write',
 	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > batch metrics: one round trip, every query measured, and what the server parsed or reused',
@@ -141,6 +146,8 @@ export const skipTests: string[] = [
 	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > batch without metrics carries none',
 	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > batch is ATOMIC but pipeline is NOT: a failing member rolls back a batch, not a pipeline',
 	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > batch stays ATOMIC when a member fails CLIENT-side and never reaches the server',
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > a batch member that fails before it is sent names its index, and nothing of the batch runs',
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > a pipeline member that fails before it is sent settles alone: the others run',
 	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > batch takes transaction options: isolation, readOnly, deferrable',
 	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > an unknown isolation level rejects before anything is sent, naming it',
 	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > pipeline settles exactly like parallel: same entries, every query runs',
@@ -198,6 +205,7 @@ export const skipTests: string[] = [
 	'concurrency-chaos > single-connection serialization & strict FIFO > read-after-write: a queued SELECT observes the preceding INSERT ... RETURNING',
 	'connection-config > startup packet & startup parameters > startup is well-formed: a parameterized INSERT into a connection-scoped TEMP table works',
 	'copy > copyTo — COPY … TO STDOUT raw byte relay > text copy: chunks concat to the exact payload; result carries the COPY tag',
+	'copy > copyTo — COPY … TO STDOUT raw byte relay > pool.copyTo checks a connection out for the COPY and releases it after',
 	'errors-notices > connection state integrity & recovery after error > constraint violation inside a CTE rejects with the proper SQLSTATE',
 	'transactions > isolation levels, serialization & deadlocks > deferred FK constraint: violating INSERT defers; COMMIT rejects with the constraint error',
 	'transactions > commit visibility & failure surfacing > a failing COMMIT is a normal rejection and the connection returns to ready',
@@ -325,7 +333,7 @@ export const skipTests: string[] = [
 	'pool > observability (stats) > size/idleCount/waiting are numbers that track state',
 	'pool > multiple pools & config isolation > two pools to different databases serve their own DB independently',
 	'pool > multiple pools & config isolation > endA() closes only pool A; pool B stays usable',
-	'pool > out-of-scope surface guards > Pool exposes no COPY TO / cursor / native-libpq methods (copyFrom/copyMany ARE supported)',
+	'pool > out-of-scope surface guards > Pool exposes the COPY and cursor methods a connection has',
 	'pool > pipelined pool > concurrent queries pipeline over the connections once the pool is full',
 	'prepare > prepare behavior vs real PG (pg_prepared_statements) > prepare:true creates the server-side named statement',
 	'raw-params',
@@ -361,7 +369,7 @@ export const skipTests: string[] = [
 	'query/regression > security > password is not enumerable on the connection config',
 	'query/transaction-api > pipelining inside a transaction > concurrent queries in the callback pipeline on the one reserved connection',
 	// not a wire entry: the entry exports its own client
-	'entry > a wire entry exports connect, createPool, Connection, Pool and the default decoders',
+	'entry > a wire entry exports Connection and Pool',
 	// the client takes no connection string of its own
 	'url',
 	// HTTP carries text only: there is no binary result format

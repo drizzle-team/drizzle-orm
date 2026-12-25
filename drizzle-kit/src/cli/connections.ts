@@ -208,11 +208,10 @@ export const preparePostgresDB = async (
 
 			if (await hasBundledClient()) {
 				humanLog(withStyle.info(`Using 'drizzle-orm/postgres' driver for database querying`));
-				const { createPool } = await import('drizzle-orm/postgres/aurora');
-				const { drizzle } = await import('drizzle-orm/postgres/aurora');
+				const { client: auroraClient, drizzle } = await import('drizzle-orm/postgres/aurora');
 				const { migrate } = await import('drizzle-orm/postgres/aurora/migrator');
 
-				const client = createPool({
+				const client = auroraClient({
 					database: credentials.database,
 					resourceArn: credentials.resourceArn,
 					secretArn: credentials.secretArn,
@@ -1674,12 +1673,10 @@ export const connectToMySQL = async (
 					row: (...args: any[]) => any;
 				};
 				const originalRowHandler = query.row;
-				let packets = 0;
 				const wrappedRowListener = (
 					packet: { buffer: Buffer; isEOF: () => {}; length: () => number; start: number },
 					connection: any,
 				) => {
-					packets += 1;
 					if (firstDataAt === 0n) {
 						firstDataAt = process.hrtime.bigint();
 						// First packet also contains some bytes before row data starts

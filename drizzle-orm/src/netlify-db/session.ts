@@ -233,7 +233,7 @@ export class NetlifyDbWsSession<TRelations extends AnyRelations>
 	constructor(
 		private client: PoolClient,
 		dialect: PgDialect,
-		private relations: TRelations,
+		_relations: TRelations,
 		private options: NeonHttpSessionOptions = {},
 	) {
 		super(dialect);

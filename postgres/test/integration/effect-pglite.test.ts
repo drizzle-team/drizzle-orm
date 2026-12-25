@@ -12,16 +12,20 @@ import { pgliteEffectDriver } from '../helpers/effect.ts';
 runEffectTests(await pgliteEffectDriver(), {
 	runner: bunRunner,
 	skipTests: [
+		// one PGlite instance, so no other session's snapshot to import
+		'transactions > DrizzlePostgresClient.withTransaction options > snapshot runs the transaction on an exported snapshot',
+		// PGlite runs its engine on this thread: a pg_sleep blocks the interrupt until the statement has ended
+		'interrupt > interrupting a statement > an interrupted statement in a transaction is canceled on the server',
 		// PGlite's wire protocol has no COPY sub-protocol: a COPY loses protocol sync and ends that PGlite
 		'bulk > bulk writes > bulkInsert, bulkUpdate and copyMany write the expected rows',
 		'bulk > bulk writes > inside a transaction that rolls back, none of their rows remain',
-		'bulk > bulk writes > an interrupted bulk write runs to the end, and the pool serves the next statement',
+		'bulk > bulk writes > an interrupted bulk write is canceled, and the pool serves the next statement',
 		'copy-cursor > copyFrom and copyTo > copyTo into copyFrom copies a table',
 		'copy-cursor > copyFrom and copyTo > interrupting a copyFrom leaves no partial rows, and the pool serves the next statement',
 		'copy-cursor > copyFrom and copyTo > a failing source fails copyFrom with the source error and leaves no rows',
 		// no server: no authentication, roles, users, TLS or address
 		'client > DrizzlePostgresClient layer > each statement gets one span with the database attributes',
-		'client > DrizzlePostgresClient layer > a layer with a wrong password fails to build with an AuthenticationError',
+		'client > DrizzlePostgresClient layer > with a wrong password the layer builds, and the first statement fails with an AuthenticationError of operation connect',
 		"client > DrizzlePostgresClient layer > ssl: 'verify-full' rejects a self-signed certificate, as in the async entry point",
 		'errors > SqlError reasons > a missing privilege is an AuthorizationError',
 		// no timers or out-of-band cancel: server-side timeouts never fire, and a statement runs to its end before anything

@@ -187,6 +187,7 @@ test('a sequence and an enum that take one name conflict', async () => {
 	await expect(flow.migrate('main', {})).rejects.toThrow('Failed query: CREATE SEQUENCE "public"."status"');
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6624
 test('a new view conflicts with a rename of the table that its definition reads', async () => {
 	const users = pgTable('users', { email: text() });
 	const accounts = pgTable('accounts', { email: text() });
@@ -205,6 +206,7 @@ test('a new view conflicts with a rename of the table that its definition reads'
 	await expect(flow.migrate('main', { accounts })).rejects.toThrow('Failed query: CREATE VIEW "by_email"');
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6624
 test('a new view conflicts with a rename of a column that its definition reads', async () => {
 	const users = pgTable('users', { id: integer(), email: text() });
 	const renamed = pgTable('users', { id: integer(), mail: text() });
@@ -223,6 +225,7 @@ test('a new view conflicts with a rename of a column that its definition reads',
 	await expect(flow.migrate('main', { users: renamed })).rejects.toThrow('Failed query: CREATE VIEW "emails"');
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6624
 test('a new view over a table of one schema commutes with a rename of a table of that name in another schema', async () => {
 	const app = pgSchema('app');
 	const appUsers = app.table('users', { id: integer() });
@@ -241,6 +244,7 @@ test('a new view over a table of one schema commutes with a rename of a table of
 	expect(await flow.migrate('main', { app, appUsers, accounts, view })).toStrictEqual([]);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6624
 test('a new view commutes with a rename of a column that it does not read', async () => {
 	const users = pgTable('users', { id: integer(), name: text() });
 	const orders = pgTable('orders', { id: integer(), name: text() });
@@ -285,6 +289,7 @@ test.each(namedLikeColumn.flatMap((it) => [{ ...it, isRenameFirst: true }, { ...
 	},
 );
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6624
 test('a new view that reads an unquoted column conflicts with a rename of that column', async () => {
 	const view = pgView('dates', { date: text() }).as(sql`select date from events`);
 	const { flow } = await forkFlow({
@@ -354,6 +359,7 @@ test.each(namedLikeColumn.flatMap((it) => [{ ...it, isTypeChangeFirst: true }, {
 	},
 );
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6624
 test('a new view that reads an unquoted column conflicts with a type change of that column', async () => {
 	const view = pgView('dates', { date: text() }).as(sql`select date from events`);
 	const { flow } = await forkFlow({
@@ -369,6 +375,7 @@ test('a new view that reads an unquoted column conflicts with a type change of t
 	);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6624
 test('a new view conflicts with a type change of a column that its definition reads', async () => {
 	const users = pgTable('users', { id: integer(), code: text() });
 	const changed = pgTable('users', { id: integer(), code: integer() });

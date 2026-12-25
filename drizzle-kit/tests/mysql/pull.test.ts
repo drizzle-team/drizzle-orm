@@ -1335,6 +1335,7 @@ references parent (other_id, child_id);`);
 	expect(generateSqlStatements).toStrictEqual([]);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6766
 test('introspect check with a string literal', async () => {
 	await db.query(
 		"create table `users` (`id` int, `name` varchar(100), constraint `name_check` check (`name` <> 'Alex'));",

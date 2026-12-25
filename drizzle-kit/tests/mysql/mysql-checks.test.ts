@@ -335,6 +335,7 @@ test('db has checks. Push with same names', async () => {
 	expect(pst).toStrictEqual([]);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6766
 test('generate changed check expression with the same name and a new column', async () => {
 	const schema1 = {
 		invoices: mysqlTable('invoices', {
@@ -371,6 +372,7 @@ test('generate changed check expression with the same name and a new column', as
 	await db.query("INSERT INTO `invoices` (`id`, `amount`, `note`) VALUES (2, 1, 'ok');", []);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6766
 test('generate changed check expression that only removes a backslash', async () => {
 	const schema1 = {
 		products: mysqlTable('products', {
@@ -402,6 +404,7 @@ test('generate changed check expression that only removes a backslash', async ()
 	await expect(db.query("INSERT INTO `products` (`code`) VALUES ('1001');", [])).rejects.toThrowError(/code_check/);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6766
 test('rename table with check', async () => {
 	const schema1 = {
 		invoices: mysqlTable('invoices', {
@@ -423,6 +426,7 @@ test('rename table with check', async () => {
 	expect(st).toStrictEqual(['RENAME TABLE `invoices` TO `invoices2`;']);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6766
 test('rename table and change check expression', async () => {
 	const schema1 = {
 		invoices: mysqlTable('invoices', {

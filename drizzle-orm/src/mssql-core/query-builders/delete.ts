@@ -133,7 +133,7 @@ export class MsSqlDeleteBase<
 	private config: MsSqlDeleteConfig;
 
 	constructor(
-		private table: TTable,
+		table: TTable,
 		private session: MsSqlSession,
 		private dialect: MsSqlDialect,
 	) {

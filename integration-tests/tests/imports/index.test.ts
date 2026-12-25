@@ -73,7 +73,8 @@ for (const key of exportSubpaths) {
 		|| o1.startsWith('drizzle-orm/bun-sql') || o1.startsWith('drizzle-orm/tursodatabase/wasm')
 		|| o1.startsWith('drizzle-orm/prisma') || o1.startsWith('drizzle-orm/node-sqlite')
 		|| o1.startsWith('drizzle-orm/effect-sqlite-bun')
-		|| o1 === 'drizzle-orm/postgres/cf'
+		// both load `cloudflare:sockets`, which only workerd resolves
+		|| o1 === 'drizzle-orm/postgres/cf' || o1 === 'drizzle-orm/postgres/effect/cf'
 	) {
 		continue;
 	}

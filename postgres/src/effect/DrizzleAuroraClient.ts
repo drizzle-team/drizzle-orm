@@ -5,30 +5,57 @@
 import * as Config from 'effect/Config';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
-import * as Layer from 'effect/Layer';
 import * as Option from 'effect/Option';
-import * as Reactivity from 'effect/reactivity/Reactivity';
 import * as Redacted from 'effect/Redacted';
 import * as Client from 'effect/sql/SqlClient';
-import type { Connection as SqlConnection } from 'effect/sql/SqlConnection';
 import type { SqlError } from 'effect/sql/SqlError';
-import * as Statement from 'effect/sql/Statement';
-import * as Stream from 'effect/Stream';
-import { AuroraClient, type AuroraConfig, type AuroraQueryOptions as PlainAuroraQueryOptions } from '../aurora.ts';
+import type * as Statement from 'effect/sql/Statement';
+import {
+	type AuroraClient,
+	type AuroraConfig,
+	type AuroraQueryOptions as PlainAuroraQueryOptions,
+	client,
+} from '../aurora.ts';
 import { addBrand } from '../brand.ts';
-import type { QueryResult } from '../types.ts';
+import { dollarToNamed, setTransactionSnapshotSql } from '../encode.ts';
+import { isLazyQuery } from '../lazy-query.ts';
+import { splitArgs } from '../query-args.ts';
+import type {
+	HttpAnyOptions,
+	HttpArrayOptions,
+	HttpBufferOptions,
+	HttpObjectOptions,
+	HttpRawOptions,
+	HttpShapeOptions,
+	QueryArgs,
+	QueryArgsWith,
+	QueryResult,
+} from '../types.ts';
 import {
 	type BatchItem,
+	clientLayer,
+	type ClientSettings,
+	type CompiledStatement,
+	compileStatement,
+	isStatement,
+	type ItemResults,
 	makeCompiler,
+	notAnItem,
+	outsideTransaction,
 	type QueryEffect,
-	setTransaction,
-	type StatementBatch,
-	type StatementBatchResult,
+	RequestConnection,
+	type SettledResults,
+	spanAttributesOf,
+	statementSettings,
 	toSqlError,
 	type TransactionOptions,
+	TransactionSnapshot,
+	withSqlSpan,
+	withTransactionSettings,
 } from './shared.ts';
 
-export type { BatchItem, QueryEffect, TransactionOptions };
+export { makeCompiler, toSqlError };
+export type { BatchItem, ItemResult, ItemResults, QueryEffect, SettledResults, TransactionOptions } from './shared.ts';
 
 export const TypeId = '~@drizzle/postgres/DrizzleAuroraClient';
 export type TypeId = typeof TypeId;
@@ -39,8 +66,8 @@ export interface DrizzleAuroraClient extends Client.Base {
 	readonly config: DrizzleAuroraClientConfig;
 	/** The Data API client that runs statements outside transactions. */
 	readonly client: AuroraClient;
-	/** SqlClient.withTransaction with transaction settings, in a Data API transaction. A nested call becomes a
-	 *  savepoint and ignores the settings, because they apply to the whole transaction. */
+	/** SqlClient.withTransaction with the async `transaction`'s settings, in a Data API transaction. A nested call is a
+	 *  savepoint, which takes none: given any, it dies. */
 	readonly withTransaction: <R, E, A>(
 		self: Effect.Effect<A, E, R>,
 		options?: TransactionOptions,
@@ -48,15 +75,27 @@ export interface DrizzleAuroraClient extends Client.Base {
 	/** Runs one statement with the Aurora client's options. The result type follows `mode`. Inside withTransaction it
 	 *  runs in the transaction. */
 	readonly query: AuroraQuery;
-	/** SqlClient.batch: runs the Statements and `query` Effects in one transaction, one at a time (the Data API runs a
-	 *  transaction's statements in turn), all or nothing, and gives each one's value in order: a Statement's rows, a
-	 *  `query`'s result. An empty batch returns `[]` without a transaction. */
-	readonly batch: StatementBatch;
-	/** Runs the Statements and `query` Effects concurrently, without a transaction, so each statement commits on its
-	 *  own. Every statement runs to the end, and the first failure in statement order fails the result; otherwise each
-	 *  item's value, in order, as `batch` gives it. Inside withTransaction they run in the transaction, in turn. An
-	 *  empty pipeline returns `[]`. */
-	readonly pipeline: StatementBatch;
+	/** SqlClient.batch, which also takes `query` Effects and statements in object form: runs the items in one
+	 *  transaction, all or nothing, and gives each one's value in order (a Statement's rows, the others' results).
+	 *  `options` are the transaction's settings, as withTransaction takes them. Inside withTransaction it runs in a
+	 *  savepoint and takes no options. */
+	readonly batch: {
+		// SqlClient.batch's own
+		<const S extends ReadonlyArray<Statement.Statement<any>>>(statements: S): Effect.Effect<
+			{ readonly [K in keyof S]: Effect.Success<S[K]> },
+			SqlError
+		>;
+		<const Q extends ReadonlyArray<AuroraBatchItem>>(
+			items: Q,
+			options?: TransactionOptions,
+		): Effect.Effect<ItemResults<Q>, SqlError>;
+	};
+	/** Runs the items at once, each as its own request in its own autocommit. Gives one Result per item, in input
+	 *  order, its value as `batch` gives it: an item's error fails only its own. Inside withTransaction it dies, as a
+	 *  transaction's statements can't commit on their own. */
+	readonly parallel: <const Q extends ReadonlyArray<AuroraBatchItem>>(
+		items: Q,
+	) => Effect.Effect<SettledResults<Q>, SqlError>;
 	/** BatchExecuteStatement: one statement over many parameter sets, for insert, update and delete. Inside
 	 *  withTransaction it runs in the transaction. */
 	readonly batchExecute: (
@@ -68,25 +107,59 @@ export interface DrizzleAuroraClient extends Client.Base {
 /** The Aurora client's query options without the ones that Effect replaces: interrupt the Effect to cancel it. */
 export type AuroraQueryOptions = Omit<PlainAuroraQueryOptions, 'signal' | 'timeout'>;
 
+/** A statement in object form: the arguments of `query` */
+export interface AuroraStatement extends AuroraQueryOptions {
+	readonly sql: string;
+	readonly params?: readonly unknown[] | undefined;
+}
+
+/** An item of `batch` and `parallel`: a Statement, which gives its rows, a `query` Effect or a statement in object
+ *  form, which give their results. */
+export type AuroraBatchItem = BatchItem | AuroraStatement;
+
+/** The options of a query besides `mode` and `shape` */
+type AuroraBaseOptions = Omit<AuroraQueryOptions, 'mode' | 'shape'>;
+
+// A `query` Effect's statement, for `batch` and `parallel` to run on their own client. One map for every client: a
+// statement holds nothing of the client that made it, so it runs in the transaction of whichever client's set it is
+// passed to
+const queryStatements = new WeakMap<
+	object,
+	readonly [sql: string, params: readonly unknown[], options: AuroraQueryOptions]
+>();
+
+/** The Aurora client's `query`, as an Effect: the same overloads. Options may come as the second argument. */
 export interface AuroraQuery {
+	<K extends string>(
+		sql: string,
+		...args: QueryArgsWith<HttpShapeOptions<AuroraBaseOptions, K>, readonly unknown[]>
+	): QueryEffect<QueryResult<Record<string, unknown>>>;
+	// the same, not generic: the overload a union of options keeps
 	(
 		sql: string,
-		params: unknown[],
-		options: AuroraQueryOptions & { mode: 'buffer' },
-	): QueryEffect<QueryResult<(Buffer | null)[]>>;
-	(sql: string, params: unknown[], options: AuroraQueryOptions & { mode: 'raw' }): QueryEffect<QueryResult<Buffer>>;
-	(
-		sql: string,
-		params: unknown[],
-		options:
-			| (AuroraQueryOptions & { mode: 'object' })
-			| (AuroraQueryOptions & { mode?: 'object'; shape: NonNullable<AuroraQueryOptions['shape']> }),
+		...args: QueryArgsWith<HttpShapeOptions<AuroraBaseOptions>, readonly unknown[]>
 	): QueryEffect<QueryResult<Record<string, unknown>>>;
 	(
 		sql: string,
-		params?: unknown[],
-		options?: AuroraQueryOptions & { mode?: 'array' },
+		...args: QueryArgs<HttpArrayOptions<AuroraBaseOptions>, readonly unknown[]>
 	): QueryEffect<QueryResult<unknown[]>>;
+	(
+		sql: string,
+		...args: QueryArgsWith<HttpObjectOptions<AuroraBaseOptions>, readonly unknown[]>
+	): QueryEffect<QueryResult<Record<string, unknown>>>;
+	(
+		sql: string,
+		...args: QueryArgsWith<HttpBufferOptions<AuroraBaseOptions>, readonly unknown[]>
+	): QueryEffect<QueryResult<(Buffer | null)[]>>;
+	(
+		sql: string,
+		...args: QueryArgsWith<HttpRawOptions<AuroraBaseOptions>, readonly unknown[]>
+	): QueryEffect<QueryResult<Buffer>>;
+	// options whose `mode` isn't known statically: rows typed `unknown`, as the client's `query` types them
+	(
+		sql: string,
+		...args: QueryArgs<HttpAnyOptions<AuroraBaseOptions>, readonly unknown[]>
+	): QueryEffect<QueryResult<unknown>>;
 }
 
 export const DrizzleAuroraClient = Context.Service<DrizzleAuroraClient, DrizzleAuroraClient & Client.SqlClient>(
@@ -94,34 +167,29 @@ export const DrizzleAuroraClient = Context.Service<DrizzleAuroraClient, DrizzleA
 );
 
 /** The Aurora client's settings, with the AWS secrets as Redacted, plus the SqlClient settings. */
-export interface DrizzleAuroraClientConfig extends Omit<AuroraConfig, 'credentials'> {
+export interface DrizzleAuroraClientConfig extends Omit<AuroraConfig, 'credentials'>, ClientSettings {
 	readonly credentials?: {
 		readonly accessKeyId: string;
 		readonly secretAccessKey: Redacted.Redacted;
 		readonly sessionToken?: Redacted.Redacted | undefined;
 	} | undefined;
-	readonly spanAttributes?: Record<string, unknown> | undefined;
-	readonly transformResultNames?: ((str: string) => string) | undefined;
-	readonly transformQueryNames?: ((str: string) => string) | undefined;
-	readonly transformJson?: boolean | undefined;
 }
 
 /** The client settings that apply on top of an existing AuroraClient. */
-export type FromClientOptions = Pick<
-	DrizzleAuroraClientConfig,
-	'spanAttributes' | 'transformResultNames' | 'transformQueryNames' | 'transformJson'
->;
+export type FromClientOptions = ClientSettings;
 
-// BEGIN with its settings (`BEGIN ISOLATION LEVEL …`, from SqlClient's BeginTransaction), and ROLLBACK, as
-// SqlClient sends them. ROLLBACK TO SAVEPOINT runs as SQL in the transaction.
+// The settings of SqlClient's BeginTransaction statement (`begin isolation level …`), and SqlClient's ROLLBACK, which
+// become the Data API's calls. ROLLBACK TO SAVEPOINT runs as SQL in the transaction.
 const BEGIN_SQL = /^\s*(?:begin|start\s+transaction)(?:\s+(?:transaction|work)\b)?\s*(.*?)\s*;?\s*$/is;
 const ROLLBACK_SQL = /^\s*(?:rollback|abort)(?:\s+(?:transaction|work))?\s*;?\s*$/i;
 
 /** One SqlClient connection: the base client, or a transaction once BEGIN has run on it. */
-class AuroraConnection implements SqlConnection {
+class AuroraConnection extends RequestConnection {
 	tx: AuroraClient | undefined;
 
-	constructor(readonly base: AuroraClient) {}
+	constructor(readonly base: AuroraClient) {
+		super();
+	}
 
 	get current(): AuroraClient {
 		return this.tx ?? this.base;
@@ -135,11 +203,13 @@ class AuroraConnection implements SqlConnection {
 		});
 	}
 
-	private begin(settings: string) {
+	/** BeginTransaction, then the transaction's modes and snapshot, as the async client's transaction sets them */
+	begin(settings: string, snapshot?: string) {
 		return this.run('begin', async (client) => {
 			const tx = await client.openTransaction();
 			this.tx = tx;
-			if (settings) await tx.query(`set transaction ${settings}`);
+			if (settings) await tx.execute(`set transaction ${settings}`);
+			if (snapshot !== undefined) await tx.execute(setTransactionSnapshotSql(snapshot));
 			return [];
 		});
 	}
@@ -152,77 +222,36 @@ class AuroraConnection implements SqlConnection {
 		});
 	}
 
-	execute(
-		sql: string,
-		params: ReadonlyArray<unknown>,
-		transformRows: (<A extends object>(row: ReadonlyArray<A>) => ReadonlyArray<A>) | undefined,
-	) {
-		const rows = Effect.map(
-			this.run('execute', (client, signal) => client.query(sql, [...params], { mode: 'object', signal })),
-			(r) => r.rows,
-		);
-		return transformRows ? Effect.map(rows, transformRows) : rows;
+	/** A Statement's `$n` placeholders are sent as the Data API's `:pN` ones. */
+	protected result(operation: string, sql: string, params: ReadonlyArray<unknown>, mode: 'object' | 'array') {
+		return this.run(operation, (client, signal) => client.execute(dollarToNamed(sql), params, { mode, signal }));
 	}
-	executeUnprepared(
+	/** SqlClient's ROLLBACK of a transaction ends it with RollbackTransaction. */
+	override executeUnprepared(
 		sql: string,
 		params: ReadonlyArray<unknown>,
 		transformRows: (<A extends object>(row: ReadonlyArray<A>) => ReadonlyArray<A>) | undefined,
 	) {
-		if (params.length === 0 && this.tx === undefined) {
-			const begin = BEGIN_SQL.exec(sql);
-			if (begin) return this.begin(begin[1]!);
-		}
 		if (params.length === 0 && this.tx !== undefined && ROLLBACK_SQL.test(sql)) {
 			return Effect.as(this.end('rollback'), []);
 		}
 		return this.execute(sql, params, transformRows);
 	}
-	executeValues(sql: string, params: ReadonlyArray<unknown>) {
-		return Effect.map(
-			this.run('execute', (client, signal) => client.query(sql, [...params], { mode: 'array', signal })),
-			(r) => r.rows,
-		);
-	}
-	executeValuesUnprepared(sql: string, params: ReadonlyArray<unknown>) {
-		return this.executeValues(sql, params);
-	}
-	executeRaw(sql: string, params: ReadonlyArray<unknown>) {
-		return this.run('executeRaw', (client, signal) => client.query(sql, [...params], { mode: 'object', signal }));
-	}
-	/** The Data API returns a statement's rows in one response, so the Stream emits them from it. */
-	executeStream(
-		sql: string,
-		params: ReadonlyArray<unknown>,
-		transformRows: (<A extends object>(row: ReadonlyArray<A>) => ReadonlyArray<A>) | undefined,
-	) {
-		return Stream.fromIterableEffect(this.execute(sql, params, transformRows));
-	}
 }
 addBrand(AuroraConnection, 'AuroraConnection');
-
-const spanHost = (client: AuroraClient) => {
-	try {
-		return new URL(client.endpoint).host;
-	} catch {
-		return undefined;
-	}
-};
 
 /** Creates a client over an AuroraClient. */
 export const fromClient = Effect.fnUntraced(
 	function*(base: AuroraClient, options: FromClientOptions & Partial<DrizzleAuroraClientConfig> = {}) {
 		const config = options as DrizzleAuroraClientConfig;
-		const compiler = makeCompiler(config.transformQueryNames, config.transformJson);
-		const transformRows = config.transformResultNames
-			? Statement.defaultTransforms(config.transformResultNames, config.transformJson).array
-			: undefined;
-		const spanAttributes = [
-			...(config.spanAttributes ? Object.entries(config.spanAttributes) : []),
-			['db.system.name', 'postgresql'],
-			['db.namespace', config.database],
-			['server.address', spanHost(base)],
+		const { compiler, transformRows } = statementSettings(config);
+		const target = base.serverTarget();
+		const spanAttributes = spanAttributesOf(config, [
+			['db.namespace', target.database],
+			['server.address', target.host],
+			['server.port', target.port],
 			['driver', 'drizzle-postgres-aurora'],
-		] satisfies ReadonlyArray<readonly [string, unknown]>;
+		]);
 
 		// Statements outside transactions share one stateless connection; a transaction gets one of its own.
 		const shared = new AuroraConnection(base);
@@ -230,70 +259,108 @@ export const fromClient = Effect.fnUntraced(
 			acquirer: Effect.succeed(shared),
 			transactionAcquirer: Effect.sync(() => new AuroraConnection(base)),
 			compiler,
+			begin: (conn, statement) =>
+				Effect.withFiber((fiber) =>
+					Effect.asVoid(
+						(conn as AuroraConnection).begin(
+							statement === undefined ? '' : BEGIN_SQL.exec(statement)?.[1] ?? '',
+							fiber.getRef(TransactionSnapshot),
+						),
+					)
+				),
 			commit: (conn) => (conn as AuroraConnection).end('commit'),
 			isTransaction: (conn) => (conn as AuroraConnection).tx !== undefined,
-			releaseSavepoint: (name) => `RELEASE SAVEPOINT ${name}`,
+			// the statements of the async client's savepoints
+			savepoint: (name) => `savepoint ${name}`,
+			rollbackSavepoint: (name) => `rollback to savepoint ${name}`,
+			releaseSavepoint: (name) => `release savepoint ${name}`,
 			spanAttributes,
 			transformRows,
 			driver: 'drizzle-postgres-aurora',
 		});
 
-		const current = Effect.map(
+		// A transaction that has ended fails the call, as a statement of SqlClient's does
+		const current = Effect.flatMap(
 			Effect.serviceOption(client.transactionService),
-			(tx) => Option.isSome(tx) ? (tx.value[0] as AuroraConnection).current : base,
+			(tx) =>
+				Option.isSome(tx)
+					? Effect.map(Client.activeTransactionConnection(tx.value), (conn) => (conn as AuroraConnection).current)
+					: Effect.succeed(base),
 		);
-		const spanName = Statement.spanName(spanAttributes);
-		const traced = <A, E, R>(operation: string, text: string, effect: Effect.Effect<A, E, R>) =>
-			Effect.withSpan(effect, spanName, {
-				kind: 'client',
-				attributes: { ...Object.fromEntries(spanAttributes), 'db.operation.name': operation, 'db.query.text': text },
+		// One request, on the transaction's client inside one
+		const request = <A>(operation: string, f: (client: AuroraClient, signal: AbortSignal) => Promise<A>) =>
+			Effect.flatMap(current, (aurora) =>
+				Effect.tryPromise({
+					try: (signal) => f(aurora, signal),
+					catch: (e) => toSqlError(e, operation, aurora),
+				}));
+		// One request in its span, made as Effect makes a statement's: `method` is its `effect.sql.method`
+		const run = <A>(
+			method: string,
+			operation: string,
+			text: string,
+			f: (client: AuroraClient, signal: AbortSignal) => Promise<A>,
+		) =>
+			withSqlSpan(spanAttributes, method, 1, (span) => {
+				span.attribute('db.query.text', text);
+				return request(operation, f);
 			});
-		const run = <A>(operation: string, text: string, f: (client: AuroraClient, signal: AbortSignal) => Promise<A>) =>
-			traced(
-				operation,
-				text,
-				Effect.flatMap(current, (aurora) =>
-					Effect.tryPromise({
-						try: (signal) => f(aurora, signal),
-						catch: (e) => toSqlError(e, operation, aurora),
-					})),
-			);
 
-		// oxlint-disable-next-line typescript/no-useless-default-assignment -- JavaScript callers can omit both
-		const query = ((sql: string, params: unknown[] = [], options: AuroraQueryOptions = {}) =>
-			run(
+		const query = ((sql: string, params?: readonly unknown[] | AuroraQueryOptions, options?: AuroraQueryOptions) => {
+			[params, options] = splitArgs(params, options);
+			const effect = run(
+				'execute',
 				'query',
 				sql,
-				(aurora, signal) => aurora.query(sql, params, { ...options, signal } as never),
-			)) as AuroraQuery;
+				(aurora, signal) => aurora.execute(sql, params, { ...options, signal } as never),
+			);
+			queryStatements.set(effect, [sql, params, options]);
+			return effect;
+		}) as AuroraQuery;
 
-		const plainWithTransaction = client.withTransaction;
-		const withTransaction = <R, E, A>(self: Effect.Effect<A, E, R>, options?: TransactionOptions) =>
-			Effect.suspend(() => {
-				const set = options && setTransaction(options);
-				if (!set) return plainWithTransaction(self);
-				return Effect.flatMap(Effect.serviceOption(client.transactionService), (outer) =>
-					Option.isSome(outer)
-						? plainWithTransaction(self)
-						: plainWithTransaction(Effect.andThen(client.unsafe(set), self)));
-			});
+		// SqlClient's own transaction, with the settings in its BEGIN
+		const withTransaction = withTransactionSettings(client, 'DrizzleAuroraClient');
 
-		const batch = <const S extends ReadonlyArray<BatchItem>>(statements: S) =>
-			(statements.length === 0
+		// A Statement of any client, compiled and sent by this one, its `$n` placeholders as `:pN`, in the span Effect gives
+		// a statement: its rows
+		const statementEffect = (statement: Statement.Statement<unknown>) =>
+			withSqlSpan(spanAttributes, 'execute', 1, (span) =>
+				Effect.withFiber((fiber) => {
+					const send = ({ sql, params, value }: CompiledStatement) => {
+						span.attribute('db.query.text', sql);
+						return Effect.map(
+							request(
+								'query',
+								(aurora, signal) => aurora.execute(dollarToNamed(sql), params, { mode: 'object', signal }),
+							),
+							(result) => value(result.rows),
+						);
+					};
+					const compiled = compileStatement(statement, fiber, span);
+					return Effect.isEffect(compiled) ? Effect.flatMap(compiled, send) : send(compiled);
+				}));
+		// An item as the Effect that runs it on this client: a Statement or a `query` Effect of any client, and a statement
+		// in object form as `query`
+		const effectOf = (operation: string) => (item: AuroraBatchItem): Effect.Effect<unknown, SqlError> => {
+			const args = queryStatements.get(item);
+			if (args !== undefined) return query(...args);
+			if (isStatement(item)) return statementEffect(item);
+			if (Effect.isEffect(item) || isLazyQuery(item)) return notAnItem(operation);
+			const { sql, params, ...options } = item;
+			return query(sql, params, options as never);
+		};
+		const batch = (items: ReadonlyArray<AuroraBatchItem>, options?: TransactionOptions) =>
+			items.length === 0 && options === undefined
 				? Effect.succeed([])
-				: withTransaction(Effect.all(statements as Iterable<BatchItem>))) as StatementBatchResult<S>;
-		const pipeline = <const S extends ReadonlyArray<BatchItem>>(statements: S) =>
-			(statements.length === 0
-				? Effect.succeed([])
-				: Effect.flatMap(Effect.serviceOption(client.transactionService), (tx) =>
-					Effect.flatMap(
-						Effect.all(statements.map((statement) => Effect.exit(statement)), {
-							concurrency: Option.isSome(tx) ? 1 : 'unbounded',
-						}),
-						(exits) => Effect.all(exits),
-					))) as StatementBatchResult<S>;
+				: withTransaction(Effect.all(items.map(effectOf('batch'))), options);
+		const parallel = (items: ReadonlyArray<AuroraBatchItem>) =>
+			outsideTransaction(
+				client,
+				"`parallel` is not available in transactions: it runs each statement in its own autocommit, which a transaction can't do",
+				() => Effect.all(items.map((item) => Effect.result(effectOf('parallel')(item))), { concurrency: 'unbounded' }),
+			);
 		const batchExecute = (sql: string, paramSets: unknown[][]) =>
-			run('batchExecute', sql, (aurora, signal) => aurora.batch(sql, paramSets, { signal }));
+			run('batchExecute', 'batchExecute', sql, (aurora, signal) => aurora.batch(sql, paramSets, { signal }));
 
 		return Object.assign(client, {
 			[TypeId]: TypeId,
@@ -301,8 +368,8 @@ export const fromClient = Effect.fnUntraced(
 			client: base,
 			withTransaction,
 			query,
-			batch,
-			pipeline,
+			batch: batch as DrizzleAuroraClient['batch'],
+			parallel: parallel as DrizzleAuroraClient['parallel'],
 			batchExecute,
 		}) as DrizzleAuroraClient & Client.SqlClient;
 	},
@@ -320,17 +387,13 @@ const toAuroraConfig = (config: DrizzleAuroraClientConfig): AuroraConfig => ({
 /** Creates a client with its own AuroraClient. The Data API holds no connections, so there is nothing to close. */
 export const make = (config: DrizzleAuroraClientConfig) =>
 	Effect.flatMap(
-		Effect.try({ try: () => new AuroraClient(toAuroraConfig(config)), catch: (e) => toSqlError(e, 'connect') }),
+		Effect.try({ try: () => client(toAuroraConfig(config)), catch: (e) => toSqlError(e, 'connect') }),
 		(base) => fromClient(base, config),
 	);
 
-const layerFrom = <E, R>(build: Effect.Effect<DrizzleAuroraClient & Client.SqlClient, E, R>) =>
-	Layer.effectContext(
-		Effect.map(
-			build,
-			(client) => Context.make(DrizzleAuroraClient, client).pipe(Context.add(Client.SqlClient, client)),
-		),
-	).pipe(Layer.provide(Reactivity.layer));
+/** A layer of a client built by `build`, under both this service and SqlClient. */
+export const layerFrom = <E, R>(build: Effect.Effect<DrizzleAuroraClient & Client.SqlClient, E, R>) =>
+	clientLayer(DrizzleAuroraClient, build);
 
 /** A layer with its own AuroraClient. */
 export const layer = (config: DrizzleAuroraClientConfig) => layerFrom(make(config));

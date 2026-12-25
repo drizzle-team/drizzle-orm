@@ -21,9 +21,12 @@ import * as Migrator from 'effect/sql/Migrator';
 import { SqlClient } from 'effect/sql/SqlClient';
 import type { SqlError } from 'effect/sql/SqlError';
 import * as SqlSchema from 'effect/sql/SqlSchema';
+import * as Statement from 'effect/sql/Statement';
 import { PgError } from '../../../src/core.ts';
 import { DrizzlePostgresClient } from '../../../src/effect/core.ts';
-import type { QueryResult } from '../../../src/types.ts';
+import { makeCompiler } from '../../../src/effect/shared.ts';
+import type { Pool } from '../../../src/pool.ts';
+import type { BatchMetrics, QueryResult } from '../../../src/types.ts';
 import { SETTINGS, SETTINGS_SQL } from '../decode-settings.ts';
 import {
 	type ClientConfig,
@@ -67,11 +70,6 @@ function tests(suite: EffectSuite): void {
 				const sql = yield* SqlClient;
 				yield* sql`insert into ${sql(T)} values (${id})`;
 			});
-		const backendPid = Effect.gen(function*() {
-			const sql = yield* SqlClient;
-			const [row] = yield* sql<{ pid: number }>`select pg_backend_pid() as pid`;
-			return row!.pid;
-		});
 
 		describe('batch', () => {
 			test('a failing statement leaves no rows from the others', async () => {
@@ -111,17 +109,32 @@ function tests(suite: EffectSuite): void {
 				expect(b).toEqual([{ b: 'x' }, { b: 'y' }]);
 			});
 
-			test('batch and pipeline take Statements and `query` Effects', async () => {
+			test('batch, pipeline and parallel take Statements, `query` Effects and statements in object form', async () => {
 				await runTest(Effect.gen(function*() {
 					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
 					// @ts-expect-error - an Effect that is neither a Statement nor a `query`
 					const _ = () => client.batch([insert(1)]);
+					const ____ = () => client.batch([client`select 1`, client.query('select 1'), { sql: 'select 1' }]);
+					// @ts-expect-error - a lazy query of the async pool is no Effect
+					const _____ = () => client.batch([client.pool.query('select 1')]);
+					// @ts-expect-error - nor for parallel
+					const ______ = () => client.parallel([client.pool.query('select 1')]);
 					// @ts-expect-error - pipeline takes the same items
 					const __ = () => client.pipeline([insert(1)]);
 					// still a SqlClient.batch
 					const sql = yield* SqlClient;
 					const ___: typeof sql.batch = client.batch;
 				}));
+			});
+
+			test('a lazy query of the async pool, given anyway, runs with its own options', async () => {
+				const [batched, piped] = await runTest(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					const lazy = () => client.pool.query('select 1 as n', [], { mode: 'object' }) as never;
+					return [yield* client.batch([lazy()]), yield* client.pipeline([lazy()])] as const;
+				}));
+				expect((batched[0] as QueryResult<unknown>).rows).toEqual([{ n: 1 }]);
+				expect(Result.isSuccess(piped[0]!) && (piped[0].success as QueryResult<unknown>).rows).toEqual([{ n: 1 }]);
 			});
 
 			test("`query` Effects give their QueryResult next to Statements' rows", async () => {
@@ -135,11 +148,55 @@ function tests(suite: EffectSuite): void {
 					return [rows, result, piped] as const;
 				}));
 				expectTypeOf(result).toEqualTypeOf<QueryResult<Record<string, unknown>>>();
-				expectTypeOf(piped).toEqualTypeOf<QueryResult<unknown[]>>();
+				expectTypeOf(piped).toEqualTypeOf<Result.Result<QueryResult<unknown[]>, SqlError>>();
 				expect(rows).toEqual([]);
 				expect(result).toMatchObject({ rows: [{ id: 2 }], rowCount: 1, command: 'INSERT' });
-				expect(piped.rows).toEqual([[1]]);
+				expect(Result.getOrThrow(piped).rows).toEqual([[1]]);
 				expect(await ids()).toEqual([1, 2]);
+			});
+
+			// https://github.com/drizzle-team/drizzle-orm/issues/6828
+			test('batch and pipeline send their Statements and `query` Effects in one round trip, even with `pipeline: false`', async () => {
+				const trips = await runTest(
+					Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						// the pool's only connection
+						const conn = yield* Effect.promise(() => client.pool.acquire());
+						client.pool.release(conn);
+						const items = () =>
+							[
+								insertStatement(client, 1),
+								client.query(`select count(*)::int as n from ${T}`, [], { mode: 'object' }),
+								client`select ${2}::int as n`,
+							] as const;
+						const roundTripsOf = <A, E>(effect: Effect.Effect<A, E>) =>
+							Effect.gen(function*() {
+								const before = conn._wireCounters.roundTrips;
+								const value = yield* effect;
+								return [value, conn._wireCounters.roundTrips - before] as const;
+							});
+						const [batched, batchTrips] = yield* roundTripsOf(client.batch(items()));
+						yield* Effect.promise(() => client.pool.query(`delete from ${T}`));
+						const [piped, pipelineTrips] = yield* roundTripsOf(client.pipeline(items()));
+						expect(batched[1].rows).toEqual([{ n: 1 }]);
+						expect(Result.getOrThrow(piped[2])).toEqual([{ n: 2 }]);
+						return [batchTrips, pipelineTrips];
+					}),
+					{ pipeline: false, maxConnections: 1 },
+				);
+				expect(trips).toEqual([1, 1]);
+				expect(await ids()).toEqual([1]);
+			});
+
+			test("a 'wire' `query` Effect goes in the batch too, giving its frames", async () => {
+				const [frames, rows] = await runTest(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					return yield* client.batch([client.query('select 1', [], { mode: 'wire' }), insertStatement(client, 1)]);
+				}));
+				expectTypeOf(frames).toEqualTypeOf<Uint8Array[]>();
+				expect(frames.length).toBeGreaterThan(0);
+				expect(rows).toEqual([]);
+				expect(await ids()).toEqual([1]);
 			});
 
 			test('an empty batch returns [] without a transaction', async () => {
@@ -148,6 +205,39 @@ function tests(suite: EffectSuite): void {
 					return yield* client.batch([]);
 				}));
 				expect(res).toEqual([]);
+			});
+
+			test('a Statement goes through the CurrentTransformer, the batch still in one round trip', async () => {
+				const [result, trips] = await runTest(
+					Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						const conn = yield* Effect.promise(() => client.pool.acquire());
+						client.pool.release(conn);
+						const before = conn._wireCounters.roundTrips;
+						const result = yield* client.batch([client`select 1 as n`, client.query('select 2')]).pipe(
+							Effect.provideService(
+								Statement.CurrentTransformer,
+								(_self, sql) => Effect.succeed(sql`select 42 as n` as Statement.Statement<unknown>),
+							),
+						);
+						return [result, conn._wireCounters.roundTrips - before] as const;
+					}),
+					{ pipeline: false, maxConnections: 1 },
+				);
+				expect(result[0]).toEqual([{ n: 42 }]);
+				expect(result[1].rows).toEqual([[2]]);
+				expect(trips).toBe(1);
+			});
+
+			test("with `metrics`, the results carry the batch's telemetry, Statements' values still their rows", async () => {
+				const results = await runTest(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					return yield* client.batch([client`select 1 as n`, { sql: 'select 2' }], { metrics: true });
+				}));
+				expectTypeOf(results.metrics).toEqualTypeOf<BatchMetrics>();
+				expect(results[0]).toEqual([{ n: 1 }]);
+				expect(results[1].rows).toEqual([[2]]);
+				expect(results.metrics.roundTrips).toBe(1);
 			});
 		});
 
@@ -160,11 +250,11 @@ function tests(suite: EffectSuite): void {
 					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
 					return yield* client.pipeline(Array.from({ length: 8 }, () => pidStatement(client)));
 				}));
-				expect(new Set(results.map((rows) => rows[0]!.pid)).size).toBe(1);
+				expect(new Set(results.map((r) => Result.getOrThrow(r)[0]!.pid)).size).toBe(1);
 			});
 
-			test('a failed statement does not undo the others', async () => {
-				const exit = await runTest(Effect.exit(Effect.gen(function*() {
+			test('a failed statement fails only its Result and undoes nothing', async () => {
+				const results = await runTest(Effect.gen(function*() {
 					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
 					return yield* client.pipeline([
 						insertStatement(client, 1),
@@ -173,8 +263,8 @@ function tests(suite: EffectSuite): void {
 						// still running when the statement before it fails
 						client`insert into ${client(T)} select ${3} from pg_sleep(0.3)`,
 					]);
-				})));
-				expect(Exit.isFailure(exit)).toBe(true);
+				}));
+				expect(results.map((r) => Result.isSuccess(r))).toEqual([true, true, false, true]);
 				expect(await ids()).toEqual([1, 2, 3]);
 			});
 
@@ -186,22 +276,9 @@ function tests(suite: EffectSuite): void {
 						client<{ b: string }>`select 'x' as b`,
 					]);
 				}));
-				expectTypeOf(a).toEqualTypeOf<ReadonlyArray<{ a: number }>>();
-				expectTypeOf(b).toEqualTypeOf<ReadonlyArray<{ b: string }>>();
-				expect([a, b]).toEqual([[{ a: 1 }], [{ b: 'x' }]]);
-			});
-
-			test('nested inside withTransaction it uses the transaction connection', async () => {
-				const result = await runTest(Effect.gen(function*() {
-					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
-					return yield* client.withTransaction(Effect.gen(function*() {
-						const txPid = yield* backendPid;
-						const [pid] = yield* client.pipeline([pidStatement(client), insertStatement(client, 1)]);
-						return { txPid, pid: pid[0]!.pid };
-					}));
-				}));
-				expect(result.pid).toBe(result.txPid);
-				expect(await ids()).toEqual([1]);
+				expectTypeOf(a).toEqualTypeOf<Result.Result<ReadonlyArray<{ a: number }>, SqlError>>();
+				expectTypeOf(b).toEqualTypeOf<Result.Result<ReadonlyArray<{ b: string }>, SqlError>>();
+				expect([Result.getOrThrow(a), Result.getOrThrow(b)]).toEqual([[{ a: 1 }], [{ b: 'x' }]]);
 			});
 
 			test('an empty pipeline returns []', async () => {
@@ -210,6 +287,144 @@ function tests(suite: EffectSuite): void {
 					return yield* client.pipeline([]);
 				}));
 				expect(res).toEqual([]);
+			});
+		});
+
+		describe('`query` Effects and statements in object form', () => {
+			const reasonOf = (r: Result.Result<QueryResult<unknown>, SqlError>) =>
+				Result.isFailure(r) ? (r.failure.reason as { cause?: unknown }).cause : undefined;
+
+			test('batch runs them in one transaction: a failing one names its index, and no rows are left', async () => {
+				const exit = await runTest(Effect.exit(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					return yield* client.batch([
+						{ sql: `insert into ${T} values (1)` },
+						client.query(`insert into ${T} values (2)`),
+						{ sql: 'select 1/0' },
+					]);
+				})));
+				const error = Exit.isFailure(exit) ? exit.cause.reasons.find(Cause.isFailReason)?.error : undefined;
+				expect(((error?.reason as { cause?: unknown } | undefined)?.cause as PgError | undefined)?.failedQueryIndex)
+					.toBe(2);
+				expect(await ids()).toEqual([]);
+			});
+
+			test('batch gives each its result, decoded by its own mode', async () => {
+				const [a, b] = await runTest(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					return yield* client.batch([
+						{ sql: 'select 1::int4 as n', mode: 'object' },
+						client.query('select 2::int4 as n'),
+					]);
+				}));
+				expectTypeOf(a).toEqualTypeOf<QueryResult<Record<string, unknown>>>();
+				expectTypeOf(b).toEqualTypeOf<QueryResult<unknown[]>>();
+				expect([a.rows, b.rows]).toEqual([[{ n: 1 }], [[2]]]);
+			});
+
+			test('pipeline settles each on its own: a failure undoes nothing and fails only its Result', async () => {
+				const results = await runTest(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					return yield* client.pipeline([
+						{ sql: `insert into ${T} values (1)` },
+						{ sql: 'select 1/0' },
+						client.query(`insert into ${T} values (2) returning id`, [], { mode: 'object' }),
+					]);
+				}));
+				expect(results.map((r: Result.Result<unknown, SqlError>) => Result.isSuccess(r))).toEqual([true, false, true]);
+				expect((reasonOf(results[1]!) as PgError).code).toBe('22012');
+				expectTypeOf(results[2]).toEqualTypeOf<Result.Result<QueryResult<Record<string, unknown>>, SqlError>>();
+				expect(Result.isSuccess(results[2]) && results[2].success.rows).toEqual([{ id: 2 }]);
+				expect(await ids()).toEqual([1, 2]);
+			});
+
+			test('parallel settles each on its own, as pipeline does', async () => {
+				const results = await runTest(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					return yield* client.parallel([
+						{ sql: `insert into ${T} values (1)` },
+						client.query('select 1/0'),
+						{ sql: 'select 3::int4 as n', mode: 'object' },
+					]);
+				}));
+				expect(results.map((r: Result.Result<unknown, SqlError>) => Result.isSuccess(r))).toEqual([true, false, true]);
+				expect((reasonOf(results[1]!) as PgError).code).toBe('22012');
+				expectTypeOf(results[2]).toEqualTypeOf<Result.Result<QueryResult<Record<string, unknown>>, SqlError>>();
+				expect(Result.isSuccess(results[2]) && results[2].success.rows).toEqual([{ n: 3 }]);
+				expect(await ids()).toEqual([1]);
+			});
+
+			test('pipeline with no connection to run on fails with a ConnectionError', async () => {
+				const pool = testPool();
+				const exit = await Effect.runPromise(
+					Effect.scoped(Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.fromPool({ acquire: Effect.succeed(pool) });
+						yield* Effect.promise(() => pool.end());
+						return yield* Effect.exit(client.pipeline([{ sql: 'select 1' }]));
+					})).pipe(Effect.provide(Reactivity.layer)),
+				);
+				const error = Exit.isFailure(exit) ? exit.cause.reasons.find(Cause.isFailReason)?.error : undefined;
+				expect(error?.reason._tag).toBe('ConnectionError');
+			});
+
+			test("another client's `query` Effect runs on this client's connection, inside its transaction too", async () => {
+				const pool = testPool();
+				try {
+					const [batched, outer, inner, settled] = await runTest(Effect.scoped(Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						const other = yield* DrizzlePostgresClient.fromPool({ acquire: Effect.succeed(pool) }).pipe(
+							Effect.provide(Reactivity.layer),
+						);
+						const txid = () => other.query('select txid_current()::text as t', [], { mode: 'object' });
+						const batched = yield* client.batch([other.query('select 1 as n', [], { mode: 'object' })]);
+						const [outer, [inner]] = yield* client.withTransaction(
+							Effect.all([
+								client.query('select txid_current()::text as t', [], { mode: 'object' }),
+								client.batch([txid()]),
+							]),
+						);
+						const settled = yield* client.parallel([txid()]);
+						return [batched, outer, inner, settled] as const;
+					})));
+					expect(batched[0].rows).toEqual([{ n: 1 }]);
+					expect(inner.rows).toEqual(outer.rows);
+					expect(Result.isSuccess(settled[0]!)).toBe(true);
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test("another SqlClient's Statement runs on this client's connection, inside its transaction too", async () => {
+				// a constructor with no connection: its Statements run only where a set sends them
+				const foreign = Statement.make(Effect.die('no connection'), makeCompiler(), [], undefined);
+				const [batched, outer, inner] = await runTest(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					const batched = yield* client.batch([foreign`select ${1}::int as n`]);
+					const [outer, [inner]] = yield* client.withTransaction(
+						Effect.all([
+							client`select txid_current()::text as t`,
+							client.batch([foreign`select txid_current()::text as t`]),
+						]),
+					);
+					return [batched, outer, inner] as const;
+				}));
+				expect(batched[0]).toEqual([{ n: 1 }]);
+				expect(inner).toEqual(outer);
+			});
+
+			test('pipeline and parallel die inside withTransaction, sending nothing', async () => {
+				for (const method of ['pipeline', 'parallel'] as const) {
+					const exit = await runTest(Effect.exit(Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						const items = [{ sql: `insert into ${T} values (1)` }];
+						return yield* client.withTransaction(
+							method === 'pipeline' ? client.pipeline(items) : client.parallel(items),
+						);
+					})));
+					const defect = Exit.isFailure(exit) ? exit.cause.reasons.find(Cause.isDieReason)?.defect : undefined;
+					expect((defect as Error).message).toMatch(/is not available in transactions/);
+				}
+				expect(await ids()).toEqual([]);
 			});
 		});
 	});
@@ -279,33 +494,37 @@ function tests(suite: EffectSuite): void {
 				expect(reason).toBe('UniqueViolation');
 			});
 
-			// An interrupt doesn't cancel a driver call: the write runs to the end and commits, and its connection then goes
-			// back to the pool.
-			test('an interrupted bulk write runs to the end, and the pool serves the next statement', async () => {
+			// A bulk write has a connection of its own, so an interrupt cancels it on the server, as @effect/sql-pg cancels a
+			// statement on a connection it holds: nothing is written, and the connection goes back to the pool.
+			test('an interrupted bulk write is canceled, and the pool serves the next statement', async () => {
 				const holder = testPool();
 				const { client: lock, release } = await holder.connect();
 				try {
 					await lock.query('begin');
 					await lock.query(`lock table ${T}`);
-					const { exit, next } = await runTest(
+					const applicationName = `effect_bulk_interrupt_${process.pid}`;
+					const { exit, canceled, next } = await runTest(
 						Effect.gen(function*() {
 							const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
 							const blocked = yield* Effect.forkChild(client.bulkInsert(T, COLUMNS, [[1, 'a']]));
 							yield* Effect.sleep('200 millis');
 							const exit = yield* Fiber.interrupt(blocked).pipe(Effect.andThen(Fiber.await(blocked)));
+							// the insert no longer waits for the lock: released now, it would write the row
+							const canceled = yield* Effect.promise(() => untilCanceled(holder, applicationName));
 							yield* Effect.promise(() => lock.query('rollback'));
-							return { exit, next: (yield* client.query('select 1')).rows };
-						}).pipe(Effect.timeout('3 seconds')),
-						{ maxConnections: 1 },
+							return { exit, canceled, next: (yield* client.query('select 1')).rows };
+						}).pipe(Effect.timeout('5 seconds')),
+						{ maxConnections: 1, applicationName },
 					);
 					expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true);
+					expect(canceled).toBe(true);
 					expect(next).toEqual([[1]]);
 				} finally {
 					await lock.query('rollback');
 					release();
 					await holder.end();
 				}
-				expect(await rows()).toEqual([[1, 'a']]);
+				expect(await rows()).toEqual([]);
 			}, 10000);
 		});
 
@@ -482,10 +701,103 @@ function tests(suite: EffectSuite): void {
 				}
 			});
 
-			test('building the layer connects, and closing its scope ends the pool', async () => {
+			// https://github.com/drizzle-team/drizzle-orm/issues/6828
+			test("batch, pipeline and parallel each get one span, made as SqlClient makes a batch's, with every statement", async () => {
+				const spans: Tracer.NativeSpan[] = [];
+				const tracer = Tracer.make({
+					span(options) {
+						const s = new Tracer.NativeSpan(options);
+						spans.push(s);
+						return s;
+					},
+				});
+				await runTest(
+					Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						const both = () => [client`select 1`, client.query('select 2')] as const;
+						const objects = [{ sql: 'select 1' }, client.query('select 2')];
+						yield* client.batch(both());
+						yield* client.pipeline(both());
+						yield* client.batch(objects);
+						yield* client.pipeline(objects);
+						yield* client.parallel(objects);
+					}).pipe(Effect.withTracer(tracer)),
+				);
+				const operations = spans
+					.filter((s) => s.attributes.get('db.query.text') !== undefined)
+					.map((s) => [
+						s.name === `BATCH ${s.attributes.get('db.namespace')}`,
+						s.kind,
+						s.attributes.get('effect.sql.method'),
+						s.attributes.get('db.operation.name'),
+						s.attributes.get('db.operation.batch.size'),
+						s.attributes.get('db.query.text'),
+					]);
+				expect(operations).toEqual(
+					['executeBatch', 'executePipeline', 'executeBatch', 'executePipeline', 'executeParallel'].map((method) => [
+						true,
+						'client',
+						method,
+						'BATCH',
+						2,
+						'select 1; select 2',
+					]),
+				);
+			});
+
+			test('withTransaction runs its Effect in the calling fiber', async () => {
+				const [outside, inside, nested] = await runTest(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					const fiberId = Effect.withFiber((fiber) => Effect.succeed(fiber.id));
+					const outside = yield* fiberId;
+					return yield* client.withTransaction(Effect.gen(function*() {
+						const inside = yield* fiberId;
+						const nested = yield* client.withTransaction(fiberId);
+						return [outside, inside, nested] as const;
+					}));
+				}));
+				expect([inside, nested]).toEqual([outside, outside]);
+			});
+
+			test("withTransaction's spans are SqlClient's: sql.transaction, with one per control statement and the statements' under it", async () => {
+				const spans: Tracer.NativeSpan[] = [];
+				const tracer = Tracer.make({
+					span(options) {
+						const s = new Tracer.NativeSpan(options);
+						spans.push(s);
+						return s;
+					},
+				});
+				await runTest(
+					Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						yield* client.withTransaction(Effect.andThen(
+							client.query('select 1'),
+							Effect.exit(client.withTransaction(Effect.andThen(client.query('select 2'), Effect.fail('boom')))),
+						));
+					}).pipe(Effect.withTracer(tracer)),
+				);
+				const [outer, inner] = spans.filter((s) => s.name === 'sql.transaction');
+				const target = outer!.attributes.get('db.namespace');
+				const children = (parent: Tracer.NativeSpan) =>
+					spans.filter((s) => s.parent?._tag === 'Some' && s.parent.value === parent).map((s) =>
+						s.name === 'sql.transaction'
+							? s.name
+							: s.attributes.get('db.operation.name') ?? s.attributes.get('db.query.text')
+					);
+				expect(outer!.kind).toBe('internal');
+				expect(children(outer!)).toEqual(['BEGIN', 'select 1', 'sql.transaction', 'COMMIT']);
+				expect(children(inner!)).toEqual(['SAVEPOINT', 'select 2', 'ROLLBACK TO SAVEPOINT', 'RELEASE SAVEPOINT']);
+				expect(spans.find((s) => s.attributes.get('db.operation.name') === 'BEGIN')!.name).toBe(`BEGIN ${target}`);
+			});
+
+			// https://github.com/drizzle-team/drizzle-orm/issues/6709
+			test('building the layer opens no connection, the first statement does, and closing its scope ends the pool', async () => {
 				const pool = await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
 					const context = yield* Layer.build(testLayer());
 					const client = Context.get(context, DrizzlePostgresClient.DrizzlePostgresClient);
+					expect(client.pool.size).toBe(0);
+					yield* client`select 1`;
 					expect(client.pool.size).toBe(1);
 					return client.pool;
 				})));
@@ -495,13 +807,18 @@ function tests(suite: EffectSuite): void {
 				);
 			});
 
-			test('a layer with a wrong password fails to build with an AuthenticationError', async () => {
+			// https://github.com/drizzle-team/drizzle-orm/issues/6709
+			test('with a wrong password the layer builds, and the first statement fails with an AuthenticationError of operation connect', async () => {
 				const exit = await Effect.runPromiseExit(
-					Effect.scoped(Layer.build(testLayer({ password: Redacted.make('wrong') }))),
+					Effect.scoped(Effect.gen(function*() {
+						const context = yield* Layer.build(testLayer({ password: Redacted.make('wrong') }));
+						yield* Context.get(context, DrizzlePostgresClient.DrizzlePostgresClient)`select 1`;
+					})),
 				);
 				expect(Exit.isFailure(exit)).toBe(true);
 				const err = (exit as Exit.Failure<unknown, SqlError>).cause.reasons[0] as unknown as { error: SqlError };
 				expect(err.error.reason._tag).toBe('AuthenticationError');
+				expect(err.error.reason.operation).toBe('connect');
 			});
 
 			// What an `ssl` value means is the driver's logic, the same for both entry points: `true` encrypts without
@@ -769,6 +1086,65 @@ function tests(suite: EffectSuite): void {
 					{ applicationName, maxConnections: 1 },
 				);
 				expect(result).toEqual({ taken: 2, busy: 0, next: [[1]] });
+			});
+		});
+
+		describe('stream', () => {
+			test("streams one row at a time, with the async stream's options", async () => {
+				const rows = await runTest(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					return yield* Stream.runCollect(
+						client.stream<{ id: number; name: string }>(`select id, name from ${SRC} where id <= $1 order by id`, [3], {
+							shape: { id: 'int4', name: 'text' },
+							highWaterMark: 1,
+						}),
+					);
+				}));
+				expect(rows).toEqual([{ id: 1, name: 'n1' }, { id: 2, name: 'n2' }, { id: 3, name: 'n3' }]);
+			});
+
+			test('takes its options in place of the params, the params in them as `params`', async () => {
+				const rows = await runTest(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					return [
+						yield* Stream.runCollect(
+							client.stream(`select id from ${SRC} where id <= $1 order by id`, { params: [2], mode: 'object' }),
+						),
+						yield* Stream.runCollect(client.stream('select 1::int4 as n', { mode: 'object' })),
+					];
+				}));
+				expect(rows).toEqual([[{ id: 1 }, { id: 2 }], [{ n: 1 }]]);
+			});
+
+			test('taking a few rows and closing frees the connection', async () => {
+				const applicationName = `effect_stream_${process.pid}`;
+				const result = await runTest(
+					Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						const taken = yield* Stream.runCollect(Stream.take(client.stream(`select id from ${SRC}`), 5));
+						const busy = yield* activeOrInTransaction(applicationName);
+						return { taken: taken.length, busy, next: (yield* client.query('select 1')).rows };
+					}).pipe(Effect.timeout('5 seconds')),
+					{ applicationName, maxConnections: 1 },
+				);
+				expect(result).toEqual({ taken: 5, busy: 0, next: [[1]] });
+			});
+
+			test("inside withTransaction, stream and cursor run on the transaction's connection and see its writes", async () => {
+				const counts = await runTest(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					return yield* client.withTransaction(Effect.gen(function*() {
+						yield* client.query(`insert into ${SRC} values (1001, 'uncommitted')`);
+						const streamed = yield* Stream.runCollect(
+							client.stream<{ n: number }>(`select count(*)::int as n from ${SRC}`, [], { mode: 'object' }),
+						);
+						const batches = yield* Stream.runCollect(
+							client.cursor<{ n: number }>({ sql: `select count(*)::int as n from ${SRC}` }),
+						);
+						return [streamed[0]!.n, batches[0]![0]!.n];
+					}));
+				}));
+				expect(counts).toEqual([1001, 1001]);
 			});
 		});
 	});
@@ -1079,8 +1455,9 @@ function tests(suite: EffectSuite): void {
 	});
 
 	suite.describe('interrupt', () => {
-		// Interrupting a statement in the Effect entry point: the Effect ends at once, as interrupted, and the statement runs
-		// to the end on the server, as an abandoned Promise of the async entry point does. The pool stays healthy.
+		// Interrupting a statement in the Effect entry point: the Effect ends at once, as interrupted. As in @effect/sql-pg,
+		// a statement that shares a pipelined pool connection runs to the end on the server, as a cancel could stop other
+		// fibers' statements, and one on a connection of its own is canceled. The pool stays healthy.
 		const { describe, expect, runTest, test, testPool } = suite;
 
 		const activeQueries = async (applicationName: string): Promise<number> => {
@@ -1123,6 +1500,29 @@ function tests(suite: EffectSuite): void {
 				},
 				10000,
 			);
+
+			test('an interrupted statement in a transaction is canceled on the server', async () => {
+				const applicationName = `effect_interrupt_tx_${process.pid}`;
+				const result = await runTest(
+					Effect.gen(function*() {
+						const sql = yield* SqlClient;
+						const fiber = yield* Effect.forkChild(sql.withTransaction(sql`select pg_sleep(5)`));
+						yield* Effect.sleep('200 millis');
+						const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)));
+						const pool = testPool();
+						const canceled = yield* Effect.promise(() =>
+							untilCanceled(pool, applicationName).finally(() => pool.end())
+						);
+						const [next] = yield* sql<{ n: number }>`select 7 as n`;
+						return { exit, canceled, next };
+					}),
+					{ applicationName },
+				);
+				expect(Exit.isFailure(result.exit) && Exit.hasInterrupts(result.exit)).toBe(true);
+				// well before the 5 seconds the statement would take
+				expect(result.canceled).toBe(true);
+				expect(result.next).toEqual({ n: 7 });
+			}, 10000);
 
 			test('Effect.timeout around a long statement returns quickly', async () => {
 				const t0 = Date.now();
@@ -1226,7 +1626,7 @@ function tests(suite: EffectSuite): void {
 					}).pipe(Effect.withTracer(tracer)),
 					{ metrics: true },
 				);
-				const span = spans.find((s) => s.attributes.get('db.operation.name') === 'query');
+				const span = spans.find((s) => s.attributes.get('effect.sql.method') === 'execute');
 				for (const key of TIMINGS) expect(typeof span!.attributes.get(key)).toBe('number');
 				expect(span!.attributes.get('db.response.returned_rows')).toBe(2);
 			});
@@ -1461,9 +1861,10 @@ function tests(suite: EffectSuite): void {
 						yield* client.query('select $1::int4 as n', [7]);
 					}).pipe(Effect.withTracer(tracer)),
 				);
-				const query = spans.filter((s) => s.attributes.get('db.operation.name') === 'query');
+				const query = spans.filter((s) => s.attributes.get('effect.sql.method') === 'execute');
 				expect(query).toHaveLength(1);
 				expect(query[0]!.kind).toBe('client');
+				expect(query[0]!.name).toBe(query[0]!.attributes.get('db.namespace'));
 				expect(query[0]!.attributes.get('db.query.text')).toBe('select $1::int4 as n');
 				expect(query[0]!.attributes.get('db.system.name')).toBe('postgresql');
 			});
@@ -1477,7 +1878,7 @@ function tests(suite: EffectSuite): void {
 					}).pipe(Effect.withTracer(tracer)),
 					{ metrics: true },
 				);
-				const query = spans.find((s) => s.attributes.get('db.operation.name') === 'query')!;
+				const query = spans.find((s) => s.attributes.get('effect.sql.method') === 'execute')!;
 				expect([...query.attributes.keys()].some((key) => key.startsWith('postgres.'))).toBe(true);
 			});
 		});
@@ -1711,6 +2112,75 @@ function tests(suite: EffectSuite): void {
 				}
 			});
 
+			test('afterCommit callbacks run once the transaction commits, and not when it rolls back', async () => {
+				const ran = await runTest(Effect.gen(function*() {
+					const sql = yield* SqlClient;
+					const ran: string[] = [];
+					yield* sql.withTransaction(Effect.gen(function*() {
+						yield* insert(1);
+						yield* sql.afterCommit(Effect.sync(() => ran.push('committed')));
+						yield* Effect.exit(sql.withTransaction(Effect.andThen(
+							sql.afterCommit(Effect.sync(() => ran.push('rolled back savepoint'))),
+							Effect.fail('boom'),
+						)));
+						ran.push('body');
+					}));
+					yield* Effect.exit(sql.withTransaction(Effect.andThen(
+						sql.afterCommit(Effect.sync(() => ran.push('rolled back'))),
+						Effect.fail('boom'),
+					)));
+					return ran;
+				}));
+				expect(ran).toEqual(['body', 'committed']);
+				expect(await ids()).toEqual([1]);
+			});
+
+			test('Reactivity invalidations in a transaction wait for its COMMIT', async () => {
+				const seen = await runTest(
+					Effect.gen(function*() {
+						const sql = yield* SqlClient;
+						const reactivity = yield* Reactivity.Reactivity;
+						const seen: string[] = [];
+						const registration = reactivity.registerUnsafe(['k'], () => seen.push('invalidated'));
+						yield* sql.withTransaction(Effect.gen(function*() {
+							yield* Reactivity.mutation(insert(1), ['k']);
+							seen.push('body');
+						}));
+						registration();
+						return seen;
+					}).pipe(Effect.provide(Reactivity.layer)),
+				);
+				expect(seen).toEqual(['body', 'invalidated']);
+			});
+
+			test('a fiber forked in a transaction fails its statements once the transaction has ended', async () => {
+				const exit = await runTest(Effect.gen(function*() {
+					const sql = yield* SqlClient;
+					const later = yield* Deferred.make<void>();
+					const fiber = yield* sql.withTransaction(
+						Effect.forkDetach(Effect.andThen(Deferred.await(later), sql`select 1`)),
+					);
+					yield* Deferred.succeed(later, undefined);
+					return yield* Fiber.await(fiber);
+				}));
+				expect(Exit.isFailure(exit)).toBe(true);
+				const failure = Exit.isFailure(exit) ? exit.cause.reasons.find(Cause.isFailReason) : undefined;
+				expect(String((failure?.error as Error | undefined)?.message)).toMatch(/transaction has already ended/);
+			});
+
+			test('concurrent nested transactions run one at a time, each in its own savepoint', async () => {
+				const exits = await runTest(Effect.gen(function*() {
+					const sql = yield* SqlClient;
+					return yield* sql.withTransaction(Effect.all([
+						Effect.exit(sql.withTransaction(Effect.andThen(insert(1), Effect.sleep('20 millis')))),
+						Effect.exit(sql.withTransaction(Effect.andThen(insert(2), Effect.fail('boom')))),
+						Effect.exit(sql.withTransaction(insert(3))),
+					], { concurrency: 'unbounded' }));
+				}));
+				expect(exits.map(Exit.isSuccess)).toEqual([true, false, true]);
+				expect(await ids()).toEqual([1, 3]);
+			});
+
 			test('a transaction that is already aborted fails at COMMIT', async () => {
 				const exit = await runTest(Effect.exit(Effect.gen(function*() {
 					const sql = yield* SqlClient;
@@ -1768,6 +2238,46 @@ function tests(suite: EffectSuite): void {
 				expect(got).toEqual({ isolation: 'serializable', readOnly: 'on', deferrable: 'on' });
 			});
 
+			test('the string form sets the modes it names, as the async transaction(options, fn) takes them', async () => {
+				const got = await runTest(Effect.gen(function*() {
+					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+					return yield* client.withTransaction(settings, 'isolation level repeatable read read only');
+				}));
+				expect(got).toEqual({ isolation: 'repeatable read', readOnly: 'on', deferrable: 'off' });
+			});
+
+			test('snapshot runs the transaction on an exported snapshot', async () => {
+				const T = `effect_snapshot_${process.pid}`;
+				const pool = testPool();
+				const exporter = await pool.acquire();
+				try {
+					await pool.query(`create table ${T} (id int)`);
+					await exporter.execute('begin isolation level repeatable read');
+					const { rows } = await exporter.execute('select pg_export_snapshot() as s', [], { mode: 'object' });
+					const snapshot = (rows[0] as { s: string }).s;
+					await pool.query(`insert into ${T} values (1)`);
+					const counts = await runTest(Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						const sql = yield* SqlClient;
+						const count = Effect.map(
+							sql<{ n: number }>`select count(*)::int as n from ${sql(T)}`,
+							(r) => r[0]!.n,
+						);
+						return [
+							yield* client.withTransaction(count, { isolation: 'repeatable read', snapshot }),
+							yield* count,
+						];
+					}));
+					// the row was inserted after the snapshot was taken
+					expect(counts).toEqual([0, 1]);
+				} finally {
+					await exporter.execute('commit').catch(() => {});
+					pool.release(exporter);
+					await pool.query(`drop table if exists ${T}`);
+					await pool.end();
+				}
+			});
+
 			test('an unknown isolation level fails, naming it, and opens no transaction', async () => {
 				const e = await caught(() =>
 					runTest(Effect.gen(function*() {
@@ -1784,11 +2294,21 @@ function tests(suite: EffectSuite): void {
 				expect(after).toEqual([{ n: 1 }]);
 			});
 
-			test('a nested call ignores its options', async () => {
+			test('a nested call takes no settings: given any, it dies; without, it runs in the outer settings', async () => {
+				const e = await caught(() =>
+					runTest(Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						return yield* client.withTransaction(
+							client.withTransaction(settings, { isolation: 'serializable', readOnly: true }),
+							{ isolation: 'repeatable read' },
+						);
+					}))
+				);
+				expect(String(e)).toMatch(/nested transaction runs in a savepoint, which takes no transaction settings/);
 				const got = await runTest(Effect.gen(function*() {
 					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
 					return yield* client.withTransaction(
-						client.withTransaction(settings, { isolation: 'serializable', readOnly: true }),
+						client.withTransaction(settings, { isolation: undefined }),
 						{ isolation: 'repeatable read' },
 					);
 				}));
@@ -1797,6 +2317,20 @@ function tests(suite: EffectSuite): void {
 		});
 	});
 }
+
+/** Waits until no statement of `applicationName` is active on the server: a CancelRequest reaches it after the
+ *  interrupt has returned, later through a proxy. */
+const untilCanceled = async (pool: Pool, applicationName: string) => {
+	for (let i = 0; i < 100; i++) {
+		const { rows } = await pool.query(
+			"select count(*)::int from pg_stat_activity where application_name = $1 and state = 'active'",
+			[applicationName],
+		);
+		if ((rows[0] as number[])[0] === 0) return true;
+		await new Promise((resolve) => setTimeout(resolve, 30));
+	}
+	return false;
+};
 
 /** Runs the shared Effect tests on `driver`, then its own tests */
 export function runEffectTests(driver: EffectDriver, { runner, skipTests, addTests }: EffectSuiteOptions): void {

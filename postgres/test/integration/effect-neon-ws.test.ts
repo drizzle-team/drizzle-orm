@@ -2,7 +2,7 @@
 // Neon's WebSocket proxy when NEON_WS_URL is set (Neon's cloud, or the local proxy from `bash compose/dockers.sh up
 // neon`), else over a WebSocket bridged to the local cluster over TCP (test/helpers/fakes.ts).
 import { describe, expect, test } from 'bun:test';
-import { Effect } from 'effect';
+import { Effect, Result } from 'effect';
 import { SqlClient } from 'effect/sql/SqlClient';
 import { DrizzlePostgresClient } from '../../src/effect/neon-ws.ts';
 import { runEffectTests } from '../common/effect/index.ts';
@@ -21,7 +21,7 @@ runEffectTests(driver, {
 		// isn't an authentication failure, so the layer retries until the test times out
 		...(driver.local
 			? [
-				'client > DrizzlePostgresClient layer > a layer with a wrong password fails to build with an AuthenticationError',
+				'client > DrizzlePostgresClient layer > with a wrong password the layer builds, and the first statement fails with an AuthenticationError of operation connect',
 			]
 			: []),
 		// a WebSocket has no read backpressure: its messages arrive whether or not the consumer pulls
@@ -39,7 +39,7 @@ runEffectTests(driver, {
 							sql<{ tx: boolean }>`select txid_current_if_assigned() is null as tx`,
 						);
 						const piped = yield* client.pipeline([client.query('select 2'), client.query('select 3')]);
-						return [one!.one, inTx[0]!.tx, piped.map((r) => r.rows[0]![0])];
+						return [one!.one, inTx[0]!.tx, piped.map((r) => Result.getOrThrow(r).rows[0]![0])];
 					}),
 					driver.layer(),
 				));

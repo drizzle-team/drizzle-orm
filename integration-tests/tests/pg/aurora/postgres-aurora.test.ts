@@ -1,4 +1,4 @@
-import { createPool as createAuroraClient } from '@drizzle-team/postgres/aurora';
+import { client as createAuroraClient } from '@drizzle-team/postgres/aurora';
 import { and, eq, getColumns, inArray, not, sql } from 'drizzle-orm';
 import {
 	boolean,

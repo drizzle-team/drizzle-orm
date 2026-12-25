@@ -83,10 +83,10 @@ export interface Suite extends Registrar<DbContext> {
 	/** Checks a connection out of `pool`, which nothing else uses. `end()` also ends the pool. */
 	acquireFromOwnPool(pool: Pool): Promise<Connection<{ pooled: true }>>;
 	/** Runs `fn` with a fresh connection that is always ended afterwards */
-	withConn<T>(fn: (c: Connection<{ pooled: false }>) => Promise<T>, o?: Partial<ConnectConfig>): Promise<T>;
+	withConn<T>(fn: (c: Connection<{ pooled: false }>) => PromiseLike<T>, o?: Partial<ConnectConfig>): Promise<T>;
 	/** Runs `fn` with a fresh pooled connection that is always ended afterwards, with its pool */
 	withPooledConn<T>(fn: (c: Connection<{ pooled: true }>) => Promise<T>, o?: Partial<PoolConfig>): Promise<T>;
-	/** Captures a rejection; throws if the operation resolves. Takes any thenable (a lazy PoolQuery too). */
+	/** Captures a rejection; throws if the operation resolves. Takes any thenable (a lazy query too). */
 	caught(fn: () => unknown): Promise<unknown>;
 	/** Whether the driver's clients can't do `what` */
 	lacks(what: Lack): boolean;

@@ -54,7 +54,7 @@ export class NeonHttpSession<TRelations extends AnyRelations>
 	constructor(
 		client: NeonHttpClient,
 		dialect: PgDialect,
-		private relations: AnyRelations,
+		_relations: AnyRelations,
 		readonly options: NeonHttpSessionOptions = {},
 	) {
 		super(dialect);

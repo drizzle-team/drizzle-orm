@@ -109,7 +109,7 @@ bufferless('neon-http', () => `
 	const fields = [['big', 20], ['s', 25], ['b', 17], ['j', 3802], ['ts', 1184], ['arr', 1016], ['z', 25]]
 		.map(([name, dataTypeID]) => ({ name, dataTypeID }))
 	const rows = [['9007199254740993', 'café 😀', '\\\\xdeadbeef', '{"k": 1}', '2024-01-15 10:30:45.123+00', '{1,2}', null]]
-	const db = m.createPool({ url: 'postgres://u:p@ep-x.region.aws.neon.tech/db', fetch: async (_, init) => {
+	const db = m.client({ url: 'postgres://u:p@ep-x.region.aws.neon.tech/db', fetch: async (_, init) => {
 		sent = body(init.body)
 		return new Response(JSON.stringify({ command: 'SELECT', rowCount: 1, fields, rows }))
 	} })
@@ -128,7 +128,7 @@ bufferless('aurora', () => `
 		{ stringValue: '{"k": 1}' }, { stringValue: '2024-01-15 10:30:45.123+00' },
 		{ arrayValue: { stringValues: ['1', '2'] } }, { isNull: true },
 	]]
-	const db = await m.connect({
+	const db = m.client({
 		resourceArn: 'arn:aws:rds:eu-central-1:123456789012:cluster:c', secretArn: 'arn:aws:secretsmanager:eu-central-1:123456789012:secret:s',
 		credentials: { accessKeyId: 'AKID', secretAccessKey: 'SECRET' },
 		fetch: async (_, init) => {

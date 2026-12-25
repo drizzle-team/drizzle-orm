@@ -2097,6 +2097,7 @@ test('move a table with a new name when the new name is in use in the old schema
 	expect(pst).toStrictEqual(st0);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6509
 test('rename a table to the name of an index on a dropped column', async () => {
 	const from = {
 		users: pgTable('users', { id: integer(), email: text() }, (t) => [index('things').on(t.email)]),
@@ -2121,6 +2122,7 @@ test('rename a table to the name of an index on a dropped column', async () => {
 	expect(pst).toStrictEqual(st0);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6509
 test('swap the names of a table and a materialized view', async () => {
 	const from = {
 		table: pgTable('a', { id: integer() }),
@@ -2137,6 +2139,7 @@ test('swap the names of a table and a materialized view', async () => {
 });
 
 // A table, a materialized view and a sequence share one namespace, so each rename waits for the next one.
+// https://github.com/drizzle-team/drizzle-orm/issues/6509
 test('rename a table, a materialized view and a sequence in a chain', async () => {
 	const from = {
 		table: pgTable('c', { id: integer() }),
@@ -2164,6 +2167,7 @@ test('rename a table, a materialized view and a sequence in a chain', async () =
 	expect(pst).toStrictEqual(st0);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6509
 test('rename a table, a materialized view and a sequence in a circle', async () => {
 	const from = {
 		table: pgTable('a', { id: integer() }),

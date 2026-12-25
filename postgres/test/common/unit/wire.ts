@@ -416,7 +416,8 @@ function reconnect(suite: WireSuite): void {
 					expect(attemptsWhileDown).toBeLessThan(6); // single-flight: only the probe tried, NOT 9 waiters x rounds
 
 					m.setAvailable(true); // database is back
-					const results = await Promise.all([first, ...(await burst.then((r) => r))]);
+					const [firstResult, burstResults] = await Promise.all([first, burst]);
+					const results = [firstResult, ...burstResults];
 					expect(results.every((r) => r.rows.length === 1)).toBe(true); // everyone recovered
 					expect(pool.isDown).toBe(false);
 					await pool.end();
@@ -582,7 +583,7 @@ function reconnect(suite: WireSuite): void {
 					const attempts = m.connectAttempts;
 					await tick(100);
 					expect(m.connectAttempts).toBe(attempts); // no attempt after giving up
-					await expect(c.query('select 1')).rejects.toThrow(/connection is closed/);
+					await expect(c.execute('select 1')).rejects.toThrow(/connection is closed/);
 				});
 			});
 

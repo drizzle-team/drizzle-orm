@@ -23,6 +23,16 @@ import {
 } from '../http/session.ts';
 import { buildHttpMulti } from '../http/utils.ts';
 
+export {
+	type PostgresHttpBatchOptions,
+	type PostgresHttpMultiPrepared,
+	PostgresHttpPreparedQuery,
+	type PostgresHttpQueryResult,
+	type PostgresHttpQueryResultHKT,
+	type PostgresHttpRequestOptions,
+	type PostgresHttpSessionOptions,
+} from '../http/session.ts';
+
 export class PostgresNeonHttpSession<
 	TRelations extends AnyRelations,
 > extends PgAsyncSession<PostgresHttpQueryResultHKT, TRelations> {
@@ -50,17 +60,11 @@ export class PostgresNeonHttpSession<
 		shape?: ShapeSpec,
 	) {
 		const executor = async (params?: unknown[]) => {
-			const q = mode === 'arrays'
-				? this.client.query(
-					query.sql,
-					params ?? [],
-					{ mode: 'array', shape, authToken: this.options.authToken },
-				)
-				: this.client.query(
-					query.sql,
-					params ?? [],
-					{ mode: 'object', shape, authToken: this.options.authToken },
-				);
+			const q = this.client.execute(query.sql, params, {
+				mode: mode === 'arrays' ? 'array' : 'object',
+				shape,
+				authToken: this.options.authToken,
+			});
 
 			if (mode === 'raw') return q;
 			return q.then((r) => r.rows);
@@ -88,7 +92,7 @@ export class PostgresNeonHttpSession<
 		options?: PostgresHttpBatchOptions,
 	): Promise<any[]> {
 		const { prepared, built } = buildHttpMulti(queries);
-		return this.client.transaction(built, this.withAuth(options)).then((results) => mapBatchResults(prepared, results));
+		return this.client.batch(built, this.withAuth(options)).then((results) => mapBatchResults(prepared, results));
 	}
 
 	// No `pipeline`: Neon's multi-statement endpoint always wraps the set in a transaction (that is `batch`)

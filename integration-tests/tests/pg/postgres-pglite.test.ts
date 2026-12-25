@@ -1,5 +1,5 @@
 // drizzle-orm/postgres/pglite: the Drizzle Postgres wire driver over an in-process PGlite instance
-import { createPool, type Pool } from '@drizzle-team/postgres/pglite';
+import { createPool, type PGlitePool } from '@drizzle-team/postgres/pglite';
 import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
 import { postgis } from '@electric-sql/pglite-postgis';
@@ -814,7 +814,7 @@ describe('drizzle()', () => {
 
 	test("with no arguments, on an in-memory instance of it's own", async () => {
 		const db = drizzle();
-		expectTypeOf(db.$client).toEqualTypeOf<Pool>();
+		expectTypeOf(db.$client).toEqualTypeOf<PGlitePool>();
 		await roundTrip(db);
 		await db.$client.end();
 	});

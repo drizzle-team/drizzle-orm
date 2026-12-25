@@ -13,7 +13,18 @@ import { type Registrar, registrar, type Runner } from '../suite.ts';
 
 /** The part of a stateless client these tests use */
 export interface StatelessClient {
-	query(sql: string, params?: unknown[], opts?: Record<string, unknown>): Promise<QueryResult<unknown>>;
+	// a lazy query: awaited (or caught), it runs
+	query(
+		sql: string,
+		params?: readonly unknown[] | Record<string, unknown>,
+		opts?: Record<string, unknown>,
+	): Pick<Promise<QueryResult<unknown>>, 'then' | 'catch'>;
+	// sent at once
+	execute(
+		sql: string,
+		params?: readonly unknown[] | Record<string, unknown>,
+		opts?: Record<string, unknown>,
+	): Promise<QueryResult<unknown>>;
 }
 
 /** A result column: its name and type OID */
@@ -33,6 +44,8 @@ export interface StatelessVariant {
 	pgError(code: string, message: string): Response;
 	/** Runs `sqls` through the entry's transaction API with `options` */
 	transaction(db: StatelessClient, sqls: string[], options: Exclude<TxOptions, string>): Promise<unknown>;
+	/** Runs `statements`, lazy queries of `db.query()`, as one batch; an entry without one skips the tests that use it */
+	batch?(db: StatelessClient, statements: unknown[]): Promise<unknown>;
 }
 
 export interface StatelessSuite extends Registrar<Record<never, never>> {
@@ -79,6 +92,70 @@ function statelessSuiteFor(variant: StatelessVariant, runner: Runner, skipTests?
 }
 
 function tests(suite: StatelessSuite): void {
+	suite.describe('query is lazy, execute is not', () => {
+		const { expect, test, variant } = suite;
+		const counting = async () => {
+			const sent = { n: 0 };
+			const db = await variant.client(
+				(async () => {
+					sent.n++;
+					return variant.rows([{ name: 'a', oid: 23 }], [['1']]);
+				}) as unknown as typeof fetch,
+			);
+			return { db, sent };
+		};
+
+		test('query() sends nothing until it is awaited, and awaited twice it sends once', async () => {
+			const { db, sent } = await counting();
+			const q = db.query('select 1 as a');
+			await Promise.resolve();
+			expect(sent.n).toBe(0);
+			const r1 = await q;
+			const r2 = await q;
+			expect(sent.n).toBe(1);
+			expect(r2).toBe(r1);
+			expect(r1.rows).toEqual([[1]]);
+		});
+
+		test('execute() sends at once', async () => {
+			const { db, sent } = await counting();
+			const p = db.execute('select 1 as a');
+			await new Promise((r) => setTimeout(r, 0));
+			expect(sent.n).toBe(1);
+			expect((await p).rows).toEqual([[1]]);
+		});
+
+		test('options in the params position take the params as `params`', async () => {
+			const bodies: string[] = [];
+			const db = await variant.client(
+				(async (_url: unknown, init?: RequestInit) => {
+					bodies.push(String(init?.body));
+					return variant.rows([{ name: 'a', oid: 23 }], [['1']]);
+				}) as unknown as typeof fetch,
+			);
+			expect((await db.query('select length($1)::int4 as a', { params: ['p-4242'], mode: 'object' })).rows).toEqual([
+				{ a: 1 },
+			]);
+			expect((await db.execute('select length($1)::int4 as a', { params: ['p-4243'], mode: 'object' })).rows).toEqual([
+				{ a: 1 },
+			]);
+			expect((await db.execute('select 1 as a', { mode: 'object' })).rows).toEqual([{ a: 1 }]);
+			expect(bodies.map((b) => [b.includes('"p-4242"'), b.includes('"p-4243"')])).toEqual([
+				[true, false],
+				[false, true],
+				[false, false],
+			]);
+		});
+
+		test('an object in the params position with options after it, or a `params` that is not an array, rejects before any request', async () => {
+			const { db, sent } = await counting();
+			const lazy = await db.query('select 1 as a', { mode: 'object' }, {}).then(() => null, (e: Error) => e);
+			expect(lazy?.message).toMatch(/params must be an array/);
+			await expect(db.execute('select 1 as a', { params: { id: 1 } })).rejects.toThrow('params must be an array');
+			expect(sent.n).toBe(0);
+		});
+	});
+
 	suite.describe('timeouts and signals', () => {
 		const { expect, hanging, test } = suite;
 		const withoutAbortSignalAny = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -124,6 +201,22 @@ function tests(suite: StatelessSuite): void {
 				expect(err).toBeInstanceOf(Error);
 				expect(err.message).toContain(variant.entry); // its own message, naming its own alternative
 			}
+			expect(sent).toEqual([]);
+		});
+
+		test("a lazy query's timeout, signal or authToken rejects its batch before any request: the batch's settings apply", async () => {
+			const { db, sent } = await recording();
+			for (const opts of [{ timeout: 1000 }, { signal: new AbortController().signal }, { authToken: 't' }]) {
+				const e = await variant.batch!(db, [db.query('select 1'), db.query('select 2', [], opts)]).catch((x) => x);
+				expect((e as Error).message).toMatch(/query 1 of batch\(\) sets timeout, signal or authToken/);
+			}
+			expect(sent).toEqual([]);
+		});
+
+		test("a statement whose params aren't an array rejects its batch before any request", async () => {
+			const { db, sent } = await recording();
+			const e = await variant.batch!(db, [{ sql: 'select $1', params: { id: 1 } }]).catch((x) => x);
+			expect((e as Error).message).toMatch(/params must be an array/);
 			expect(sent).toEqual([]);
 		});
 

@@ -1145,7 +1145,6 @@ function pickText(oid: number, js?: Target): CellDecoder | null {
 	}
 }
 
-/** Resolve the CellDecoder for a column, mirroring decode2's dispatch exactly. */
 /** The config settings that pick a column's decode when nothing else does: `temporal`, `int8` and `textValues`. */
 export interface DecodeDefaults {
 	temporal: 'date' | 'string';
@@ -1188,6 +1187,7 @@ export function withDecodeDefaults(cols: CodegenCol[], defaults: DecodeDefaults)
 	});
 }
 
+/** Resolve the CellDecoder for a column, mirroring decode2's dispatch exactly. */
 export function pickDecoder(col: CodegenCol, map: Map<number, Decoder>): CellDecoder {
 	if (col.format === 'binary') return pickBinary(col.oid, col.js);
 	if (col.json) {

@@ -24,4 +24,5 @@ runStatelessUnitTests({
 			frame('E', Buffer.concat([cstr('SERROR'), cstr('VERROR'), cstr(`C${code}`), cstr(`M${message}`), cstr('')])),
 		]),
 	transaction: (db, sqls, options) => (db as HttpClient).batch(sqls.map((sql) => ({ sql })), options),
+	batch: (db, statements) => (db as HttpClient).batch(statements as never),
 }, { runner: bunRunner });

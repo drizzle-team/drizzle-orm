@@ -1,22 +1,6 @@
+import { isRawParams } from './encode.ts';
 import { type ParamType, resolveParamTypes } from './spec.ts';
-import type { ResultMode } from './types.ts';
-
-/** Every query option key an entry accepts. An object whose keys are all in here is options, not params. */
-export const QUERY_OPTION_KEYS: ReadonlySet<string> = new Set([
-	'name',
-	'snapshot',
-	'mode',
-	'paramTypes',
-	'shape',
-	'binary',
-	'metrics',
-	'debug',
-	'timeout',
-	'signal',
-	'cancel',
-	'trace',
-	'authToken',
-]);
+import type { BatchRunOptions, ResultMode, TxOptions } from './types.ts';
 
 const ISOLATION_LEVELS: ReadonlySet<string> = new Set([
 	'serializable',
@@ -37,27 +21,49 @@ export function checkIsolation(isolation: string, entry: string): void {
 	}
 }
 
-/** query(sql, opts) for untyped callers: a second argument that is not an array and whose keys are all known
- *  options (with no third argument) is the options object, not a params mistake. */
-export function shiftQueryArgs<P, O extends object>(params: P, opts: O): [P | unknown[], O] {
-	if (params && !Array.isArray(params) && typeof params === 'object' && Object.keys(opts).length === 0) {
-		const keys = Object.keys(params);
-		if (keys.length > 0 && keys.every((k) => QUERY_OPTION_KEYS.has(k))) return [[], params as unknown as O];
+/** The transaction modes of `options`, as `begin` and `set transaction` take them, or `''`. The string form is kept to
+ *  letters and spaces; an object's isolation level is checked against the four. `entry`
+ *  names the caller in an error. */
+export function transactionModes(options: TxOptions, entry: string): string {
+	if (typeof options === 'string') return options.replace(/[^a-zA-Z ]/g, '').trim();
+	const parts: string[] = [];
+	if (options.isolation) {
+		checkIsolation(options.isolation, entry);
+		parts.push('isolation level ' + options.isolation);
 	}
-	return [params, opts];
+	if (options.readOnly != null) parts.push(options.readOnly ? 'read only' : 'read write');
+	if (options.deferrable != null) parts.push(options.deferrable ? 'deferrable' : 'not deferrable');
+	return parts.join(' ');
 }
 
 /** The error for a params argument that is not an array. */
 export const paramsNotArrayError = (): TypeError =>
 	new TypeError(
-		'@drizzle/postgres: params must be an array — pass options as the THIRD argument: query(sql, [], opts)',
+		'@drizzle/postgres: params must be an array — pass options as query(sql, params, options) or query(sql, { params, ...options })',
 	);
 
-/** shiftQueryArgs, then a params argument that is still not an array throws. */
-export function queryArgs<O extends object>(params: unknown, opts: O): [unknown[], O] {
-	const [p, o] = shiftQueryArgs(params ?? [], opts);
+/** The params and options of `query(sql, params?, options?)`, or of `query(sql, options)`, whose options hold the
+ *  params as `params`. An object in the params position is options only when no options follow it; pre-encoded
+ *  params (`rawParams()`) stay params. */
+export function splitArgs<P, O extends object>(
+	params: P | O | undefined,
+	options: O | undefined,
+): [params: Exclude<P, O>, options: O] {
+	if (
+		options === undefined && typeof params === 'object' && params !== null && !Array.isArray(params)
+		&& !isRawParams(params)
+	) {
+		const { params: inner, ...rest } = params as O & { params?: P };
+		return [(inner ?? []) as Exclude<P, O>, rest as O];
+	}
+	return [(params ?? []) as Exclude<P, O>, options ?? {} as O];
+}
+
+/** `params`, `[]` for none. A value that is not an array throws. */
+export function queryArgs(params: unknown): unknown[] {
+	const p = params ?? [];
 	if (!Array.isArray(p)) throw paramsNotArrayError();
-	return [p, o];
+	return p;
 }
 
 const MODES: ReadonlySet<string> = new Set(['array', 'object', 'buffer', 'raw', 'wire']);
@@ -87,9 +93,16 @@ export function declaredParamOids(
 export function checkStatement(sql: unknown, nParams: number): void {
 	if (typeof sql !== 'string') {
 		throw new TypeError(
-			'@drizzle/postgres: sql must be a string — the builder-chunks array form was removed; join your fragments into one $1/$2-parameterized string',
+			'@drizzle/postgres: sql must be a string',
 		);
 	}
 	if (sql.indexOf('\0') !== -1) throw new Error('query text contains NUL byte (0x00)');
 	if (nParams > 65535) throw new Error(`too many bind parameters: ${nParams} (max 65535)`);
 }
+
+/** Whether `options` set anything: a savepoint takes no transaction settings. A key set to `undefined` sets
+ *  nothing. */
+export const hasSettings = (options: TxOptions | BatchRunOptions | undefined): boolean =>
+	typeof options === 'string'
+		? options.trim() !== ''
+		: options !== undefined && Object.values(options).some((value) => value !== undefined);

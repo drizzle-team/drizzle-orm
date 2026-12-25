@@ -124,7 +124,35 @@ packageExtensions:
     dependencies:
       drizzle-orm: 0.45.4
 
+# The drizzle-kit build ships the agent skill that this repo develops. An empty list keeps pnpm from asking to link it
+# into .claude/skills.
+skills:
+  dirs: []
+
 peerDependencyRules:
   allowedVersions:
     # tsconfck (via vite-tsconfig-paths) still declares typescript ^5; it only reads tsconfig files
     tsconfck>typescript: '6'
+
+minimumReleaseAgeExclude:
+  - '@oxlint/binding-android-arm-eabi@1.99.0'
+  - '@oxlint/binding-android-arm64@1.99.0'
+  - '@oxlint/binding-darwin-arm64@1.99.0'
+  - '@oxlint/binding-darwin-x64@1.99.0'
+  - '@oxlint/binding-freebsd-x64@1.99.0'
+  - '@oxlint/binding-linux-arm-gnueabihf@1.99.0'
+  - '@oxlint/binding-linux-arm-musleabihf@1.99.0'
+  - '@oxlint/binding-linux-arm64-gnu@1.99.0'
+  - '@oxlint/binding-linux-arm64-musl@1.99.0'
+  - '@oxlint/binding-linux-ppc64-gnu@1.99.0'
+  - '@oxlint/binding-linux-riscv64-gnu@1.99.0'
+  - '@oxlint/binding-linux-riscv64-musl@1.99.0'
+  - '@oxlint/binding-linux-s390x-gnu@1.99.0'
+  - '@oxlint/binding-linux-x64-gnu@1.99.0'
+  - '@oxlint/binding-linux-x64-musl@1.99.0'
+  - '@oxlint/binding-openharmony-arm64@1.99.0'
+  - '@oxlint/binding-win32-arm64-msvc@1.99.0'
+  - '@oxlint/binding-win32-ia32-msvc@1.99.0'
+  - '@oxlint/binding-win32-x64-msvc@1.99.0'
+  - oxlint@1.99.0
+  - '@oxlint/plugins@1.99.0'

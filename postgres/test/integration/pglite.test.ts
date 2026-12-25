@@ -60,7 +60,7 @@ runCommonTests(await pgliteTestDriver(), {
 		'cancellation > per-query timeout and signal (pool.query) > a timeout rejects with QUERY_TIMEOUT, at once',
 		'cancellation > per-query timeout and signal (pool.query) > a timeout next to a signal of the caller’s rejects with QUERY_TIMEOUT, at once',
 		'cancellation > per-query timeout and signal (pool.query) > the caller’s abort rejects with the caller’s reason, a timeout set or not',
-		"wire > mode:'wire' > connection-level failures still REJECT: timeout, and wire+shape/binary are refused",
+		"wire > mode:'wire' > connection-level failures still REJECT: timeout; shape and binary don't apply, the frames stay text",
 		// one session per PGlite: a pool has one connection, and a second connection is a separate database (no second
 		// backend to see, lock, kill or race)
 		'concurrency-chaos > pool parallelism, contention & fairness > max>=4: four pg_sleep(0.3) overlap on separate backends (~0.3s, not ~1.2s)',
@@ -69,7 +69,7 @@ runCommonTests(await pgliteTestDriver(), {
 		'concurrency-chaos > CHAOS: backend killed mid-flight (settlement invariant, real cluster) > pool self-heals: a killed pooled backend is dropped and replaced',
 		'errors-notices > catchable propagation — promise-only > connection killed mid-query rejects in-flight; process stays alive',
 		'errors-notices > catchable propagation — promise-only > socket fatal rejects in-flight AND every queued task',
-		'pool-tx-guard > txGuard: the pool is banned inside its own transaction() > outsideTransaction() lifts the ban (survives the lazy PoolQuery)',
+		'pool-tx-guard > txGuard: the pool is banned inside its own transaction() > outsideTransaction() lifts the ban (survives the lazy query)',
 		'pool-tx-guard > txGuard: the pool is banned inside its own transaction() > txGuard:false restores the unguarded behaviour',
 		'pool > lazy open & idle reuse > fresh pool has zeroed stats; first acquire opens exactly one backend',
 		'pool > lazy open & idle reuse > idle reuse order is LIFO (idle.pop())',
@@ -139,19 +139,37 @@ runCommonTests(await pgliteTestDriver(), {
 				const c = await connect(pg, {
 					applicationName: 'pglite-test',
 					options: '-c search_path=app,public -c work_mem=8MB',
-					statementTimeout: 1500,
 				});
 				try {
 					const { rows } = await c.query(
-						"select current_setting('application_name') a, current_setting('search_path') p, current_setting('work_mem') w, current_setting('statement_timeout') t",
+						"select current_setting('application_name') a, current_setting('search_path') p, current_setting('work_mem') w",
 						[],
 						{ mode: 'object' },
 					);
-					expect(rows).toEqual([{ a: 'pglite-test', p: 'app,public', w: '8MB', t: '1500ms' }]);
+					expect(rows).toEqual([{ a: 'pglite-test', p: 'app,public', w: '8MB' }]);
 					expect(c.serverParams.application_name).toBe('pglite-test');
 				} finally {
 					await c.end();
 				}
+			});
+
+			test('a session timeout PGlite cannot honour throws; one that is off does not', async () => {
+				const message = /statement_timeout never fires on PGlite/;
+				// @ts-expect-error -- not in the PGlite config
+				expect(() => createPool(pg, { statementTimeout: 1500 })).toThrow(message);
+				expect(() => createPool(pg, { options: '-c statement_timeout=5s' })).toThrow(message);
+				expect(() => createPool(pg, { options: '--idle-in-transaction-session-timeout=100' })).toThrow(
+					/idle_in_transaction_session_timeout ends PGlite's only backend/,
+				);
+				expect(() => createPool(pg, { options: '-c transaction_timeout=1min' })).toThrow(
+					/transaction_timeout ends PGlite's only backend/,
+				);
+				// @ts-expect-error -- not in the PGlite config
+				const err = await connect(pg, { idleInTransactionSessionTimeout: 100 }).catch((e: unknown) => e);
+				expect(err).toBeInstanceOf(TypeError);
+				const c = await connect(pg, { options: '-c statement_timeout=0' });
+				expect((await c.query("select current_setting('statement_timeout')")).rows as unknown).toEqual([['0']]);
+				await c.end();
 			});
 
 			test('a setting PGlite rejects fails the connection, and the next one opens', async () => {
@@ -271,6 +289,82 @@ runCommonTests(await pgliteTestDriver(), {
 				await pool.query('select 1');
 				await pool.end();
 				expect((await pg.query('select 2 v')).rows).toEqual([{ v: 2 }]);
+			});
+		});
+
+		describe('COPY FROM STDIN', () => {
+			test('copyFrom, copyMany and a COPY FROM STDIN query reject with 0A000; the connection serves the next query', async () => {
+				const pool = createPool(pg);
+				try {
+					await pool.query('create temp table copy_in (a int)');
+					const failures = [
+						// @ts-expect-error -- not on a PGlite pool
+						await pool.copyFrom('copy copy_in from stdin', ['1\n']).catch((e: unknown) => e),
+						// @ts-expect-error -- not on a PGlite pool
+						await pool.copyMany('copy_in', { a: 'int4' }, [[1]]).catch((e: unknown) => e),
+						await pool.query('/* load */ COPY copy_in (a) FROM STDIN WITH (format csv)').then(
+							() => null,
+							(e: unknown) => e,
+						),
+						await pool.query('select 1; copy copy_in from stdin').then(() => null, (e: unknown) => e),
+					];
+					for (const e of failures) {
+						expect(e).toBeInstanceOf(PgError);
+						expect((e as PgError).code).toBe('0A000');
+						expect((e as PgError).message).toMatch(/COPY FROM STDIN is not supported/);
+					}
+					expect((await pool.query('select count(*)::int from copy_in')).rows as unknown).toEqual([[0]]);
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test('in a transaction, it aborts the transaction, as a failed statement does', async () => {
+				const pool = createPool(pg);
+				try {
+					const err = await pool.transaction(async (tx) => {
+						await tx.query('create temp table copy_tx (a int)');
+						await tx.query('copy copy_tx from stdin').then(() => null, () => null);
+						await tx.query('select 1');
+					}).catch((e: unknown) => e);
+					expect((err as PgError).code).toBe('25P02');
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test('copy … from stdin in a literal, an identifier, a comment or a subquery runs', async () => {
+				const pool = createPool(pg);
+				try {
+					const { rows } = await pool.query(
+						`select 'copy t from stdin' as "copy x from stdin", $$copy t from stdin$$ /* copy t from stdin */ -- copy t from stdin
+						 , e'it\\'s copy t from stdin'`,
+					);
+					expect(rows as unknown).toEqual([['copy t from stdin', 'copy t from stdin', "it's copy t from stdin"]]);
+					const chunks: Uint8Array[] = [];
+					for await (const c of pool.copyTo('copy (select 1 as stdin) to stdout')) chunks.push(c);
+					expect(Buffer.concat(chunks).toString()).toBe('1\n');
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test('a PGlite pool takes no snapshot', async () => {
+				const pool = createPool(pg);
+				try {
+					// @ts-expect-error -- not on a PGlite pool
+					const err = await pool.query('select 1', [], { snapshot: '00000003-00000002-1' }).then(
+						() => null,
+						(e: unknown) => e,
+					);
+					expect((err as PgError).code).toBe('42704');
+					// @ts-expect-error -- not on a PGlite pool
+					await pool.transaction({ isolation: 'repeatable read', snapshot: 'x' }, async () => {}).catch(() => {});
+					// @ts-expect-error -- not on a PGlite pool
+					await pool.batch([{ sql: 'select 1' }], { isolation: 'repeatable read', snapshot: 'x' }).catch(() => {});
+				} finally {
+					await pool.end();
+				}
 			});
 		});
 

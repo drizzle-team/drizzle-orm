@@ -1,4 +1,4 @@
-import { type AuroraClient, type AuroraConfig, createPool } from '#postgres/aurora';
+import { type AuroraClient, type AuroraConfig, client as createClient } from '#postgres/aurora';
 import { entityKind } from '~/entity.ts';
 import { DefaultLogger } from '~/logger.ts';
 import { PgAsyncDatabase } from '~/pg-core/async/db.ts';
@@ -91,7 +91,7 @@ export function drizzle<
 
 	if (client) return construct(client, config);
 
-	const instance = createPool(connection!);
+	const instance = createClient(connection!);
 
 	return construct(instance, config) as any;
 }

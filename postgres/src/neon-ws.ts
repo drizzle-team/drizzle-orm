@@ -12,7 +12,7 @@
 // `host => `${host}/v2``, `wss://`.
 import { Duplex } from 'node:stream';
 import { NEON_PROXY } from './connection.ts';
-import { connect as coreConnect, Connection, createPool as corePool, defaultDecoders, PgError, Pool } from './core.ts';
+import { connect as coreConnect, type Connection, createPool as corePool, type Pool } from './core.ts';
 import type { ConnectConfig, PoolConfig } from './types.ts';
 import { hostPortOf, relaxChannelBinding, resolveUrl } from './url.ts';
 
@@ -186,7 +186,7 @@ function neonSocket(config: NeonConnectConfig): () => Promise<Duplex> {
 
 /** Open and authenticate a single connection to Neon over its WebSocket proxy. Accepts a config or a
  *  `postgres://…neon.tech/db?sslmode=require` connection string. */
-export function connect(config: string | NeonConnectConfig = {}): Promise<Connection<{ pooled: false }>> {
+export async function connect(config: string | NeonConnectConfig = {}): Promise<Connection<{ pooled: false }>> {
 	const c: NeonConnectConfig = typeof config === 'string' ? { url: config } : config;
 	return coreConnect(toCore(c));
 }
@@ -197,5 +197,7 @@ export function createPool(config: string | NeonPoolConfig = {}): Pool {
 	return corePool(toCore(c));
 }
 
-export { Connection, defaultDecoders, PgError, Pool };
-export type { ConnectConfig, PoolConfig };
+// what every wire entry exports, and the connection-string parser `url` takes; not replication, which needs a
+// startup parameter Neon's proxy drops, nor the socket and TLS types this entry sets itself
+export * from './api-wire.ts';
+export { parseConnectionString } from './url.ts';

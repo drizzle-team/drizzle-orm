@@ -2690,6 +2690,7 @@ test('Issue No3309. tablesFilter with views', async () => {
 	expect(pst1).toStrictEqual(expectedSt1);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6509
 test('move a view with a new name when the new name is in use in the old schema', async () => {
 	const folder = pgSchema('folder');
 	const from = {

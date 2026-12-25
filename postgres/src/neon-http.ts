@@ -1,4 +1,4 @@
-// Drizzle Postgres for Neon over HTTP — `import { connect, createPool } from '@drizzle-team/postgres/neon-http'`.
+// Drizzle Postgres for Neon over HTTP — `import { client } from '@drizzle-team/postgres/neon-http'`.
 //
 // Neon's SQL-over-HTTP endpoint runs ONE SQL statement (or an atomic batch) per fetch — no persistent
 // connection, ideal for serverless/edge. It is NOT the Postgres wire protocol: the request is JSON
@@ -8,14 +8,13 @@
 // same jit/interpreted mapper the wire driver uses — identical decode (int8→BigInt, numeric→string,
 // temporal→Date, json…) with no JSON.parse of the hot data and near-zero transient allocation.
 //
-// Constraints (stateless HTTP): no interactive `begin(fn)` (use `transaction([...])` for an atomic batch,
+// Constraints (stateless HTTP): no interactive `begin(fn)` (use `batch([...])` for an atomic batch,
 // or @drizzle-team/postgres/neon-ws for interactive tx), no LISTEN/COPY/cursors, no prepared-statement reuse, no binary
 // wire format (text decode only). `$1` placeholders — same as the wire driver.
 import './buffer-polyfill.ts'; // MUST be first: installs Buffer where it's missing or lacks what the driver uses
 import { addBrand } from './brand.ts';
 import {
 	bufferRow,
-	defaultDecoders,
 	jsonNumberField,
 	jsonStringField,
 	jsonTextRows,
@@ -30,12 +29,38 @@ import {
 	setTransactionSnapshotSql,
 } from './encode.ts';
 import { PgError } from './errors.ts';
+import { isLazyQuery, LazyQuery } from './lazy-query.ts';
 import { SeenBytes } from './mapper.ts';
-import { checkIsolation, checkStatement, declaredParamOids, queryArgs, resultMode } from './query-args.ts';
+import { checkIsolation, checkStatement, declaredParamOids, queryArgs, resultMode, splitArgs } from './query-args.ts';
 import type { ShapeMapper } from './shape.ts';
 import type { ParamType, ShapeSpec } from './spec.ts';
-import { type ResultPlan, ResultPlanner, transactionKeyword, withTimeout } from './stateless.ts';
-import type { BatchOptions, DecodeConfig, QueryResult, ResultMode } from './types.ts';
+import {
+	adoptResults,
+	type HttpStatement,
+	prepareEach,
+	type ResultPlan,
+	ResultPlanner,
+	setStatements,
+	transactionKeyword,
+	withTimeout,
+} from './stateless.ts';
+import type {
+	BatchOptions,
+	BatchResults,
+	DecodeConfig,
+	HttpAnyOptions,
+	HttpArrayOptions,
+	HttpBufferOptions,
+	HttpObjectOptions,
+	HttpRawOptions,
+	HttpResultMode,
+	HttpShapeOptions,
+	QueryArgs,
+	QueryArgsWith,
+	QueryResult,
+	ResultMode,
+	SettledResults,
+} from './types.ts';
 import { envVar, formatConnectionString, resolveUrl, targetOf, urlOf } from './url.ts';
 
 type Isolation = 'serializable' | 'repeatable read' | 'read committed' | 'read uncommitted';
@@ -63,7 +88,7 @@ export interface NeonHttpConfig extends DecodeConfig {
 export interface NeonHttpQueryOptions {
 	/** Row form: 'array' (default without a shape), 'object' (default with one), 'buffer' (each cell's raw bytes)
 	 *  or 'raw' (each row as a DataRow body). */
-	mode?: ResultMode;
+	mode?: HttpResultMode;
 	/** Decode with a declared column shape, as on the wire entries: positional (entry i describes column i),
 	 *  `'unknown'` takes a column's type from the result, and it implies `mode: 'object'` unless `mode` says
 	 *  otherwise. The protocol carries text, so no column is read in binary. */
@@ -83,20 +108,24 @@ export interface NeonHttpQueryOptions {
 /** The settings of a request: `timeout`, `signal` and `authToken`, as in query options. */
 export type NeonRequestOptions = Pick<NeonHttpQueryOptions, 'timeout' | 'signal' | 'authToken'>;
 
-/** The transaction settings of `transaction()` (isolation, readOnly, deferrable, snapshot), and the request's
- *  settings, as in query options. */
-export type NeonTxOptions = BatchOptions & NeonRequestOptions;
+/** The transaction settings of `batch()` / `transaction()` (isolation, readOnly, deferrable, snapshot), and the
+ *  request's settings, as in query options. */
+export type NeonBatchOptions = BatchOptions & NeonRequestOptions;
+/** @deprecated Renamed to `NeonBatchOptions`, as `batch()` takes it */
+export type NeonTxOptions = NeonBatchOptions;
 
-/** One statement of `transaction()` or `parallel()`: its SQL, params, declared `paramTypes`, `mode` and `shape`, as for
- *  `query()`. */
-export interface NeonTxQuery {
-	sql: string;
-	params?: unknown[];
-	/** Declared parameter types, as in query options. */
-	paramTypes?: readonly ParamType[];
-	mode?: ResultMode;
-	shape?: ShapeSpec | ShapeMapper;
-}
+/** A statement of `batch()` / `transaction()` and `parallel()` in object form: its SQL, params, declared `paramTypes`,
+ *  `mode` and `shape`, as `query()` takes them. */
+export type NeonBatchQuery = HttpStatement;
+/** @deprecated Renamed to `NeonBatchQuery`, as `batch()` takes it */
+export type NeonTxQuery = NeonBatchQuery;
+
+/** The request options of a query: what a query takes besides `mode` and `shape`. */
+type NeonBaseOptions = Omit<NeonHttpQueryOptions, 'mode' | 'shape'>;
+
+/** What `batch()` / `transaction()` and `parallel()` take: lazy queries of `query()`, statements in object form, or
+ *  both. */
+export type NeonBatchElement = LazyQuery<QueryResult<unknown>, NeonHttpQueryOptions> | HttpStatement;
 
 /** An error body's fields as PgError takes them. Neon sends every field, null (or '') where the server sent none,
  *  which the wire driver leaves undefined. Its `severity` is the server's localized one (tokio-postgres'
@@ -114,7 +143,8 @@ const completion = (command: string | null, rowCount: number | null) =>
 	command ? { rowCount, command } : { rowCount: null, command: null };
 
 // One statement of a request body: declared types ride as casts, since Neon's protocol has no field for them
-function statement(sql: string, params: unknown[], declared: readonly ParamType[] | undefined) {
+function statement(sql: string, values: readonly unknown[] | undefined, declared: readonly ParamType[] | undefined) {
+	const params = queryArgs(values);
 	checkStatement(sql, params.length);
 	const oids = declaredParamOids(declared, params.length);
 	return {
@@ -148,6 +178,12 @@ const FKEY = Buffer.from('"fields":'), RKEY = Buffer.from('"rows":');
 export class NeonHttpClient {
 	private endpoint: string | undefined; // the caller's; else derived from host, by whether a token is sent
 	private host: string;
+	private readonly server: { host: string; port: number; database: string };
+
+	/** @internal The server the connection string names, read from the config: its host, port and database. */
+	serverTarget(): { host: string; port: number; database?: string } {
+		return this.server;
+	}
 	private connString: string;
 	private authToken?: string | (() => string | Promise<string>);
 	private fetchImpl: typeof fetch;
@@ -173,6 +209,7 @@ export class NeonHttpClient {
 		const { host } = target;
 		this.connString = formatConnectionString(target, urlOf(c));
 		this.host = host;
+		this.server = { host, port: target.port, database: target.database };
 		this.endpoint = typeof c.fetchEndpoint === 'function' ? c.fetchEndpoint(host, target.port) : c.fetchEndpoint;
 		this.authToken = c.authToken;
 		const f = c.fetch ?? globalThis.fetch;
@@ -298,35 +335,82 @@ export class NeonHttpClient {
 		return mode === 'buffer' ? bufferRow : (body) => Buffer.from(body); // 'raw': the reconstructed DataRow
 	}
 
-	/** Run one SQL statement over HTTP, in a session of its own, so it commits on its own. Rejects with a PgError when
-	 *  the server refuses it. The row type follows `mode`. */
+	/** One SQL statement, as a lazy query: it runs when awaited, `.execute()`d, or passed to `batch()` / `parallel()`,
+	 *  in that call's request. The row type follows `mode` and `shape`, as on the wire entries. */
+	query<K extends string>(
+		sql: string,
+		...args: QueryArgsWith<HttpShapeOptions<NeonBaseOptions, K>, readonly unknown[]>
+	): LazyQuery<QueryResult<Record<string, unknown>>, NeonHttpQueryOptions>;
+	// the same, not generic: the overload a union of clients keeps
 	query(
 		sql: string,
-		params: unknown[],
-		opts: Omit<NeonHttpQueryOptions, 'mode' | 'shape'> & { shape: ShapeSpec | ShapeMapper; mode?: 'object' },
+		...args: QueryArgsWith<HttpShapeOptions<NeonBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<Record<string, unknown>>, NeonHttpQueryOptions>;
+	query(
+		sql: string,
+		...args: QueryArgs<HttpArrayOptions<NeonBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<unknown[]>, NeonHttpQueryOptions>;
+	query(
+		sql: string,
+		...args: QueryArgsWith<HttpObjectOptions<NeonBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<Record<string, unknown>>, NeonHttpQueryOptions>;
+	query(
+		sql: string,
+		...args: QueryArgsWith<HttpBufferOptions<NeonBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<(Buffer | null)[]>, NeonHttpQueryOptions>;
+	query(
+		sql: string,
+		...args: QueryArgsWith<HttpRawOptions<NeonBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<Buffer>, NeonHttpQueryOptions>;
+	// options whose `mode` isn't known statically: rows typed `unknown`, as on the wire entries
+	query(
+		sql: string,
+		...args: QueryArgs<HttpAnyOptions<NeonBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<unknown>, NeonHttpQueryOptions>;
+	query(
+		sql: string,
+		params?: readonly unknown[] | NeonHttpQueryOptions,
+		opts?: NeonHttpQueryOptions,
+	): LazyQuery<any, NeonHttpQueryOptions> {
+		return new LazyQuery<any, NeonHttpQueryOptions>(this, sql, ...splitArgs(params, opts));
+	}
+
+	/** Run one SQL statement over HTTP now, in a session of its own, so it commits on its own. Rejects with a PgError
+	 *  when the server refuses it. The row type follows `mode` and `shape`, as for `query()`. */
+	execute<K extends string>(
+		sql: string,
+		...args: QueryArgsWith<HttpShapeOptions<NeonBaseOptions, K>, readonly unknown[]>
 	): Promise<QueryResult<Record<string, unknown>>>;
-	query(
+	execute(
 		sql: string,
-		params?: unknown[],
-		opts?: Omit<NeonHttpQueryOptions, 'mode'> & { mode?: 'array' },
+		...args: QueryArgsWith<HttpShapeOptions<NeonBaseOptions>, readonly unknown[]>
+	): Promise<QueryResult<Record<string, unknown>>>;
+	execute(
+		sql: string,
+		...args: QueryArgs<HttpArrayOptions<NeonBaseOptions>, readonly unknown[]>
 	): Promise<QueryResult<unknown[]>>;
-	query(
+	execute(
 		sql: string,
-		params: unknown[],
-		opts: Omit<NeonHttpQueryOptions, 'mode'> & { mode: 'object' },
+		...args: QueryArgsWith<HttpObjectOptions<NeonBaseOptions>, readonly unknown[]>
 	): Promise<QueryResult<Record<string, unknown>>>;
-	query(
+	execute(
 		sql: string,
-		params: unknown[],
-		opts: Omit<NeonHttpQueryOptions, 'mode' | 'shape'> & { mode: 'buffer' },
+		...args: QueryArgsWith<HttpBufferOptions<NeonBaseOptions>, readonly unknown[]>
 	): Promise<QueryResult<(Buffer | null)[]>>;
-	query(
+	execute(
 		sql: string,
-		params: unknown[],
-		opts: Omit<NeonHttpQueryOptions, 'mode' | 'shape'> & { mode: 'raw' },
+		...args: QueryArgsWith<HttpRawOptions<NeonBaseOptions>, readonly unknown[]>
 	): Promise<QueryResult<Buffer>>;
-	async query(sql: string, params: unknown[] = [], opts: NeonHttpQueryOptions = {}): Promise<QueryResult<never>> {
-		[params, opts] = queryArgs(params, opts);
+	execute(
+		sql: string,
+		...args: QueryArgs<HttpAnyOptions<NeonBaseOptions>, readonly unknown[]>
+	): Promise<QueryResult<unknown>>;
+	async execute(
+		sql: string,
+		params?: readonly unknown[] | NeonHttpQueryOptions,
+		opts?: NeonHttpQueryOptions,
+	): Promise<QueryResult<never>> {
+		[params, opts] = splitArgs(params, opts);
 		const mode = resultMode(opts.mode, opts.shape);
 		const tx = transactionKeyword(sql);
 		if (tx) {
@@ -340,23 +424,61 @@ export class NeonHttpClient {
 		return this.decodeSingleRaw(Buffer.from(raw), mode, opts.shape);
 	}
 
-	/** Run a set of queries as ONE ATOMIC transaction in a single request (BEGIN…COMMIT server-side, or
-	 *  ROLLBACK on any error). Results in input order. This is the transaction primitive for stateless HTTP;
-	 *  the interactive `begin(fn)` form is not available (use @drizzle-team/postgres/neon-ws for that). */
-	async transaction(queries: NeonTxQuery[], opts: NeonTxOptions = {}): Promise<QueryResult<unknown>[]> {
+	/** Run a set of queries as ONE ATOMIC batch in a single request: BEGIN…COMMIT server-side, or ROLLBACK on any error.
+	 *  Takes lazy queries of `query()`, statements in object form, or both; a lazy query's `timeout`, `signal` and
+	 *  `authToken` would be lost in the request, so they throw - pass them here. Results are typed as their queries',
+	 *  in input order. The interactive `begin(fn)` form is not available over stateless HTTP (use
+	 *  @drizzle-team/postgres/neon-ws for that). */
+	batch<const Q extends readonly NeonBatchElement[]>(queries: Q, opts?: NeonBatchOptions): Promise<BatchResults<Q>>;
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- `any`: no array relates to the overload's mapped results
+	batch(queries: readonly NeonBatchElement[], opts: NeonBatchOptions = {}): Promise<any> {
+		return this.runBatch(queries, opts, 'batch');
+	}
+
+	/** `batch()` under the name `@neondatabase/serverless` gives it: despite the name, not an interactive transaction -
+	 *  it takes an ARRAY of queries and runs them as one atomic batch, in a single request. A callback throws: use
+	 *  @drizzle-team/postgres/neon-ws for interactive transactions. */
+	transaction<const Q extends readonly NeonBatchElement[]>(
+		queries: Q,
+		opts?: NeonBatchOptions,
+	): Promise<BatchResults<Q>>;
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- as batch's
+	transaction(queries: readonly NeonBatchElement[], opts: NeonBatchOptions = {}): Promise<any> {
 		if (typeof queries === 'function') {
-			throw new Error(
-				'@drizzle-team/postgres/neon-http: interactive transaction(fn) is not available over stateless HTTP — pass an ARRAY of queries for an atomic batch, or use @drizzle-team/postgres/neon-ws for interactive transactions',
+			return Promise.reject(
+				new Error(
+					'@drizzle-team/postgres/neon-http: interactive transaction(fn) is not available over stateless HTTP — pass an ARRAY of queries for an atomic batch, or use @drizzle-team/postgres/neon-ws for interactive transactions',
+				),
 			);
 		}
-		for (const q of queries) {
-			const tx = transactionKeyword(q.sql);
-			if (tx) {
-				throw new Error(
-					`@drizzle-team/postgres/neon-http: "${tx}" inside transaction([...]) — the batch is ALREADY wrapped in BEGIN…COMMIT server-side; a nested one would silently break its atomicity`,
-				);
+		return this.runBatch(queries, opts, 'transaction');
+	}
+
+	private runBatch(
+		queries: readonly NeonBatchElement[],
+		opts: NeonBatchOptions,
+		method: string,
+	): Promise<QueryResult<unknown>[]> {
+		let run: Promise<QueryResult<unknown>[]>;
+		try {
+			const statements = setStatements(queries, '@drizzle-team/postgres/neon-http', method);
+			for (const q of statements) {
+				const tx = transactionKeyword(q.sql);
+				if (tx) {
+					throw new Error(
+						`@drizzle-team/postgres/neon-http: "${tx}" inside ${method}([...]) — the batch is ALREADY wrapped in BEGIN…COMMIT server-side; a nested one would silently break its atomicity`,
+					);
+				}
 			}
+			run = this.sendBatch(statements, opts);
+		} catch (e) {
+			return Promise.reject(e);
 		}
+		adoptResults(queries, run);
+		return run;
+	}
+
+	private async sendBatch(queries: readonly HttpStatement[], opts: NeonBatchOptions): Promise<QueryResult<unknown>[]> {
 		const target = await this.target(opts.authToken);
 		const { headers } = target;
 		if (opts.isolation) {
@@ -367,7 +489,7 @@ export class NeonHttpClient {
 		if (opts.deferrable != null) headers['Neon-Batch-Deferrable'] = String(opts.deferrable);
 		const head = opts.snapshot != null ? [{ query: setTransactionSnapshotSql(opts.snapshot), params: [] }] : [];
 		const body = {
-			queries: [...head, ...queries.map((q) => statement(q.sql, q.params ?? [], q.paramTypes))],
+			queries: [...head, ...prepareEach(queries, (q) => statement(q.sql, q.params, q.paramTypes))],
 		};
 		const j = await withTimeout(opts, async (signal) =>
 			(await (await this.post(body, target, signal)).json()) as {
@@ -382,25 +504,21 @@ export class NeonHttpClient {
 	}
 
 	/** Concurrent, NO transaction: each statement is its OWN request (and autocommit), all in flight at
-	 *  once. Never rejects for a statement error: waits for every request and returns one
-	 *  `Promise.allSettled`-style outcome per statement, in input order. */
-	parallel(
-		queries: NeonTxQuery[],
-		opts: NeonRequestOptions = {},
-	): Promise<PromiseSettledResult<QueryResult<unknown>>[]> {
-		// per-query mode/shape are dynamic, so go through the implementation signature, not the overloads
-		const run = this.query as (sql: string, params: unknown[], o: NeonHttpQueryOptions) => Promise<QueryResult<never>>;
+	 *  once. Takes what `batch()` takes; `opts` applies to each request, under a lazy query's own settings. Never
+	 *  rejects for a statement error: waits for every request and returns one `Promise.allSettled`-style outcome per
+	 *  statement, in input order. */
+	parallel<const Q extends readonly NeonBatchElement[]>(
+		queries: Q,
+		opts?: NeonRequestOptions,
+	): Promise<SettledResults<Q>>;
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- as batch's
+	parallel(queries: readonly NeonBatchElement[], opts: NeonRequestOptions = {}): Promise<any> {
 		return Promise.allSettled(
-			queries.map((q) =>
-				run.call(this, q.sql, q.params ?? [], {
-					mode: q.mode,
-					shape: q.shape,
-					paramTypes: q.paramTypes,
-					timeout: opts.timeout,
-					signal: opts.signal,
-					authToken: opts.authToken,
-				})
-			),
+			queries.map((q) => {
+				if (isLazyQuery(q)) return (q as LazyQuery<unknown, NeonHttpQueryOptions>).runWith(this, opts);
+				const s = q as HttpStatement;
+				return this.execute(s.sql, s.params ?? [], { ...opts, mode: s.mode, shape: s.shape, paramTypes: s.paramTypes });
+			}),
 		);
 	}
 
@@ -410,15 +528,13 @@ export class NeonHttpClient {
 
 addBrand(NeonHttpClient, 'NeonHttpClient');
 
-/** Create a Neon HTTP client. Accepts a connection string or a config object. */
-export async function connect(config: string | NeonHttpConfig = {}): Promise<NeonHttpClient> {
+/** Create a Neon HTTP client from a connection string or a config object. HTTP is connectionless: nothing is opened,
+ *  and there is no pool to manage. */
+export function client(config: string | NeonHttpConfig = {}): NeonHttpClient {
 	return new NeonHttpClient(config);
 }
 
-/** `connect` without the promise: the same kind of client, returned at once. HTTP is connectionless, so there is no
- *  pool to manage. */
-export function createPool(config: string | NeonHttpConfig = {}): NeonHttpClient {
-	return new NeonHttpClient(config);
-}
-
-export { defaultDecoders, PgError };
+export * from './api-shared.ts';
+export { LazyQuery };
+export type { BatchResults, HttpResultMode, SettledResults };
+export { parseConnectionString } from './url.ts';
