@@ -1208,6 +1208,7 @@ export const introspectDetails = async (
 				},
 				isExpression: it.type === 'expression',
 				value: it.type === 'expression' ? it.value : it.value.name, // column name
+				sql: null,
 			} satisfies Index['columns'][number];
 		});
 

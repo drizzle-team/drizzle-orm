@@ -2,6 +2,7 @@ import { and, eq, isNotNull, isNull, like, SQL, sql } from 'drizzle-orm';
 import {
 	boolean,
 	index,
+	type IndexBuilder,
 	integer,
 	pgEnum,
 	pgRole,
@@ -218,6 +219,8 @@ test('altering indexes', async () => {
 		'DROP INDEX "changeName";',
 		'DROP INDEX "addColumn";',
 		'CREATE INDEX "addColumn" ON "users" ("name" DESC NULLS LAST,"id") WITH (fillfactor=70);',
+		'DROP INDEX "changeExpression";',
+		'CREATE INDEX "changeExpression" ON "users" ("id" DESC NULLS LAST,name desc);',
 		'DROP INDEX "changeUsing";',
 		'CREATE INDEX "changeUsing" ON "users" USING hash ("name");',
 		'DROP INDEX "changeWith";',
@@ -278,7 +281,25 @@ test('indexes test case #1', async () => {
 	expect(pst).toStrictEqual(st0);
 });
 
-test('Indexes properties that should not trigger push changes', async () => {
+test('Push keeps an index whose expression text has a collation, an operator class and an order', async () => {
+	const schema = {
+		users: pgTable('users', {
+			id: serial('id').primaryKey(),
+			name: text('name'),
+		}, (t) => [
+			index('collated').on(sql`lower(name) collate "C" desc`),
+			index('with_class').on(sql`lower(name) text_pattern_ops`),
+			index('ordered').on(sql`${t.name} desc nulls last`, sql`(id + 1) asc`),
+		]),
+	};
+
+	await push({ db, to: schema });
+	const { sqlStatements: pst } = await push({ db, to: schema });
+
+	expect(pst).toStrictEqual([]);
+});
+
+test('Push compares index expressions and predicates, and ignores the operator class', async () => {
 	const schema1 = {
 		users: pgTable('users', {
 			id: serial('id').primaryKey(),
@@ -301,7 +322,7 @@ test('Indexes properties that should not trigger push changes', async () => {
 			index('indx1').on(t.name.desc()),
 			index('indx2').on(t.name.desc()).where(sql`false`),
 			index('indx3').on(t.name.op('test')).where(sql`true`),
-			index('indx4').on(sql`lower(id)`).where(sql`true`),
+			index('indx4').on(sql`upper(name)`).where(sql`true`),
 		]),
 	};
 
@@ -318,12 +339,57 @@ test('Indexes properties that should not trigger push changes', async () => {
 		'DROP INDEX "indx3";',
 		'CREATE INDEX "indx3" ON "users" ("name" test);',
 		'DROP INDEX "indx4";',
-		'CREATE INDEX "indx4" ON "users" (lower(id));',
+		'CREATE INDEX "indx4" ON "users" (upper(name));',
 	]);
 	expect(pst).toStrictEqual([
+		'DROP INDEX "changeExpression";',
+		'CREATE INDEX "changeExpression" ON "users" ("id" DESC NULLS LAST,name desc);',
 		'DROP INDEX "indx2";',
 		'CREATE INDEX "indx2" ON "users" ("name" DESC NULLS LAST) WHERE false;',
+		'DROP INDEX "indx4";',
+		'CREATE INDEX "indx4" ON "users" (upper(name));',
 	]);
+});
+
+test('The statement of a new index has the sql text of the schema', async () => {
+	const usersWith = (indexes: IndexBuilder[]) => ({
+		users: pgTable('users', { a: integer(), b: integer(), name: text() }, () => indexes),
+	});
+	const schema1 = usersWith([]);
+	const schema2 = usersWith([
+		index('ordered').on(sql`name desc`),
+		index('nested').on(sql`((a + b))`),
+		index('folded').on(sql`Name`, sql`lower(name)   asc`),
+		index('collated').on(sql`name collate "C" desc`),
+	]);
+
+	const { sqlStatements: st } = await diff(schema1, schema2, []);
+	await push({ db, to: schema1 });
+	const { sqlStatements: pst } = await push({ db, to: schema2 });
+
+	const st0 = [
+		'CREATE INDEX "ordered" ON "users" (name desc);',
+		'CREATE INDEX "nested" ON "users" (((a + b)));',
+		'CREATE INDEX "folded" ON "users" (Name,lower(name)   asc);',
+		'CREATE INDEX "collated" ON "users" (name collate "C" desc);',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+});
+
+test('Another spelling of the sql text of an index column gives no statement', async () => {
+	const usersWith = (...columns: [SQL, SQL, SQL]) => ({
+		users: pgTable('users', { a: integer(), b: integer(), name: text() }, () => [index('idx').on(...columns)]),
+	});
+	const schema1 = usersWith(sql`name desc`, sql`((a + b))`, sql`lower(name) desc`);
+	const schema2 = usersWith(sql`"name" DESC`, sql`(a+b)`, sql`LOWER(name) DESC NULLS FIRST`);
+
+	const { sqlStatements: st } = await diff(schema1, schema2, []);
+	await push({ db, to: schema1 });
+	const { sqlStatements: pst } = await push({ db, to: schema2 });
+
+	expect(st).toStrictEqual([]);
+	expect(pst).toStrictEqual([]);
 });
 
 test('indexes #0', async (t) => {
@@ -394,12 +460,12 @@ test('indexes #0', async (t) => {
 		'CREATE INDEX "newName" ON "users" ("name" DESC NULLS LAST,name) WITH (fillfactor=70);',
 	]);
 
-	// for push we ignore change of index expressions
 	expect(pst).toStrictEqual([
 		'DROP INDEX "changeName";',
 		'DROP INDEX "addColumn";',
 		'CREATE INDEX "addColumn" ON "users" ("name" DESC NULLS LAST,"id") WITH (fillfactor=70);',
-		// 'DROP INDEX "changeExpression";',
+		'DROP INDEX "changeExpression";',
+		'CREATE INDEX "changeExpression" ON "users" ("id" DESC NULLS LAST,name desc);',
 		'DROP INDEX "changeUsing";',
 		'CREATE INDEX "changeUsing" ON "users" USING hash ("name");',
 		'DROP INDEX "changeWith";',
@@ -409,7 +475,6 @@ test('indexes #0', async (t) => {
 		'DROP INDEX "removeExpression";',
 		'CREATE INDEX "removeExpression" ON "users" ("name" DESC NULLS LAST);',
 		'CREATE INDEX "newName" ON "users" ("name" DESC NULLS LAST,name) WITH (fillfactor=70);',
-		// 'CREATE INDEX "changeExpression" ON "users" ("id" DESC NULLS LAST,name desc);',
 	]);
 });
 
@@ -480,8 +545,6 @@ test('index #2', async (t) => {
 		'CREATE INDEX "indx1" ON "users" ("name" DESC NULLS LAST) WHERE false;',
 		'DROP INDEX "indx2";',
 		'CREATE INDEX "indx2" ON "users" ("name" test);',
-		'DROP INDEX "indx3";',
-		'CREATE INDEX "indx3" ON "users" (lower("name"));',
 		'CREATE INDEX "indx4" ON "users" (lower(name));',
 	]);
 	expect(pst).toStrictEqual([
@@ -569,9 +632,6 @@ test('index #4', async (t) => {
 
 	expect(st).toStrictEqual([
 		`ALTER TABLE \"table\" RENAME COLUMN \"column2\" TO \"column3\";`,
-		`ALTER TABLE \"table\" DROP COLUMN \"bool\";`,
-		`ALTER TABLE \"table\" ADD COLUMN \"bool\" boolean GENERATED ALWAYS AS ((((\"table\".\"column1\" is null)) and ((\"table\".\"column3\" is null)))) STORED NOT NULL;`,
-		`CREATE INDEX "table_uid_bool_idx" ON "table" ("uid","bool");`,
 	]);
 	// push is not triggered on generated change
 	expect(pst).toStrictEqual([
@@ -711,7 +771,7 @@ test('index #9', async () => {
 		`CREATE UNIQUE INDEX "email_unique_idx" ON "table1" ("email");`,
 	];
 	expect(st2).toStrictEqual(expectedSt2);
-	expect(pst2).toStrictEqual([]); // diffs for columns on push are ignored
+	expect(pst2).toStrictEqual(expectedSt2);
 
 	const { sqlStatements: st3 } = await diff(n2, schema2, []);
 	const { sqlStatements: pst3 } = await push({ db, to: schema2 });

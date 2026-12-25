@@ -77,7 +77,8 @@ import { EntitiesFilter, EntitiesFilterConfig } from 'src/cli/validations/common
 import { findConflict } from 'src/commutativity/engine';
 import { extractPostgresExisting } from 'src/dialects/drizzle';
 import { footprintsOf } from 'src/dialects/postgres/commutativity';
-import { upToV8 } from 'src/dialects/postgres/versions';
+import type { PostgresBaseSnapshot } from 'src/dialects/postgres/snapshot';
+import { upToV11, upToV8 } from 'src/dialects/postgres/versions';
 import { prepareEntityFilter } from 'src/dialects/pull-utils';
 import { diff as legacyDiff } from 'src/legacy/postgres-v7/pgDiff';
 import { serializePg } from 'src/legacy/postgres-v7/serializer';
@@ -615,8 +616,12 @@ export const diffSnapshotV7 = async (db: DB, schema: PostgresSchema, schemaOld: 
 		await db.query(st);
 	}
 
-	const { snapshot, hints } = upToV8(res);
-	const ddl = fromEntities(snapshot.ddl);
+	const { snapshot } = upToV8(res);
+	const { id, prevIds, ddl: rows } = snapshot;
+	const [latest] = upToV11([
+		{ type: 'base', version: '10', dialect: 'postgres', id, prevIds, ddl: rows, footprints: [] },
+	]) as PostgresBaseSnapshot[];
+	const ddl = fromEntities(latest.ddl);
 
 	const { sqlStatements: st, next } = await diff(ddl, schema, []);
 	const { sqlStatements: pst } = await push({ db, to: schema });

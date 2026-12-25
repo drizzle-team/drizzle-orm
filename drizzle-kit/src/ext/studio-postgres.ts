@@ -110,7 +110,8 @@ const fromInterims = ({
 	const indexes: InterimIndex[] = tables
 		.map((table) => {
 			return table.indexes.map((it) => {
-				return { entityType: 'indexes', ...it } satisfies InterimIndex;
+				const columns = it.columns.map((column) => ({ ...column, sql: column.sql ?? null }));
+				return { entityType: 'indexes', ...it, columns } satisfies InterimIndex;
 			});
 		})
 		.flat(1);

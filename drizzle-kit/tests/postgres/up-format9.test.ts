@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { sql } from 'drizzle-orm';
+import { type SQL, sql } from 'drizzle-orm';
 import {
 	boolean,
 	check,
@@ -23,7 +23,9 @@ import { CommandOutputCliError, errorToEnvelope } from 'src/cli/errors';
 import type { Hint } from 'src/cli/hints';
 import { normalizeDDL } from 'src/dialects/ddl-canonical';
 import { parseEntityKey } from 'src/dialects/dialect';
-import { type PostgresSnapshotV8, validateSnapshot } from 'src/dialects/postgres/snapshot';
+import { createDDL, fromEntities } from 'src/dialects/postgres/ddl';
+import { ddlDiffDry } from 'src/dialects/postgres/diff';
+import { type PostgresBaseSnapshot, type PostgresSnapshotV8, validateSnapshot } from 'src/dialects/postgres/snapshot';
 import { latestVersion } from 'src/dialects/postgres/versions';
 import { expect, test } from 'vitest';
 import { ORIGIN, writeSnapshot } from '../other/check-fixtures';
@@ -71,12 +73,13 @@ const upError = (kind: string, fields: Record<string, unknown>) => ({
 	error: { code: 'command_output_error', command: 'up', kind, ...fields },
 });
 
-// Gives the rows of a format 8 file without `concurrently` in the rows of indexes, because format 10 dropped it.
-const withoutConcurrently = (rows: Record<string, any>[]) =>
+// Gives the rows of a format 8 file as `up` writes them. An index has no `concurrently`, and each of its columns has
+// `sql`, which is null because no index of these files has an `sql` text.
+const toLatestRows = (rows: Record<string, any>[]) =>
 	rows.map((row) => {
 		if (row.entityType !== 'indexes') return row;
 		const { concurrently: _, ...rest } = row;
-		return rest;
+		return { ...rest, columns: row.columns.map((column: object) => ({ ...column, sql: null })) };
 	});
 
 // Checks that every converted snapshot reconstructs to the state that its format 8 file stores.
@@ -84,7 +87,7 @@ const expectOriginalStates = (flow: MigrationFlow, original: Map<string, Postgre
 	expect(flow.folders('main')).toStrictEqual([...original.keys()]);
 	for (const [folder, it] of original) {
 		// v10 does not contain concurrently anymore
-		expect(flow.state('main', folder)).toStrictEqual(normalizeDDL(withoutConcurrently(it.ddl)));
+		expect(flow.state('main', folder)).toStrictEqual(normalizeDDL(toLatestRows(it.ddl)));
 	}
 };
 
@@ -211,7 +214,7 @@ test('up keeps the primary key name that Postgres gave when a format 8 file stor
 	for (const [it, snapshot] of original) {
 		expect(flow.state('main', it)).toStrictEqual(
 			// v10 does not contain concurrently anymore
-			normalizeDDL(withoutConcurrently(snapshot.ddl)).map(keyNames),
+			normalizeDDL(toLatestRows(snapshot.ddl)).map(keyNames),
 		);
 	}
 	expect(flow.state('main', folder).filter((it) => it.includes('"pks"')).map((it) => JSON.parse(it).name))
@@ -760,10 +763,16 @@ test('up converts a format 8 migration whose parent is a format 9 snapshot', asy
 	const merged = { ...format9Linear[2], groups };
 
 	// rc.4 stored the value of `.concurrently()`: users_name_idx kept it, and migration 3 removed it from
-	// users_email_idx.
+	// users_email_idx. It stored no `sql` in an index column.
 	const rows = [
 		...schemaState(format9Linear[2]).map((it) => JSON.parse(it)).map((row) =>
-			row.entityType === 'indexes' ? { ...row, concurrently: row.name === 'users_name_idx' } : row
+			row.entityType === 'indexes'
+				? {
+					...row,
+					columns: row.columns.map(({ sql: _, ...column }: Record<string, unknown>) => column),
+					concurrently: row.name === 'users_name_idx',
+				}
+				: row
 		),
 		...drizzleToDDL({ groups }).ddl.entities.list(),
 	];
@@ -980,7 +989,7 @@ test('up converts a format 8 folder to format 11 with no concurrently in the row
 	for (const [folder, it] of original) {
 		expect(flow.snapshot('main', folder).version).toBe(latestVersion);
 		// v10 does not contain concurrently anymore
-		expect(flow.state('main', folder)).toStrictEqual(normalizeDDL(withoutConcurrently(it.ddl)));
+		expect(flow.state('main', folder)).toStrictEqual(normalizeDDL(toLatestRows(it.ddl)));
 	}
 	const texts = flow.files('main').filter(([path]) => path.endsWith('snapshot.json')).map(([, text]) => text);
 	expect(texts.join('\n')).not.toContain('concurrently');
@@ -1042,7 +1051,7 @@ test('up converts a merged folder that holds snapshots of formats 8, 9 and 11', 
 	expect(flow.snapshot('main', onRc5)).toStrictEqual(generatedOnRc5);
 	expect(flow.state('main', onRc4)).toStrictEqual(
 		// v10 does not contain concurrently anymore
-		normalizeDDL(withoutConcurrently(rc4Snapshot.ddl)),
+		normalizeDDL(toLatestRows(rc4Snapshot.ddl)),
 	);
 	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
 	const merged = { ...linearSchema, likes, tags, groups };
@@ -1247,4 +1256,55 @@ test('up changes only the version of a format 10 folder that the current drizzle
 
 	expect(folders.map((it) => flow.snapshot('main', it))).toStrictEqual(generated);
 	expect(await flow.tryGenerate('main', stringsV2)).toMatchObject({ status: 'no_changes' });
+});
+
+// Format 10 stores an index column that is an `sql` text as the whole text. Migration 1 has such a column in a row
+// of the base snapshot, and migration 2 has another one in an alter delta.
+test('up reads the column and the order from the sql text of an index column in a format 10 folder', async () => {
+	const usersWith = (order: SQL) => ({
+		users: pgTable('users', { name: text() }, () => [index('users_name_idx').on(order)]),
+	});
+	const flow = createMigrationFlow();
+	await flow.generate('main', usersWith(sql`name desc`));
+	await flow.generate('main', usersWith(sql`name nulls first`), {
+		hints: [
+			{ type: 'concurrently', kind: 'recreate_index', entity: ['public', 'users', 'users_name_idx'], value: false },
+		],
+	});
+	const folders = flow.folders('main');
+	const generated = folders.map((it) => flow.snapshot('main', it));
+	for (const [idx, text] of ['name desc', 'name nulls first'].entries()) {
+		const columns = [{ value: text, isExpression: true, asc: true, nullsFirst: false, opclass: null }];
+		const it = generated[idx]!;
+		const format10 = it.type === 'base'
+			? { ...it, version: '10', ddl: it.ddl.map((row) => (row.entityType === 'indexes' ? { ...row, columns } : row)) }
+			: { ...it, version: '10', deltas: it.deltas.map((delta) => ({ ...delta, set: { columns } })) };
+		flow.overwriteSnapshot('main', folders[idx]!, JSON.stringify(format10, null, 2));
+	}
+
+	expect(await flow.up('main')).toHaveLength(2);
+
+	expect(await flow.tryGenerate('main', usersWith(sql`name nulls first`))).toMatchObject({ status: 'no_changes' });
+	expect(folders.map((it) => flow.snapshot('main', it))).toStrictEqual(generated);
+});
+
+// The snapshot of a pulled database has the order of an index column only in the fields, not in the text.
+test('up keeps the order of an index column that a format 10 folder has from a database', async () => {
+	const schema = {
+		users: pgTable('users', { name: text() }, () => [index('users_name_idx').on(sql`lower(name) desc`)]),
+	};
+	const flow = createMigrationFlow();
+	await flow.generate('main', schema);
+	const [folder] = flow.folders('main');
+	const generated = flow.snapshot('main', folder!) as PostgresBaseSnapshot;
+	const columns = [{ value: 'lower(name)', isExpression: true, asc: false, nullsFirst: true, opclass: null }];
+	const ddl = generated.ddl.map((row) => (row.entityType === 'indexes' ? { ...row, columns } : row));
+	flow.overwriteSnapshot('main', folder!, JSON.stringify({ ...generated, version: '10', ddl }, null, 2));
+
+	expect(await flow.up('main')).toHaveLength(1);
+
+	const upgraded = flow.snapshot('main', folder!) as PostgresBaseSnapshot;
+	const { sqlStatements } = await ddlDiffDry(createDDL(), fromEntities(upgraded.ddl), 'default');
+	expect(sqlStatements).toContain('CREATE INDEX "users_name_idx" ON "users" (lower(name) DESC);');
+	expect(await flow.tryGenerate('main', schema)).toMatchObject({ status: 'no_changes' });
 });

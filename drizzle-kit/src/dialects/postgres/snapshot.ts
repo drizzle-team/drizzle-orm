@@ -549,7 +549,7 @@ export type PostgresSnapshotV9 =
 	| (Omit<PostgresBaseSnapshot, 'version'> & { version: '9' })
 	| (Omit<PostgresDiffSnapshot, 'version'> & { version: '9' });
 
-// Format 10 has the shape of the latest format. Format 11 changed only the strings that `upToV11` repairs.
+// Format 10 has the shape of the latest format. Format 11 changed only the values that `upToV11` repairs.
 export type PostgresSnapshotV10 =
 	| (Omit<PostgresBaseSnapshot, 'version'> & { version: '10' })
 	| (Omit<PostgresDiffSnapshot, 'version'> & { version: '10' });

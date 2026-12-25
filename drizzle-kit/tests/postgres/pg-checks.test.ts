@@ -151,7 +151,7 @@ test('alter check constraint', async (t) => {
 		'ALTER TABLE "users" DROP CONSTRAINT "some_check_name", ADD CONSTRAINT "some_check_name" CHECK ("age" > 10);',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]);
+	expect(pst).toStrictEqual(st0);
 });
 
 test('rename + alter multiple check constraints', async (t) => {
@@ -248,7 +248,7 @@ test('alter check value', async () => {
 		'ALTER TABLE "test" DROP CONSTRAINT "some_check", ADD CONSTRAINT "some_check" CHECK ("values" > 100);',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]);
+	expect(pst).toStrictEqual(st0);
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/6010

@@ -159,7 +159,7 @@ test('generated as callback: change generated constraint', async () => {
 		'ALTER TABLE "users" ADD COLUMN "gen_name" text GENERATED ALWAYS AS ("users"."name" || \'hello\') STORED;',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we don't trigger generated column recreate if definition change within push
+	expect(pst).toStrictEqual(st0);
 });
 
 // ---
@@ -304,7 +304,7 @@ test('generated as sql: change generated constraint', async () => {
 		'ALTER TABLE "users" ADD COLUMN "gen_name" text GENERATED ALWAYS AS ("users"."name" || \'hello\') STORED;',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we don't trigger generated column recreate if definition change within push
+	expect(pst).toStrictEqual(st0);
 });
 
 // ---
@@ -449,7 +449,7 @@ test('generated as string: change generated constraint', async () => {
 		'ALTER TABLE "users" ADD COLUMN "gen_name" text GENERATED ALWAYS AS ("users"."name" || \'hello\') STORED;',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we don't trigger generated column recreate if definition change within push
+	expect(pst).toStrictEqual(st0);
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/4622
@@ -504,7 +504,7 @@ test('alter generated constraint', async () => {
 	];
 
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // push ignores definition changes
+	expect(pst).toStrictEqual(st0);
 });
 
 test('a new expression of a generated column keeps the foreign key of the column', async () => {

@@ -10,6 +10,7 @@ import {
 	Enum,
 	Json,
 	Jsonb,
+	splitIndexColumn,
 	type SqlType,
 	trimDefaultValueSuffix,
 	trimTimestampPrecisionSpace,
@@ -82,12 +83,23 @@ const upToV10 = (snapshots: AnyDeltaPostgresSnapshot[]): (PostgresSnapshotV10 | 
 const upgradeType = (type: string) => trimTimestampPrecisionSpace(type.replace(/^([^,]*), /, '$1,'));
 
 // Gives a row, or the `set` of an alter delta, with the strings that the current drizzle-orm writes. drizzle-orm
-// 0.x joins the options of an index `with` by `,`, and the current drizzle-orm by `, `. A `"table".` prefix in a
-// check or an index `where` stays, because the current drizzle-orm keeps it in raw SQL.
+// 0.x joins the options of an index `with` by `,`, and the current drizzle-orm by `, `. An index column that is an
+// `sql` text such as `name desc` becomes the column and its order. A `"table".` prefix in a check or an index
+// `where` stays, because the current drizzle-orm keeps it in raw SQL.
 const upgradeStrings = <T extends Record<string, any>>(entityType: string, fields: T): T => {
 	if (entityType === 'columns' && typeof fields.type === 'string') return { ...fields, type: upgradeType(fields.type) };
-	if (entityType !== 'indexes' || typeof fields.with !== 'string') return fields;
-	return { ...fields, with: fields.with.replace(/,(?! )/g, ', ') };
+	if (entityType !== 'indexes') return fields;
+	return {
+		...fields,
+		...(typeof fields.with === 'string' && { with: fields.with.replace(/,(?! )/g, ', ') }),
+		...(Array.isArray(fields.columns) && {
+			columns: fields.columns.map((column: Index['columns'][number]) => {
+				// A column with an order or an operator class in its fields comes from a database, not from an `sql` text.
+				const isSqlText = column.isExpression && column.asc && !column.nullsFirst && !column.opclass;
+				return splitIndexColumn({ ...column, sql: isSqlText ? column.value : null }, 'default');
+			}),
+		}),
+	};
 };
 
 // Converts base and diff snapshots to format 11 and returns the converted copies, in the order of `snapshots`.
@@ -312,6 +324,7 @@ export const upToV8 = (
 							default: false,
 						}
 						: null,
+					sql: null,
 				};
 			});
 
