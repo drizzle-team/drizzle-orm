@@ -5,7 +5,7 @@ import { mockResolver } from '../../utils/mocks';
 import { diffStringArrays } from '../../utils/sequence-matcher';
 import { type Delta, delta, diff, type FieldOf, type SameSql } from '../dialect';
 import { dependencyReader } from '../grammar';
-import { entityDiffer, preserveEntityNames, sortCreateViews } from '../utils';
+import { entityDiffer, entityKey, preserveEntityNames, sortCreateViews } from '../utils';
 import type { SchemaMetadata } from '../utils';
 import { fromJson } from './convertor';
 import type { Column, DiffEntities, ForeignKey, Index, PostgresDDL, PostgresEntities, View } from './ddl';
@@ -773,6 +773,7 @@ export const ddlDiff = async (
 	}
 
 	const jsonDropRecreatedViews: typeof jsonDropViews = [];
+	const viewKey = (it: { schema: string; name: string }) => entityKey(it.schema, it.name);
 	// recreate views
 	viewsAlters.filter((it) => it.diff.definition || it.diff.materialized).forEach((entry) => {
 		const it = entry.view;
@@ -794,6 +795,17 @@ export const ddlDiff = async (
 		jsonDropRecreatedViews.push(prepareStatement('drop_view', { view: entry.diff.$left, cause: from }));
 		createViews.push(createView(it));
 	});
+
+	// The views that each view of a state reads, from the text of its definition.
+	const viewsReadIn = (ddl: PostgresDDL, reader = dependencyReader(ddl, namesOfText)) =>
+		new Map(ddl.views.list().map((it) => [viewKey(it), reader.ofView(it).views.map(viewKey)]));
+	const viewsRead = viewsReadIn(ddl2);
+	// A view is dropped before the views that it reads, which is the reverse of the order of creation.
+	const inDropOrder = (drops: typeof jsonDropViews, reads: ReturnType<typeof viewsReadIn>) => {
+		const sorted = sortCreateViews(drops, reads).reverse();
+		drops.splice(0, drops.length, ...sorted);
+	};
+	inDropOrder(jsonDropViews, viewsReadIn(ddl1));
 
 	const columnsToRecreate = columnAlters.filter((it) => it.generated && it.generated.to !== null);
 
@@ -958,7 +970,7 @@ export const ddlDiff = async (
 
 	// Topological sort
 	// dependent views must be created after their dependencies, otherwise the migration breaks
-	jsonStatements.push(...sortCreateViews(createViews, $metadata?.viewDependencies));
+	jsonStatements.push(...sortCreateViews(createViews, viewsRead));
 
 	// After every table and view: a body is only parsed at CREATE, but reads them when the procedure runs.
 	jsonStatements.push(...jsonCreateProcedures);
