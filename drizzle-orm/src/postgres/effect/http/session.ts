@@ -16,7 +16,7 @@ import type { PgTransactionConfig, PreparedQueryConfig } from '~/pg-core/session
 import type { PostgresHttpQueryResultHKT as EffectPostgresHttpQueryResultHKT } from '~/postgres/http/session.ts';
 import { buildHttpMulti } from '~/postgres/http/utils.ts';
 import type { AnyRelations } from '~/relations.ts';
-import type { Query } from '~/sql/sql.ts';
+import type { Query, SQL } from '~/sql/sql.ts';
 
 export type { EffectPostgresHttpQueryResultHKT };
 
@@ -267,32 +267,3 @@ export class EffectPostgresHttpSession<TRelations extends AnyRelations>
 		});
 	}
 }
-
-/** What a migration runs on: the session of either HTTP database, which both have these the same */
-type HttpMigrationSession = Pick<
-	EffectPostgresHttpBaseSession<AnyRelations, Client.DrizzlePostgresHttpClient>,
-	'execute' | 'objects' | 'transaction' | 'atomically'
->;
-
-/**
- * The migrator of both HTTP databases, gateway and Neon. HTTP has no interactive transactions: the statements of a
- * migration apply atomically as one batch
- *
- * @internal
- */
-export const migrateHttp = Effect.fn('migrate')(function*(
-	migrations: PgMigrationMeta[],
-	session: HttpMigrationSession,
-	config: MigrationConfig,
-) {
-	// A `MigrateError` is a typed failure too
-	const initFailure = yield* runEffectProgram<
-		void | MigratorInitFailResponse,
-		Effect.Error<ReturnType<HttpMigrationSession['atomically']>> | MigrateError,
-		never
-	>(() =>
-		migrateProgram(migrations, pgEffectMigrationRunner(session, (statements) => session.atomically(statements)), config)
-	);
-
-	if (initFailure) return yield* new MigratorInitError({ exitCode: initFailure.exitCode });
-});

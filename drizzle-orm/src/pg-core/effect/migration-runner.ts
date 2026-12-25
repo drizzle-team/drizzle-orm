@@ -1,6 +1,5 @@
 import * as Effect from 'effect/Effect';
 import type { SqlError } from 'effect/sql/SqlError';
-import type { BatchItem } from '~/batch.ts';
 import { MigratorInitError } from '~/effect-core/errors.ts';
 import type { QueryEffectHKTBase } from '~/effect-core/query-effect.ts';
 import type { MigrateError } from '~/errors.ts';
@@ -22,21 +21,9 @@ export interface PgEffectMigrationRunner<E, R> extends PGMigrationRunner {
  */
 export function pgEffectMigrationRunner<TEffectHKT extends QueryEffectHKTBase>(
 	db: PgEffectDatabase<TEffectHKT, any, any>,
-	mode: 'transaction' | 'batch' = 'transaction',
+	atomically?: PGMigrationRunner['atomically'],
 ): PgEffectMigrationRunner<TEffectHKT['error'] | SqlError, TEffectHKT['context']> {
-	const commonRunner = effectMigrationRunner(
-		db.session as EffectMigrationSession,
-		mode === 'batch'
-			? (statements) => {
-				const database = db as PgEffectDatabase<TEffectHKT, any, any> & {
-					batch(batch: [BatchItem<'pg'>, ...BatchItem<'pg'>[]]): Effect.Effect<unknown, unknown, unknown>;
-				};
-				return database.batch(
-					statements.map((s) => database.execute(s)) as unknown as [BatchItem<'pg'>, ...BatchItem<'pg'>[]],
-				);
-			}
-			: undefined,
-	);
+	const commonRunner = effectMigrationRunner(db.session as EffectMigrationSession, atomically);
 
 	return { ...commonRunner, tableSchema: { id: sql`serial` }, nextId: () => sql`default` };
 }

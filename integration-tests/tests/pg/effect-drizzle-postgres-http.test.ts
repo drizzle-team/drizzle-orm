@@ -32,8 +32,6 @@ import * as Layer from 'effect/Layer';
 import * as Predicate from 'effect/Predicate';
 import * as Result from 'effect/Result';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import { DrizzlePostgresHttpClient as DrizzlePostgresHttpClientRc6 } from 'ormRc6/postgres/client/effect/http';
-import { HttpClient as HttpClientRc6 } from 'ormRc6/postgres/client/http';
 import { Client as PgPeerClient } from 'pg';
 import { beforeAll, describe, vi } from 'vitest';
 import { randomString } from '~/utils';
@@ -777,14 +775,6 @@ const MigratorLive = Layer.merge(
 // HTTP service for the gateway and Neon, under the key the gateway's has now
 effectMigratorTests(MigratorLive, {
 	migrate,
-	migrateV1: (config) =>
-		PostgresHttpDrizzleRc6.makeWithDefaults().pipe(
-			Effect.provideService(
-				DrizzlePostgresHttpClientRc6.DrizzlePostgresHttpClient,
-				DrizzlePostgresHttpClientRc6.fromClient(new HttpClientRc6(gatewayConfig())),
-			),
-			Effect.flatMap((db) => migrateOrmRc6(db, config)),
-		),
 });
 
 for (

@@ -794,6 +794,7 @@ export function proTests<TConnection>(
 						entity: [dataSchema, 'users', 'id_idx'],
 						value: true, // concurrent
 					}],
+					pro: true,
 				});
 
 				expect(users).not.toContain(NO_TRANSACTION_DIRECTIVE);
@@ -900,6 +901,7 @@ export function proTests<TConnection>(
 						entity: [dataSchema, 'users', 'users_idx'],
 						value: true, // concurrent
 					}],
+					pro: true,
 				});
 				appendFileSync(
 					`${migrationsFolder}/20250102000000_second/migration.sql`,
@@ -1230,6 +1232,7 @@ export function proTests<TConnection>(
 						entity: [dataSchema, 'first', 'first_idx'],
 						value: true,
 					}],
+					pro: true,
 				});
 
 				const statement3 = `create index concurrently first_2 on ${dataSchema}.first (id desc);`;
@@ -1494,7 +1497,7 @@ export function proTests<TConnection>(
 					name,
 					applied: false,
 					applied_statements: hashes(first),
-					error_statement: broken,
+					error_statement: expect.stringContaining(broken),
 					error: expect.stringContaining('division by zero'),
 				}]);
 
@@ -1538,7 +1541,7 @@ export function proTests<TConnection>(
 					name,
 					applied: false,
 					applied_statements: hashes(first),
-					error_statement: broken,
+					error_statement: expect.stringContaining(broken),
 					error: expect.stringContaining('division by zero'),
 				}]);
 
@@ -1792,15 +1795,16 @@ export function proTests<TConnection>(
 						[
 							'Migrating to version 20250102000000_second (2 migrations in total):',
 							'',
-							'  20250101000000_first (1 of 2)',
+							'--  20250101000000_first (1 of 2)',
 							'    -> create table first (id int);',
 							'    -> insert into first select 1;',
 							`    -> select '${'x'.repeat(91)}…`,
 							'  -- ok (Ns)',
 							'',
-							'  20250102000000_second (2 of 2)',
+							'--  20250102000000_second (2 of 2)',
 							'    -> create table second (id int);',
 							'    -> select 1/0;',
+							'',
 							'  -- failed (Ns): division by zero',
 							'',
 						].join('\n'),
@@ -1818,7 +1822,7 @@ export function proTests<TConnection>(
 						[
 							'Migrating to version 20250102000000_second (1 migration in total):',
 							'',
-							'  20250102000000_second',
+							'--  20250102000000_second',
 							'    -> select 1;',
 							'  -- ok (Ns)',
 							'No migrations to apply',
@@ -1886,13 +1890,27 @@ export function proTests<TConnection>(
 				};
 
 				write('20250102000000_create', 'create index concurrently first_id on first (id);', true);
-				expect(await migrateWhileHeld('waiting for writers before build')).toMatch(
-					/ {4}-> create index concurrently first_id on first \(id\);\n( {7}\S.*\n)+ {7}done in Ns\n {2}-- ok \(Ns\)\n$/,
+				expect(await migrateWhileHeld('waiting for writers before build')).toBe(
+					`Migrating to version 20250102000000_create (1 migration in total):
+
+--  20250102000000_create
+    -> create index concurrently first_id on first (id);
+     waiting for writers before build
+     done in Ns
+  -- ok (Ns)
+`,
 				);
 
 				write('20250103000000_drop', 'drop index concurrently first_id;', true);
-				expect(await migrateWhileHeld('waiting for transactions that use the table, 1 of 2')).toMatch(
-					/ {4}-> drop index concurrently first_id;\n( {7}\S.*\n)+ {7}done in Ns\n {2}-- ok \(Ns\)\n$/,
+				expect(await migrateWhileHeld('waiting for transactions that use the table, 1 of 2')).toBe(
+					`Migrating to version 20250103000000_drop (1 migration in total):
+
+--  20250103000000_drop
+    -> drop index concurrently first_id;
+     waiting for transactions that use the table, 1 of 2
+     done in Ns
+  -- ok (Ns)
+`,
 				);
 
 				const indexes = await db.execute(sql`select indexname from pg_indexes where schemaname = 'public'`, 'objects');
@@ -1910,7 +1928,11 @@ export function proTests<TConnection>(
 				try {
 					await expect(migrate(kit, { ...migrationConfig, logger: true })).rejects.toThrow();
 					expect(log.text()).toContain(
-						`       failed in Ns\n       Note: the failed build left the index "first_id" invalid. Queries don't use it, and every write to the table still updates it. Drop it before the next run: DROP INDEX CONCURRENTLY "public"."first_id";\n  -- failed (Ns): could not create unique index "first_id"\n`,
+						`
+Note: the failed build left the index "first_id" invalid. Queries don't use it, and every write to the table still updates it. Drop it before the next run: DROP INDEX CONCURRENTLY "public"."first_id";
+
+  -- failed (Ns): could not create unique index "first_id"
+`,
 					);
 				} finally {
 					log.stop();

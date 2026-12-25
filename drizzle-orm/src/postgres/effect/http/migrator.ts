@@ -18,5 +18,9 @@ export function migrate<TRelations extends AnyRelations>(
 ) {
 	const migrations = readMigrationFiles(config);
 	// HTTP has no interactive transactions: statements apply atomically as one batch
-	return coreMigrate(migrations, pgEffectMigrationRunner(db, 'batch'), config);
+	return coreMigrate(
+		migrations,
+		pgEffectMigrationRunner(db, (statements) => db.session.atomically(statements)),
+		config,
+	);
 }

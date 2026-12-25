@@ -67,6 +67,7 @@ export type GenerateConfig = {
 	}[];
 	hints?: Hint[];
 	custom?: boolean;
+	pro?: boolean;
 };
 
 /** CLI of drizzle-kit 0.31. It writes the current time to the journal, so `when` is set there afterwards */
@@ -99,7 +100,7 @@ export const up = async () => {
 export const generate = async (
 	config: GenerateConfig,
 ): Promise<string> => {
-	const { name, custom, when, tables, indexes, hints } = config;
+	const { name, custom, when, tables, indexes, hints, pro } = config;
 
 	const kit = await importKit();
 
@@ -107,7 +108,7 @@ export const generate = async (
 
 	if (when) vi.setSystemTime(when);
 
-	const result = await kit.generate({ dialect: 'postgresql', schema, out: migrationsFolder, name, custom, hints })
+	const result = await kit.generate({ dialect: 'postgresql', schema, out: migrationsFolder, name, custom, hints, pro })
 		.finally(() => vi.useRealTimers());
 
 	if (!('migration_path' in result)) throw new Error(`drizzle-kit generate: ${JSON.stringify(result)}`);
