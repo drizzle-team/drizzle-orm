@@ -38,6 +38,10 @@ describe.skipIf(!process.env.COCKROACH_CONNECTION_STRING)('pull', () => {
 			)
 		);
 
+		expect(readFileSync(schemaPath, 'utf8')).toContain(
+			'\tname: string(),\n}).as(sql`SELECT id, name FROM public.users`);',
+		);
+
 		const folders = readdirSync(out, { withFileTypes: true }).filter((it) => it.isDirectory()).map((it) => it.name);
 		expect(folders).toHaveLength(1);
 		expect(JSON.parse(readFileSync(join(out, folders[0], 'snapshot.json'), 'utf8'))).toMatchObject({ type: 'base' });
