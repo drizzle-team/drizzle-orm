@@ -35,9 +35,17 @@ import {
 	varchar,
 	vector,
 } from 'drizzle-orm/pg-core';
+import { ddlToTypeScript } from 'src/dialects/postgres/typescript';
 import { DB } from 'src/utils';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
-import { diffDefault, preparePostgisTestDatabase, prepareTestDatabase, push, TestDatabase } from './mocks';
+import {
+	diffDefault,
+	diffIntrospect,
+	preparePostgisTestDatabase,
+	prepareTestDatabase,
+	push,
+	TestDatabase,
+} from './mocks';
 
 // @vitest-environment-options {"max-concurrency":1}
 
@@ -1656,6 +1664,40 @@ test('geometry + geometry arrays', async () => {
 	// expect.soft(res14).toStrictEqual([]);
 	expect.soft(res15).toStrictEqual([]);
 	expect.soft(res16).toStrictEqual([]);
+});
+
+test('introspect geometry defaults that are expressions or nested arrays', async () => {
+	const postgisDb = await preparePostgisTestDatabase();
+	try {
+		await postgisDb.db.query(`CREATE SCHEMA "geo";`);
+		await postgisDb.db.query(`CREATE TABLE "geo"."t" (
+			"literal" geometry(point) DEFAULT 'POINT(1 2)',
+			"moved" geometry(point) DEFAULT st_translate(st_geomfromtext('POINT(1 2)'), 5, 5),
+			"nested" geometry(point)[][] DEFAULT ARRAY[ARRAY['POINT(1 2)'], ARRAY['POINT(3 4)']]::geometry(point)[],
+			"casts" geometry(point)[] DEFAULT ARRAY['POINT(1 2)'::text, 'POINT(3 4)'::text]::geometry(point)[],
+			"moved_items" geometry(point)[] DEFAULT ARRAY[st_translate(st_geomfromtext('POINT(1 2)'), 5, 5)]
+		);`);
+
+		const { ddlAfterPull, pushSqlStatements, generateSqlStatements } = await diffIntrospect(
+			postgisDb.db,
+			{},
+			'geometry-defaults-expressions',
+			['geo'],
+		);
+		expect.soft(pushSqlStatements).toStrictEqual([]);
+		expect.soft(generateSqlStatements).toStrictEqual([]);
+
+		const { file } = ddlToTypeScript(ddlAfterPull, [], 'camel');
+		expect.soft(file).toContain("literal: geometry({ type: 'point' }).default([1,2])");
+		expect.soft(file).toContain('.array("[][]").default([[[1, 2]],[[3, 4]]])');
+		expect.soft(file).toMatch(/moved: .*\.default\(sql`st_translate\(/);
+		expect.soft(file).toMatch(/movedItems: .*\.default\(sql`ARRAY\[st_translate\(/);
+		// Postgres accepts the default that the file has.
+		const casts = /casts: .*\.default\(sql`(.*)`\)/.exec(file)![1];
+		await postgisDb.db.query(`ALTER TABLE "geo"."t" ALTER COLUMN "casts" SET DEFAULT ${casts};`);
+	} finally {
+		await postgisDb.close();
+	}
 });
 
 test('inet + inet arrays', async () => {
