@@ -5,11 +5,9 @@
 //
 // Importing the entry registers its transport as the default one (replication dials through it): the node transport is
 // put back after this file, as the files after it in the same process expect it.
-import { afterAll, mock } from 'bun:test';
+import { mock } from 'bun:test';
 import net from 'node:net';
 import { Duplex } from 'node:stream';
-import { registerDefaultTransport } from '../../src/connection.ts';
-import { nodeCancel, nodeTransport } from '../../src/transport-node.ts';
 import { runWireUnitTests } from '../common/unit/wire.ts';
 import { bunRunner } from '../helpers/bun-runner.ts';
 
@@ -38,7 +36,6 @@ mock.module('cloudflare:sockets', () => ({
 	},
 }));
 const cf = await import('../../src/cf.ts');
-afterAll(() => registerDefaultTransport(nodeTransport, nodeCancel));
 
 runWireUnitTests({
 	config: (port, o = {}) => ({ host: '127.0.0.1', port, ssl: false, ...o }),

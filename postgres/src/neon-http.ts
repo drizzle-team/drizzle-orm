@@ -11,7 +11,6 @@
 // Constraints (stateless HTTP): no interactive `begin(fn)` (use `batch([...])` for an atomic batch,
 // or @drizzle-team/postgres/neon-ws for interactive tx), no LISTEN/COPY/cursors, no prepared-statement reuse, no binary
 // wire format (text decode only). `$1` placeholders — same as the wire driver.
-import './buffer-polyfill.ts'; // MUST be first: installs Buffer where it's missing or lacks what the driver uses
 import { addBrand } from './brand.ts';
 import {
 	bufferRow,
@@ -31,6 +30,7 @@ import {
 import { PgError } from './errors.ts';
 import { isLazyQuery, LazyQuery } from './lazy-query.ts';
 import { SeenBytes } from './mapper.ts';
+import { installBuffer } from './mini-buffer.ts';
 import { checkIsolation, checkStatement, declaredParamOids, queryArgs, resultMode, splitArgs } from './query-args.ts';
 import type { ShapeMapper } from './shape.ts';
 import type { ParamType, ShapeSpec } from './spec.ts';
@@ -170,7 +170,9 @@ interface NeonField {
 	dataTypeID: number;
 }
 
-const FKEY = Buffer.from('"fields":'), RKEY = Buffer.from('"rows":');
+// what a response's fields and rows follow: made on first use, as Buffer may be installed only by a client
+let jsonKeys: { fields: Buffer; rows: Buffer } | undefined;
+const keys = () => (jsonKeys ??= { fields: Buffer.from('"fields":'), rows: Buffer.from('"rows":') });
 
 // Transaction control (BEGIN/COMMIT/…) throws: session state doesn't survive a stateless HTTP request, so it would
 // silently give no atomicity.
@@ -200,6 +202,7 @@ export class NeonHttpClient {
 	}
 
 	constructor(config: string | NeonHttpConfig = {}) {
+		installBuffer(); // where Buffer is missing or lacks what the driver uses
 		const c: NeonHttpConfig = typeof config === 'string' ? { url: config } : config;
 		const r = resolveUrl(c);
 		if (!r.host && !envVar('PGHOST')) {
@@ -270,6 +273,7 @@ export class NeonHttpClient {
 		mode: ResultMode,
 		shape: ShapeSpec | ShapeMapper | undefined,
 	): QueryResult<never> {
+		const { fields: FKEY, rows: RKEY } = keys();
 		const fvs = skipJsonWs(raw, raw.indexOf(FKEY) + FKEY.length);
 		let fve: number;
 		let plan: ResultPlan;

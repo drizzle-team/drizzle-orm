@@ -1,7 +1,7 @@
 // replication(): logical replication over the real auth/transport stack (TCP + SCRAM here).
 // Requires the local cluster with wal_level=logical (test/setup-pg.sh cluster, reconfigured).
 import { describe, expect, test } from 'bun:test';
-import { replicate } from '../../src/cdc.ts';
+import { replicate } from '../../src/cdc-node.ts';
 import {
 	batchTransactions,
 	Collect,
@@ -2383,7 +2383,7 @@ describe('replication() reads the connection settings it shares with queries', (
 		const transport: Transport = {
 			connect: (target, signal) => {
 				dialed.push(`${target.host}:${target.port}`);
-				return nodeTransport(target, signal);
+				return nodeTransport.connect(target, signal);
 			},
 		};
 		const seen: string[] = [];
@@ -2415,7 +2415,7 @@ describe('replication() reads the connection settings it shares with queries', (
 		const transport: Transport = {
 			connect: (target, signal) => {
 				dials++;
-				return nodeTransport(target, signal);
+				return nodeTransport.connect(target, signal);
 			},
 		};
 		const connects: string[] = [];

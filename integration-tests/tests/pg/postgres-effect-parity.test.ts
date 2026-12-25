@@ -237,6 +237,19 @@ describe.skipIf(!connectionString)('async and Effect drivers call the pool the s
 		expect(effectCalls).toStrictEqual(asyncCalls);
 	});
 
+	// https://github.com/drizzle-team/drizzle-orm/issues/6717
+	test('a transaction without settings opens with a plain begin, which takes the server default access mode', async () => {
+		const { asyncCalls, effectCalls } = await sent(
+			() => adb.transaction((tx) => tx.select().from(users)),
+			() => edb.transaction((tx) => tx.select().from(users)),
+		);
+		// `begin read write` overrides the default, which a hot standby refuses: "cannot set transaction read-write mode
+		// during recovery"
+		expect(asyncCalls).toContain('conn.execute begin');
+		expect(asyncCalls.filter((call) => call.includes('read write'))).toStrictEqual([]);
+		expect(effectCalls).toStrictEqual(asyncCalls);
+	});
+
 	test('a transaction that fails rolls back the same way', async () => {
 		const { asyncCalls, effectCalls } = await sent(
 			() =>

@@ -155,7 +155,13 @@ Vercel Edge runtime) fails to resolve the root import at build time. Use
 
 To force a transport, or when a bundler does not apply runtime conditions, import the explicit
 entry: `@drizzle-team/postgres/node`, `/cf` or `/deno`. Each exposes the same API as the root.
-`/core` has no transport at all; pass `config.transport` or `config.socket`.
+`/replication`, `/cdc` and the `/compat-*` entries pick their runtime by the same conditions.
+
+What an entry creates dials with that entry's transport: `connect`, `createPool`, `replication`,
+and `new Connection(...)` / `new Pool(...)`. No import registers a transport for the process, so
+a bundler that drops unused modules keeps it, and loading one entry changes nothing for another.
+`/core` has no transport at all; pass `config.transport` or `config.socket`. `/node` exports
+`nodeTransport`, `/cf` `cfTransport` and `/deno` `denoTransport`.
 
 ## PGlite
 

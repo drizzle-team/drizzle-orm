@@ -18,7 +18,7 @@ import {
 } from 'effect';
 import * as Reactivity from 'effect/reactivity/Reactivity';
 import * as Migrator from 'effect/sql/Migrator';
-import { SqlClient } from 'effect/sql/SqlClient';
+import { BeginTransaction, SqlClient } from 'effect/sql/SqlClient';
 import type { SqlError } from 'effect/sql/SqlError';
 import * as SqlSchema from 'effect/sql/SqlSchema';
 import * as Statement from 'effect/sql/Statement';
@@ -673,6 +673,30 @@ function tests(suite: EffectSuite): void {
 				expect(err.error.message).toMatch(/several statements is not supported/);
 			});
 
+			// https://github.com/drizzle-team/drizzle-orm/issues/6859
+			test('a statement span is named by the SpanNameGenerator the caller provides', async () => {
+				const spans: Tracer.NativeSpan[] = [];
+				const tracer = Tracer.make({
+					span(options) {
+						const s = new Tracer.NativeSpan(options);
+						spans.push(s);
+						return s;
+					},
+				});
+				await runTest(
+					Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						yield* client.query('select 1');
+						yield* client`select 2`;
+					}).pipe(
+						Effect.provideService(Statement.SpanNameGenerator, () => 'app.query'),
+						Effect.withTracer(tracer),
+					),
+				);
+				const named = (text: string) => spans.find((s) => s.attributes.get('db.query.text') === text)?.name;
+				expect([named('select 1'), named('select 2')]).toEqual(['app.query', 'app.query']);
+			});
+
 			test('each statement gets one span with the database attributes', async () => {
 				const spans: Tracer.NativeSpan[] = [];
 				const tracer = Tracer.make({
@@ -791,6 +815,7 @@ function tests(suite: EffectSuite): void {
 				expect(spans.find((s) => s.attributes.get('db.operation.name') === 'BEGIN')!.name).toBe(`BEGIN ${target}`);
 			});
 
+			// https://github.com/drizzle-team/drizzle-orm/issues/6708
 			// https://github.com/drizzle-team/drizzle-orm/issues/6709
 			test('building the layer opens no connection, the first statement does, and closing its scope ends the pool', async () => {
 				const pool = await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -819,6 +844,52 @@ function tests(suite: EffectSuite): void {
 				const err = (exit as Exit.Failure<unknown, SqlError>).cause.reasons[0] as unknown as { error: SqlError };
 				expect(err.error.reason._tag).toBe('AuthenticationError');
 				expect(err.error.reason.operation).toBe('connect');
+			});
+
+			// https://github.com/drizzle-team/drizzle-orm/issues/6760
+			test('on an exhausted pool, every call fails after acquireTimeout with a retryable ConnectionError of operation connect', async () => {
+				const got = await runTest(
+					Effect.gen(function*() {
+						const sql = yield* SqlClient;
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						const holding = yield* Deferred.make<void>();
+						const release = yield* Deferred.make<void>();
+						const holder = yield* Effect.forkChild(
+							sql.withTransaction(Effect.andThen(Deferred.succeed(holding, undefined), Deferred.await(release))),
+						);
+						yield* Deferred.await(holding);
+						const reason = (call: Effect.Effect<unknown, unknown>) =>
+							Effect.map(Effect.flip(call), (e) => {
+								const r = (e as Partial<SqlError>).reason;
+								return r
+									? { _tag: r._tag, operation: r.operation, isRetryable: r.isRetryable }
+									: { _tag: (e as SqlError)._tag };
+							});
+						const reasons = {
+							statement: yield* reason(sql`select 1`),
+							query: yield* reason(client.query('select 1')),
+							transaction: yield* reason(sql.withTransaction(sql`select 1`)),
+							batch: yield* reason(client.batch([client.query('select 1')])),
+							pipeline: yield* reason(client.pipeline([client.query('select 1')])),
+							stream: yield* reason(Stream.runCollect(client.stream('select 1'))),
+							bulkInsert: yield* reason(client.bulkInsert('t', { id: 'int4' }, [[1]])),
+						};
+						yield* Deferred.succeed(release, undefined);
+						yield* Fiber.join(holder);
+						return reasons;
+					}),
+					{ maxConnections: 1, acquireTimeout: '200 millis' },
+				);
+				const connect = { _tag: 'ConnectionError', operation: 'connect', isRetryable: true };
+				expect(got).toEqual({
+					statement: connect,
+					query: connect,
+					transaction: connect,
+					batch: connect,
+					pipeline: connect,
+					stream: connect,
+					bulkInsert: connect,
+				});
 			});
 
 			// What an `ssl` value means is the driver's logic, the same for both entry points: `true` encrypts without
@@ -1454,6 +1525,7 @@ function tests(suite: EffectSuite): void {
 		});
 	});
 
+	// https://github.com/drizzle-team/drizzle-orm/issues/6716
 	suite.describe('interrupt', () => {
 		// Interrupting a statement in the Effect entry point: the Effect ends at once, as interrupted. As in @effect/sql-pg,
 		// a statement that shares a pipelined pool connection runs to the end on the server, as a cancel could stop other
@@ -2112,6 +2184,7 @@ function tests(suite: EffectSuite): void {
 				}
 			});
 
+			// https://github.com/drizzle-team/drizzle-orm/issues/6731
 			test('afterCommit callbacks run once the transaction commits, and not when it rolls back', async () => {
 				const ran = await runTest(Effect.gen(function*() {
 					const sql = yield* SqlClient;
@@ -2244,6 +2317,17 @@ function tests(suite: EffectSuite): void {
 					return yield* client.withTransaction(settings, 'isolation level repeatable read read only');
 				}));
 				expect(got).toEqual({ isolation: 'repeatable read', readOnly: 'on', deferrable: 'off' });
+			});
+
+			// https://github.com/drizzle-team/drizzle-orm/issues/6731
+			test("a BeginTransaction the caller provides opens the transaction, as in SqlClient's own withTransaction", async () => {
+				const got = await runTest(Effect.gen(function*() {
+					const sql = yield* SqlClient;
+					return yield* sql.withTransaction(settings).pipe(
+						Effect.provideService(BeginTransaction, 'begin isolation level serializable read only'),
+					);
+				}));
+				expect(got).toEqual({ isolation: 'serializable', readOnly: 'on', deferrable: 'off' });
 			});
 
 			test('snapshot runs the transaction on an exported snapshot', async () => {

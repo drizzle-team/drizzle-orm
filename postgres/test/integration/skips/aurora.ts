@@ -319,6 +319,7 @@ export const skipTests: string[] = [
 	'pool-tx-guard > acquireTimeoutMillis: exhaustion fails loudly instead of hanging > a saturated pool times out and the message names the likely cause',
 	'pool-tx-guard > acquireTimeoutMillis: exhaustion fails loudly instead of hanging > an exclusive acquire() at max times out too, naming the checked-out connections',
 	'pool-tx-guard > acquireTimeoutMillis: exhaustion fails loudly instead of hanging > acquireTimeoutMillis: 0 waits as long as it takes',
+	'pool-tx-guard > acquireTimeoutMillis: exhaustion fails loudly instead of hanging > the timeout of an exhausted pool is a connect failure, for exclusive and shared waits alike',
 	'pool > lazy open & idle reuse > fresh pool has zeroed stats; first acquire opens exactly one backend',
 	'pool > lazy open & idle reuse > pool.query on empty pool opens one conn and releases it; second reuses it',
 	'pool > lazy open & idle reuse > pool.query releases on all paths: zero-row and erroring query',

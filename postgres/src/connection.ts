@@ -105,22 +105,9 @@ import { checkShapeWidth, ShapeWidthError } from './shape-compat.ts';
 
 type ConnState = 'idle' | 'connecting' | 'ready' | 'reconnecting' | 'closed';
 
-// The node:net/tls transport is registered here by the Node entry (@drizzle-team/postgres/node) so the core never
-// statically imports node:net/tls (which don't exist on workerd). A config.transport or config.socket
-// takes precedence over it: the cf and Deno entries and the Effect entry point dial that way.
-type TransportFactory = (cfg: NormalizedConfig, signal: AbortSignal) => Promise<Duplex>;
-type CancelFn = NonNullable<Transport['cancel']>;
-let defaultTransport: TransportFactory | null = null;
-let defaultCancel: CancelFn | null = null;
-export function registerDefaultTransport(transport: TransportFactory, cancel: CancelFn): void {
-	defaultTransport = transport;
-	defaultCancel = cancel;
-}
-/** The transport that the runtime entry registered, or null under ./core. Replication dials with it. */
-export function getDefaultTransport(): TransportFactory | null {
-	return defaultTransport;
-}
-
+// The connection dials through config.socket or config.transport. The runtime entries (@drizzle-team/postgres, /node,
+// /cf, /deno) put their own transport in the config of what they create, so the core never imports node:net/tls (which
+// don't exist on workerd), and no entry's transport reaches what another entry, or the core, creates.
 export interface NormalizedConfig {
 	host: string;
 	port: number;
@@ -997,18 +984,17 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 				() => this.failAttempt(new ConnectTimeoutError(this.cfg.connectTimeout)),
 				this.cfg.connectTimeout,
 			);
-			// One transport path for all runtimes: config.socket (WS/unix/custom), config.transport (CF/Deno/Effect)
-			// or the node:net/tls transport the Node entry registered. Each returns a connected, TLS-negotiated duplex.
+			// One transport path for all runtimes: config.socket (WS/unix/custom), or config.transport (node:net/tls, CF,
+			// Deno, Effect). Each returns a connected, TLS-negotiated duplex.
 			const ac = new AbortController();
 			this.connectAbort = ac; // failAttempt() aborts -> transport destroys its pending socket
 			const transport = this.cfg.transport;
-			const connect = transport ? transport.connect.bind(transport) : defaultTransport;
-			const factory = this.cfg.socket ?? (connect ? () => connect(this.cfg, ac.signal) : null);
+			const factory = this.cfg.socket ?? (transport ? () => transport.connect(this.cfg, ac.signal) : null);
 			if (!factory) {
 				return this.failAttempt(
 					Object.assign(
 						new Error(
-							'no transport: import from @drizzle-team/postgres/node (net/tls), or pass config.transport or config.socket',
+							'no transport: connect with @drizzle-team/postgres (or its /node, /cf or /deno entry), or pass config.transport or config.socket',
 						),
 						{ fatal: true },
 					),
@@ -1851,11 +1837,11 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		}
 	}
 
-	// Out-of-band CancelRequest through the transport's cancel, or the registered one when no transport is set.
-	// Without either, the grace timer's socket.destroy() is the fallback.
+	// Out-of-band CancelRequest through the transport's cancel. Without one, the grace timer's socket.destroy() is the
+	// fallback.
 	private sendCancelRequest(head: Task): void {
 		const key = this.backendKey;
-		const cancel = this.cfg.transport ? this.cfg.transport.cancel?.bind(this.cfg.transport) : defaultCancel;
+		const cancel = this.cfg.transport?.cancel?.bind(this.cfg.transport);
 		if (!key || !cancel) return;
 		// Two cancels in flight cannot be told apart, so the connection is not reused after the second one.
 		if (this.pendingCancel) this.isRetiring = true;

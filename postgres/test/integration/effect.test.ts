@@ -170,6 +170,7 @@ function nodeEffectLayerTests(suite: EffectSuite): void {
 		});
 
 		// https://github.com/drizzle-team/drizzle-orm/issues/6709
+		// https://github.com/drizzle-team/drizzle-orm/issues/6727
 		describe('failed rollbacks', () => {
 			// As in @effect/sql-pg: the failure that rolled the transaction back becomes a defect too, next to the ROLLBACK's
 			test("a ROLLBACK that fails is a defect, and the transaction's failure stays in the cause", async () => {

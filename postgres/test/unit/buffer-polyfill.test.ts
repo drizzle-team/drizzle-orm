@@ -1,7 +1,7 @@
 // Verifies MiniBuffer (the edge/browser Buffer polyfill) is byte-for-byte faithful to native Buffer
 // across exactly the surface the driver uses. Run under Node/Bun where BOTH exist, comparing outputs.
 import { describe, expect, test } from 'bun:test';
-import { isCompatibleBuffer, MiniBuffer } from '../../src/buffer-polyfill.ts';
+import { isCompatibleBuffer, MiniBuffer } from '../../src/mini-buffer.ts';
 
 const bytesEqual = (a: Uint8Array, b: Uint8Array) => {
 	expect([...a]).toEqual([...b]);

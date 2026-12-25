@@ -2,17 +2,13 @@
 // connection API (src/api-wire.ts), the TCP entries all of src/api.ts, and the Effect entries the parts of them their
 // statements take. An entry left out of a layer makes its users import that part from another entry, which loads
 // another runtime's transport.
-import { afterAll, describe, expect, mock, test } from 'bun:test';
+import { describe, expect, mock, test } from 'bun:test';
 import * as shared from '../../src/api-shared.ts';
 import * as wire from '../../src/api-wire.ts';
 import * as tcp from '../../src/api.ts';
-import { registerDefaultTransport } from '../../src/connection.ts';
-import { nodeCancel, nodeTransport } from '../../src/transport-node.ts';
 
 // the cf entries import it at load; only what they export is under test here
 mock.module('cloudflare:sockets', () => ({ connect: () => ({}) }));
-// the cf and deno entries register their transports as the default: the other files of this process dial with Node's
-afterAll(() => registerDefaultTransport(nodeTransport, nodeCancel));
 
 const entries = {
 	index: () => import('../../src/index.ts'),
@@ -77,8 +73,11 @@ describe('entry exports', () => {
 	for (const entry of [...STATELESS, ...WIRE]) {
 		test(`${entry} exports its client factories and the lazy query`, async () => {
 			const mod = (await entries[entry]()) as Record<string, unknown>;
-			// a stateless client holds no connection or pool: its one factory is `client`
-			const factories = STATELESS.includes(entry) ? ['client'] : ['connect', 'createPool'];
+			// a stateless client holds no connection or pool: its one factory is `client`. A wire entry's Connection and
+			// Pool construct as its connect and createPool create, and a TCP entry's replication dials with its transport.
+			const factories = STATELESS.includes(entry)
+				? ['client']
+				: ['connect', 'createPool', 'Connection', 'Pool', ...(TCP.includes(entry) ? ['replication'] : [])];
 			expect(factories.filter((name) => typeof mod[name] !== 'function')).toEqual([]);
 			expect(mod.LazyQuery).toBe(wire.LazyQuery);
 		});

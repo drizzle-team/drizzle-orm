@@ -193,6 +193,7 @@ export const skipTests: string[] = [
 	'pool-tx-guard > acquireTimeoutMillis: exhaustion fails loudly instead of hanging > a saturated pool times out and the message names the likely cause',
 	'pool-tx-guard > acquireTimeoutMillis: exhaustion fails loudly instead of hanging > an exclusive acquire() at max times out too, naming the checked-out connections',
 	'pool-tx-guard > acquireTimeoutMillis: exhaustion fails loudly instead of hanging > acquireTimeoutMillis: 0 waits as long as it takes',
+	'pool-tx-guard > acquireTimeoutMillis: exhaustion fails loudly instead of hanging > the timeout of an exhausted pool is a connect failure, for exclusive and shared waits alike',
 	'pool > pipelined pool > a BEGIN sent through pool.query runs on the shared connection, and the pool rolls it back at check-in',
 	'snapshot-query > query with { snapshot } > sees the exported snapshot, not current data; limit/params work',
 	'snapshot-query > query with { snapshot } > works through pool.query / pool.execute',

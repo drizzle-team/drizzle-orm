@@ -1,14 +1,13 @@
 // The constructors of the entries take a config the same way and fail on one the same way: a wire entry's `connect()`
 // rejects, never throws, its `createPool()` and a stateless entry's `client()` throw at once, and the Effect `make` of an
 // entry fails with what its own constructor throws. These tests need no server: nothing connects or sends.
-import { afterAll, describe, expect, mock, test } from 'bun:test';
+import { describe, expect, mock, test } from 'bun:test';
 import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Reactivity from 'effect/reactivity/Reactivity';
 import * as Redacted from 'effect/Redacted';
 import { client as aurora } from '../../src/aurora.ts';
-import { registerDefaultTransport } from '../../src/connection.ts';
 import * as Core from '../../src/core.ts';
 import * as Deno from '../../src/deno.ts';
 import * as EffectDeno from '../../src/effect/deno-client.ts';
@@ -24,14 +23,11 @@ import * as Node from '../../src/index.ts';
 import { client as neonHttp, NeonHttpClient } from '../../src/neon-http.ts';
 import * as NeonWs from '../../src/neon-ws.ts';
 import * as Pglite from '../../src/pglite.ts';
-import { nodeCancel, nodeTransport } from '../../src/transport-node.ts';
 
 // the cf entries import it at load; nothing here dials
 mock.module('cloudflare:sockets', () => ({ connect: () => ({}) }));
 const Cf = await import('../../src/cf.ts');
 const EffectCf = await import('../../src/effect/cf-client.ts');
-// the cf and deno entries register their transports as the default: the other files of this process dial with Node's
-afterAll(() => registerDefaultTransport(nodeTransport, nodeCancel));
 
 const URL_ = 'postgres://app:secret@db.example.test:6543/appdb';
 const BOTH = /`url` and `connectionString` name the same setting/;
@@ -112,6 +108,7 @@ describe('wire entry constructors', () => {
 		expect(await failure(EffectPglite.make(PG, { options: '-c statement_timeout=5s' }))).toMatch(PGLITE_TIMEOUT);
 	});
 
+	// https://github.com/drizzle-team/drizzle-orm/issues/6760
 	test('the Effect config takes every pool setting, durations as Duration', () => {
 		const plugins = [{ name: 'p' }];
 		expect(toPoolConfig({

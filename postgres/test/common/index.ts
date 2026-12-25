@@ -9,6 +9,7 @@ import {
 	CollectNullable,
 	type Connection,
 	defineType,
+	isConnectFailed,
 	Json,
 	JsonArray,
 	Jsonb,
@@ -5372,6 +5373,31 @@ function tests(suite: Suite): void {
 					pool.release(held);
 					const again = await pool.acquire(); // the slot is still usable
 					pool.release(again);
+				} finally {
+					await pool.end();
+				}
+			}, TEST_TIMEOUT);
+
+			// https://github.com/drizzle-team/drizzle-orm/issues/6760
+			test('the timeout of an exhausted pool is a connect failure, for exclusive and shared waits alike', async () => {
+				const pool = testPool({ max: 1, acquireTimeoutMillis: 200 });
+				try {
+					const held = await pool.acquire();
+					try {
+						const errors = [
+							await caught(() => pool.acquire()),
+							await caught(() => pool.query('select 1')),
+							await caught(() => pool.transaction((tx) => tx.query('select 1'))),
+							await caught(() => pool.pipeline([pool.query('select 1')])),
+						];
+						// none of them ran, so each can be retried
+						expect(
+							errors.map((e) => [String((e as Error).message).match(/acquire timed out/)?.[0], isConnectFailed(e)]),
+						)
+							.toEqual(errors.map(() => ['acquire timed out', true]));
+					} finally {
+						pool.release(held);
+					}
 				} finally {
 					await pool.end();
 				}

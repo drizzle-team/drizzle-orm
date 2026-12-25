@@ -6,9 +6,12 @@
 // (node:stream + node:crypto come from Deno's Node-compat layer.)
 import type { Duplex } from 'node:stream';
 import type * as tls from 'node:tls';
-import { registerDefaultTransport } from './connection.ts';
-import { connect as coreConnect, type Connection, createPool as corePool, type Pool } from './core.ts';
-import type { ConnectConfig, PoolConfig, Transport, TransportTarget } from './types.ts';
+import { Connection as CoreConnection } from './connection.ts';
+import { connect as coreConnect, createPool as corePool } from './core.ts';
+import { Pool as CorePool, type PoolKind } from './pool.ts';
+import { replication as coreReplication, type ReplicationConfig, type ReplicationConnection } from './replication.ts';
+import { constructWith, withTransport } from './transport.ts';
+import type { ConnectConfig, ConnectionTypeConfig, PoolConfig, Transport, TransportTarget } from './types.ts';
 import { refuseChannelBinding } from './url.ts';
 import { duplexFromWeb, negotiateSslRequest, sendCancelRequest } from './webstream.ts';
 
@@ -54,8 +57,6 @@ export const denoTransport = {
 		}
 	},
 } satisfies Transport;
-// Replication dials only through the registered transport.
-registerDefaultTransport(denoTransport.connect, denoTransport.cancel);
 
 // ssl.ca as Deno's caCerts (PEM strings). Accepts the node shapes: one PEM, a Buffer, or an array.
 function certList(ca: unknown): string[] | undefined {
@@ -98,12 +99,30 @@ function refuseSsl(ssl: ConnectConfig['ssl'], entry: string): void {
 /** Open and authenticate a single connection over Deno (Deno.connect). Accepts a config or a `postgres://…` connection
  *  string. */
 export async function connect(config: string | DenoConnectConfig = {}): Promise<Connection<{ pooled: false }>> {
-	const c: ConnectConfig = typeof config === 'string' ? { url: config } : config;
-	return coreConnect({ ...refuseChannelBinding(c, 'deno', NO_BINDING), transport: denoTransport });
+	return coreConnect(withTransportOf(config));
 }
 /** Create a lazy connection pool over Deno (Deno.connect). Accepts a config or a `postgres://…` connection string. */
 export function createPool(config: string | DenoPoolConfig = {}): Pool {
-	const c: PoolConfig = typeof config === 'string' ? { url: config } : config;
-	return corePool({ ...refuseChannelBinding(c, 'deno', NO_BINDING), transport: denoTransport });
+	return corePool(withTransportOf(config));
 }
-export * from './api.ts'; // the rest of the public API (everything but connect/createPool)
+/** Open a replication connection over Deno (Deno.connect). Accepts a config or a `postgres://…` connection string. */
+export function replication(config: string | ReplicationConfig = {}): Promise<ReplicationConnection> {
+	return coreReplication(withTransport(config, denoTransport));
+}
+// the config of what this entry creates: its transport, and no channel binding, which it can't do
+function withTransportOf<C extends ConnectConfig>(config: string | C): C {
+	const c = (typeof config === 'string' ? { url: config } : config) as C;
+	return { ...refuseChannelBinding(c, 'deno', NO_BINDING), transport: denoTransport };
+}
+/** A connection that dials through Deno.connect, as connect()'s does. Like the driver's Connection, it takes
+ *  no connection string */
+export const Connection: typeof CoreConnection = constructWith(
+	CoreConnection,
+	(c: ConnectConfig | string) => typeof c === 'string' ? c : withTransportOf(c),
+);
+export type Connection<Config extends ConnectionTypeConfig = ConnectionTypeConfig> = CoreConnection<Config>;
+/** A pool that dials through Deno.connect, as createPool()'s does */
+export const Pool: typeof CorePool = constructWith(CorePool, withTransportOf);
+// oxlint-disable-next-line typescript/no-empty-object-type -- `{}`: a server, as Pool's default
+export type Pool<Kind extends PoolKind = {}> = CorePool<Kind>;
+export * from './api.ts'; // the rest of the public API

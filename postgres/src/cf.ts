@@ -6,9 +6,12 @@
 // plaintext SSLRequest -> 'S' -> startTls() (Postgres has no implicit TLS; see negotiateSslRequest).
 import { connect as cfConnect } from 'cloudflare:sockets';
 import type { Duplex } from 'node:stream';
-import { registerDefaultTransport } from './connection.ts';
-import { connect as coreConnect, type Connection, createPool as corePool, type Pool } from './core.ts';
-import type { ConnectConfig, PoolConfig, Transport, TransportTarget } from './types.ts';
+import { Connection as CoreConnection } from './connection.ts';
+import { connect as coreConnect, createPool as corePool } from './core.ts';
+import { Pool as CorePool, type PoolKind } from './pool.ts';
+import { replication as coreReplication, type ReplicationConfig, type ReplicationConnection } from './replication.ts';
+import { constructWith, withTransport } from './transport.ts';
+import type { ConnectConfig, ConnectionTypeConfig, PoolConfig, Transport, TransportTarget } from './types.ts';
 import { refuseChannelBinding } from './url.ts';
 import { duplexFromWeb, negotiateSslRequest, sendCancelRequest } from './webstream.ts';
 export { negotiateSslRequest };
@@ -67,8 +70,6 @@ export const cfTransport = {
 		}
 	},
 } satisfies Transport;
-// Replication dials only through the registered transport.
-registerDefaultTransport(cfTransport.connect, cfTransport.cancel);
 
 const NO_BINDING =
 	'the cloudflare:sockets Socket in workerd exposes no certificate API (only close/closed/opened/readable/startTls/writable)';
@@ -91,12 +92,30 @@ function refuseTarget(c: Pick<ConnectConfig, 'path' | 'ssl'>): void {
 /** Open and authenticate a single connection over Cloudflare Workers (cloudflare:sockets). Accepts a config or a `postgres://…` connection
  *  string. */
 export async function connect(config: string | CfConnectConfig = {}): Promise<Connection<{ pooled: false }>> {
-	const c: ConnectConfig = typeof config === 'string' ? { url: config } : config;
-	return coreConnect({ ...refuseChannelBinding(c, 'cf', NO_BINDING), transport: cfTransport });
+	return coreConnect(withTransportOf(config));
 }
 /** Create a lazy connection pool over Cloudflare Workers (cloudflare:sockets). Accepts a config or a `postgres://…` connection string. */
 export function createPool(config: string | CfPoolConfig = {}): Pool {
-	const c: PoolConfig = typeof config === 'string' ? { url: config } : config;
-	return corePool({ ...refuseChannelBinding(c, 'cf', NO_BINDING), transport: cfTransport });
+	return corePool(withTransportOf(config));
 }
-export * from './api.ts'; // the rest of the public API (everything but connect/createPool)
+/** Open a replication connection over Cloudflare Workers (cloudflare:sockets). Accepts a config or a `postgres://…` connection string. */
+export function replication(config: string | ReplicationConfig = {}): Promise<ReplicationConnection> {
+	return coreReplication(withTransport(config, cfTransport));
+}
+// the config of what this entry creates: its transport, and no channel binding, which it can't do
+function withTransportOf<C extends ConnectConfig>(config: string | C): C {
+	const c = (typeof config === 'string' ? { url: config } : config) as C;
+	return { ...refuseChannelBinding(c, 'cf', NO_BINDING), transport: cfTransport };
+}
+/** A connection that dials through cloudflare:sockets, as connect()'s does. Like the driver's Connection, it takes
+ *  no connection string */
+export const Connection: typeof CoreConnection = constructWith(
+	CoreConnection,
+	(c: ConnectConfig | string) => typeof c === 'string' ? c : withTransportOf(c),
+);
+export type Connection<Config extends ConnectionTypeConfig = ConnectionTypeConfig> = CoreConnection<Config>;
+/** A pool that dials through cloudflare:sockets, as createPool()'s does */
+export const Pool: typeof CorePool = constructWith(CorePool, withTransportOf);
+// oxlint-disable-next-line typescript/no-empty-object-type -- `{}`: a server, as Pool's default
+export type Pool<Kind extends PoolKind = {}> = CorePool<Kind>;
+export * from './api.ts'; // the rest of the public API

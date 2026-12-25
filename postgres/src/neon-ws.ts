@@ -11,9 +11,12 @@
 // and src/auth.ts already does plain SCRAM). Defaults mirror @neondatabase/serverless: proxy address
 // `host => `${host}/v2``, `wss://`.
 import { Duplex } from 'node:stream';
-import { NEON_PROXY } from './connection.ts';
-import { connect as coreConnect, type Connection, createPool as corePool, type Pool } from './core.ts';
-import type { ConnectConfig, PoolConfig } from './types.ts';
+import { Connection as CoreConnection, NEON_PROXY } from './connection.ts';
+import { connect as coreConnect, createPool as corePool } from './core.ts';
+import { Pool as CorePool, type PoolKind } from './pool.ts';
+import { W } from './protocol.ts';
+import { constructWith } from './transport.ts';
+import type { ConnectConfig, ConnectionTypeConfig, PoolConfig, Transport } from './types.ts';
 import { hostPortOf, relaxChannelBinding, resolveUrl } from './url.ts';
 
 // Minimal structural type for a WHATWG WebSocket — the global on Node ≥22, Bun, Deno, Cloudflare Workers
@@ -48,11 +51,40 @@ export type NeonPoolConfig = Omit<PoolConfig, NeonOwned> & NeonWsExtra;
 /** The config for the core entry: the WebSocket settings go to the socket factory, not to the driver. */
 function toCore<C extends NeonConnectConfig>(c: C) {
 	const { webSocketConstructor: _, wsProxy: __, secure: ___, ...rest } = c;
+	const open = neonSocket(c);
+	// the socket dials; a CancelRequest goes to the proxy over a WebSocket of its own
+	const transport: Transport = {
+		connect: () => open(),
+		cancel: (target, key, isQueryRunning) => cancelOver(open, target.connectTimeout, key, isQueryRunning),
+	};
 	return {
 		...relaxChannelBinding(rest),
 		ssl: false,
-		socket: Object.assign(neonSocket(c), { [NEON_PROXY]: true }),
+		socket: Object.assign(open, { [NEON_PROXY]: true }),
+		transport,
 	};
+}
+
+/** Sends a CancelRequest on a fresh WebSocket, while the query still runs. Resolves once the proxy closes it. */
+async function cancelOver(
+	open: () => Promise<Duplex>,
+	timeout: number,
+	key: { pid: number; secret: number },
+	isQueryRunning: () => boolean,
+): Promise<void> {
+	if (!isQueryRunning()) return;
+	const socket = await open();
+	await new Promise<void>((resolve, reject) => {
+		const timer = setTimeout(() => socket.destroy(new Error('cancel request timed out')), timeout);
+		socket.on('error', reject);
+		socket.on('close', () => {
+			clearTimeout(timer);
+			resolve(); // after an 'error', the promise is already rejected
+		});
+		if (!isQueryRunning()) return void socket.destroy();
+		socket.write(W.cancelRequest(key.pid, key.secret));
+		socket.resume(); // the proxy sends nothing back
+	});
 }
 
 // The actionable text a WebSocket error carries. The `ws` package's ErrorEvent puts the real cause on
@@ -199,5 +231,19 @@ export function createPool(config: string | NeonPoolConfig = {}): Pool {
 
 // what every wire entry exports, and the connection-string parser `url` takes; not replication, which needs a
 // startup parameter Neon's proxy drops, nor the socket and TLS types this entry sets itself
+/** A connection that dials over Neon's WebSocket proxy, as connect()'s does. Like the driver's
+ *  Connection, it takes no connection string */
+export const Connection: typeof CoreConnection = constructWith(
+	CoreConnection,
+	(c: NeonConnectConfig | string) => typeof c === 'string' ? c : toCore(c),
+);
+export type Connection<Config extends ConnectionTypeConfig = ConnectionTypeConfig> = CoreConnection<Config>;
+/** A pool that dials over Neon's WebSocket proxy, as createPool()'s does */
+export const Pool: typeof CorePool = constructWith(
+	CorePool,
+	(c: string | NeonPoolConfig) => toCore(typeof c === 'string' ? { url: c } : c),
+);
+// oxlint-disable-next-line typescript/no-empty-object-type -- `{}`: a server, as Pool's default
+export type Pool<Kind extends PoolKind = {}> = CorePool<Kind>;
 export * from './api-wire.ts';
 export { parseConnectionString } from './url.ts';

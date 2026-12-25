@@ -21,7 +21,6 @@
 // (1 MiB response cap), no COPY/LISTEN — Data API limitations. Array params: the Data API rejects native
 // arrayValue parameters, so a raw JS array is sent as a PG '{…}' literal string. Array RESULTS arrive as
 // typed arrayValue lists, NULL elements as JSON nulls.
-import './buffer-polyfill.ts'; // MUST be first: installs Buffer where it's missing or lacks what the driver uses
 import { addBrand } from './brand.ts';
 import {
 	bufferRow,
@@ -42,6 +41,7 @@ import {
 } from './encode.ts';
 import { dataApiErrorFields, markRollbackFailed, PgError, rollbackError } from './errors.ts';
 import { LazyQuery } from './lazy-query.ts';
+import { installBuffer } from './mini-buffer.ts';
 import {
 	checkStatement,
 	declaredParamOids,
@@ -200,6 +200,7 @@ export class AuroraClient {
 	}
 
 	constructor(config: AuroraConfig) {
+		installBuffer(); // where Buffer is missing or lacks what the driver uses
 		if (!config.resourceArn || !config.secretArn) {
 			throw new Error('@drizzle-team/postgres/aurora: resourceArn and secretArn are required');
 		}

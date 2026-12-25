@@ -373,8 +373,10 @@ export class Pool<Kind extends PoolKind = {}> {
 				const i = this.waiters.indexOf(w);
 				if (i >= 0) this.waiters.splice(i, 1);
 				reject(
-					new Error(
-						`@drizzle/postgres: pool acquire timed out after ${this.acquireMs}ms — all ${this.max} connection(s) are checked out.${this.stuckHint()}`,
+					markConnectFailed(
+						new Error(
+							`@drizzle/postgres: pool acquire timed out after ${this.acquireMs}ms — all ${this.max} connection(s) are checked out.${this.stuckHint()}`,
+						),
 					),
 				);
 			}, this.acquireMs); // never let a pending acquire keep the process alive (pg-pool does the same); workerd's
@@ -801,8 +803,10 @@ export class Pool<Kind extends PoolKind = {}> {
 		if (this.acquireMs > 0) {
 			to = setTimeout(() =>
 				leave(
-					new Error(
-						`@drizzle/postgres: pool acquire timed out after ${this.acquireMs}ms — all ${this.max} connection(s) are checked out.${this.stuckHint()}`,
+					markConnectFailed(
+						new Error(
+							`@drizzle/postgres: pool acquire timed out after ${this.acquireMs}ms — all ${this.max} connection(s) are checked out.${this.stuckHint()}`,
+						),
 					),
 				), this.acquireMs);
 			(to as { unref?: () => void }).unref?.();

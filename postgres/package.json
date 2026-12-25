@@ -32,6 +32,9 @@
 	"main": "./dist/index.js",
 	"module": "./dist/index.js",
 	"types": "./dist/index.d.ts",
+	"sideEffects": [
+		"./dist/buffer-polyfill.js"
+	],
 	"exports": {
 		".": {
 			"types": "./dist/index.d.ts",
@@ -58,11 +61,17 @@
 		},
 		"./replication": {
 			"types": "./dist/replication.d.ts",
-			"default": "./dist/replication.js"
+			"workerd": "./dist/replication-cf.js",
+			"deno": "./dist/replication-deno.js",
+			"bun": "./dist/replication-node.js",
+			"node": "./dist/replication-node.js"
 		},
 		"./cdc": {
 			"types": "./dist/cdc.d.ts",
-			"default": "./dist/cdc.js"
+			"workerd": "./dist/cdc-cf.js",
+			"deno": "./dist/cdc-deno.js",
+			"bun": "./dist/cdc-node.js",
+			"node": "./dist/cdc-node.js"
 		},
 		"./neon-ws": {
 			"types": "./dist/neon-ws.d.ts",

@@ -31,7 +31,7 @@
 import { addBrand } from './brand.ts';
 import { connect as coreConnect, type Connection, createPool as corePool, type Pool } from './core.ts';
 import { quoteLiteral } from './encode.ts';
-import type { ConnectConfig, PoolConfig, PostgresSocket, Transport } from './types.ts';
+import type { ConnectConfig, PoolConfig, PostgresSocket } from './types.ts';
 
 /** The part of a PGlite instance this entry uses (PGlite 0.3 and later). */
 export interface PGliteLike {
@@ -596,12 +596,6 @@ export function pgliteSocket(pg: PGliteLike): () => Promise<PostgresSocket> {
 	};
 }
 
-// No cancel: without one the driver falls back to closing the socket. Without this transport it would use the
-// process-wide one and dial a real server on localhost with PGlite's backend key.
-const NO_TRANSPORT: Transport = {
-	connect: () => Promise.reject(new Error('@drizzle-team/postgres/pglite: connections go through the PGlite socket')),
-};
-
 function pgliteConfig<C extends PGliteConnectConfig>(pg: PGliteLike, config: C): ConnectConfig {
 	const { statementTimeout, idleInTransactionSessionTimeout, options } = config as ConnectConfig;
 	checkTimeouts([
@@ -614,7 +608,6 @@ function pgliteConfig<C extends PGliteConnectConfig>(pg: PGliteLike, config: C):
 		database: 'postgres',
 		...config,
 		socket: pgliteSocket(pg),
-		transport: NO_TRANSPORT,
 		reconnect: false,
 	} as ConnectConfig;
 }
@@ -638,4 +631,7 @@ addBrand(PGliteSocket, 'PGliteSocket');
 
 // what every wire entry exports; not replication, connection strings, or the socket and TLS types: PGlite runs in
 // process, with none of them
+// `new` on them needs a `socket`: connect and createPool give the PGlite one
 export * from './api-wire.ts';
+export { Connection } from './connection.ts';
+export { Pool } from './pool.ts';

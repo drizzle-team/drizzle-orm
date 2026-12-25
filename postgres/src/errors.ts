@@ -145,9 +145,9 @@ export function markConnectFailed<E>(error: E): E {
 	return error;
 }
 
-/** Whether a query failed because no connection could be opened for it, so it never ran and can be retried: a
- *  refused or timed-out connect, a failed TLS or authentication handshake, or a pool that gave up waiting for the
- *  database to come back. */
+/** Whether a query failed because no connection could be opened or handed out for it, so it never ran and can be
+ *  retried: a refused or timed-out connect, a failed TLS or authentication handshake, a pool that gave up waiting for
+ *  the database to come back, or one whose connections all stayed checked out for `acquireTimeoutMillis`. */
 export function isConnectFailed(error: unknown): boolean {
 	return typeof error === 'object' && error !== null && CONNECT_FAILED in error;
 }

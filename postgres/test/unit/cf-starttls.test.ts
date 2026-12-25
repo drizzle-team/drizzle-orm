@@ -54,7 +54,7 @@ test('the node transport refuses to run on workerd with a pointed error (root-en
 	Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Cloudflare-Workers' }, configurable: true });
 	try {
 		const { nodeTransport } = await import('../../src/transport-node.ts');
-		await expect(nodeTransport({} as never, new AbortController().signal)).rejects.toThrow(
+		await expect(nodeTransport.connect({} as never, new AbortController().signal)).rejects.toThrow(
 			/cannot run on Cloudflare Workers — import from '@drizzle-team\/postgres\/cf'/,
 		);
 	} finally {

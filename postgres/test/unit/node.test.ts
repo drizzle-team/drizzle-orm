@@ -26,7 +26,7 @@ runWireUnitTests({
 			test('dials the IP address of the session, not the host name', async () => {
 				await withMock(async (m) => {
 					const transport: Transport = {
-						connect: (target, signal) => nodeTransport({ ...target, host: '127.0.0.1' }, signal),
+						connect: (target, signal) => nodeTransport.connect({ ...target, host: '127.0.0.1' }, signal),
 						cancel: nodeCancel,
 					};
 					const pool = createPool(at(m, { max: 1, host: 'db.invalid', transport }));
@@ -76,7 +76,7 @@ runWireUnitTests({
 					});
 					// The real cancel waits until the query has ended. A real network cannot be timed that precisely.
 					const transport: Transport = {
-						connect: nodeTransport,
+						connect: nodeTransport.connect,
 						cancel: async (target, key, isQueryRunning) => {
 							await isCancelHeld;
 							await nodeCancel(target, key, isQueryRunning);

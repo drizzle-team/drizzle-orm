@@ -13,12 +13,12 @@
 // This entry's common fate is Response.json(rows) in a Worker, where BigInt throws — set
 // `int8: 'string'` (lossless and JSON-serialisable) or `'number'` (lossy) for that; per-column
 // shape targets always win over both.
-import './buffer-polyfill.ts'; // MUST be first: installs Buffer where it's missing or lacks what the driver uses
 import { addBrand } from './brand.ts';
 import { decodeRow } from './decode.ts';
 import { encodeJsonParams, setTransactionSnapshotSql } from './encode.ts';
 import { parseErrorFields, PgError } from './errors.ts';
 import { isLazyQuery, LazyQuery } from './lazy-query.ts';
+import { installBuffer } from './mini-buffer.ts';
 import { parseCommandComplete, Parser, type RawMessage } from './protocol.ts';
 import { checkIsolation, checkStatement, declaredParamOids, queryArgs, resultMode, splitArgs } from './query-args.ts';
 import type { ShapeMapper } from './shape.ts';
@@ -159,6 +159,7 @@ export class HttpClient {
 	}
 
 	constructor(config: HttpConfig) {
+		installBuffer(); // where Buffer is missing or lacks what the driver uses
 		if (!config.url) {
 			throw new Error('@drizzle-team/postgres/http: config.url (the gateway /query endpoint) is required');
 		}

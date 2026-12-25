@@ -10,7 +10,7 @@
 import type { Duplex } from 'node:stream';
 import { md5Password, parseSaslMechanisms, peerCertDer, type Scram, scramForChannel } from './auth.ts';
 import { addBrand } from './brand.ts';
-import { getDefaultTransport, type NormalizedConfig, styleStartupParams, viaNeonProxy } from './connection.ts';
+import { type NormalizedConfig, styleStartupParams, viaNeonProxy } from './connection.ts';
 import {
 	buildDecoders,
 	type CellDecoder,
@@ -477,10 +477,10 @@ export class ReplicationConnection {
 
 	async connect(): Promise<void> {
 		const own = this.cfg.transport;
-		const transport = this.cfg.socket ? null : own ? own.connect.bind(own) : getDefaultTransport();
+		const transport = this.cfg.socket ? null : own ? own.connect.bind(own) : null;
 		if (!this.cfg.socket && !transport) {
 			throw new Error(
-				'@drizzle/postgres: no transport — import Drizzle Postgres (node), or pass config.transport or config.socket',
+				'@drizzle/postgres: no transport — use replication() of @drizzle-team/postgres (or its /node, /cf or /deno entry), or pass config.transport or config.socket',
 			);
 		}
 		const ac = new AbortController();

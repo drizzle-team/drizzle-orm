@@ -282,8 +282,9 @@ export interface ConnectConfig extends DecodeConfig {
 	 *  node's own TLSSocket already does, so `tls.connect({ socket })` works as-is.
 	 *  Without one of those, binding is impossible and `'require'` is refused at auth. */
 	socket?: () => PostgresSocket | Promise<PostgresSocket>;
-	/** Dials and cancels with this transport instead of the one that the Node entry registers for the
-	 *  whole process. A `socket` still takes precedence for dialing. */
+	/** Dials and cancels with this transport instead of the runtime entry's own (`@drizzle-team/postgres`, `/node`,
+	 *  `/cf`, `/deno`). `/core` has none, so its connections need this or a `socket`. A `socket` still takes
+	 *  precedence for dialing. */
 	transport?: Transport;
 	/** Telemetry/observability plugins (e.g. otel()/sentry() from '@drizzle-team/postgres/telemetry'). They subscribe
 	 *  to query + connection lifecycle hooks; enabling any plugin turns on per-query timing capture. */

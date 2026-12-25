@@ -1,8 +1,8 @@
 // The entries that run without Node compatibility — http, neon-http, aurora — must work where the global Buffer is
 // missing (Vercel Edge, browsers) and where it's a shim without the surface the driver uses (a partial polyfill a
-// bundler injected): buffer-polyfill installs MiniBuffer in both cases, and leaves a full Buffer alone.
-// Module-EVAL-time Buffer touches (decode.ts feature probes, encode.ts COPY_SIG) are guarded, as bundlers may
-// reorder imports so the polyfill installs after those modules evaluate.
+// bundler injected): creating a client installs MiniBuffer in both cases, and leaves a full Buffer alone. Loading the
+// entry installs nothing and needs no Buffer, so a bundler that drops modules without used exports keeps it working.
+// https://github.com/drizzle-team/drizzle-orm/issues/6715
 //
 // Each entry runs one script in a subprocess under three globals: the native Buffer, none, and a shim. The script
 // sends a query with a bytea param to a canned response and prints the request body and the decoded rows. Without
@@ -37,10 +37,13 @@ const SHOW = `
 
 function run(setup: string, entry: string, script: string): { out: unknown; err: string } {
 	const code = `${setup}
+		const usable = () => typeof globalThis.Buffer?.prototype?.readInt32BE === 'function'
+		const before = usable()
 		const m = await import(${JSON.stringify(`${SRC}/${entry}.ts`)})
-		if (typeof globalThis.Buffer?.prototype?.readInt32BE !== 'function') throw new Error('no usable Buffer installed')
+		if (usable() !== before) throw new Error('loading the entry installed a Buffer')
 		${SHOW}
-		${script}`;
+		${script}
+		if (!usable()) throw new Error('no usable Buffer installed')`;
 	const proc = Bun.spawnSync(['bun', '-e', code]);
 	const err = proc.stderr.toString();
 	if (proc.exitCode !== 0) throw new Error(`exit ${proc.exitCode}: ${err}`);
@@ -144,10 +147,27 @@ bufferless('aurora', () => `
 
 // The Effect entries reach the same modules through their own import order
 describe('the Effect entries of http, neon-http, aurora without a usable global Buffer', () => {
-	for (const entry of ['effect/http', 'effect/neon-http', 'effect/aurora']) {
+	const MAKE = {
+		'effect/http': `m.DrizzlePostgresHttpClient.make({ url: 'https://gw.example/query' })`,
+		'effect/neon-http':
+			`m.DrizzlePostgresNeonHttpClient.make({ url: Redacted.make('postgres://u:p@ep-x.region.aws.neon.tech/db') })`,
+		'effect/aurora': `m.DrizzleAuroraClient.make({
+			resourceArn: 'arn:aws:rds:eu-central-1:123456789012:cluster:c',
+			secretArn: 'arn:aws:secretsmanager:eu-central-1:123456789012:secret:s',
+			credentials: { accessKeyId: 'AKID', secretAccessKey: Redacted.make('SECRET') },
+		})`,
+	};
+	for (const [entry, make] of Object.entries(MAKE)) {
 		for (const setup of ['none', 'shim'] as const) {
-			test(`${entry}, ${setup}: imports, and MiniBuffer installs`, () => {
-				const { out, err } = run(SETUPS[setup], entry, `console.log(show(globalThis.Buffer.name))`);
+			test(`${entry}, ${setup}: imports, and making a client installs MiniBuffer`, () => {
+				const { out, err } = run(
+					SETUPS[setup],
+					entry,
+					`const { Effect, Redacted } = await import('effect')
+					const Reactivity = await import('effect/reactivity/Reactivity')
+					await Effect.runPromise(Effect.scoped(${make}).pipe(Effect.provide(Reactivity.layer)))
+					console.log(show(globalThis.Buffer.name))`,
+				);
 				expect(err.includes('ReferenceError')).toBe(false);
 				expect(out).toBe('MiniBuffer');
 			}, TEST_TIMEOUT);
