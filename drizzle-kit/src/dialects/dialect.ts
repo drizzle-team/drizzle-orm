@@ -18,7 +18,7 @@ type ObjectField = { [field: string]: Field };
 type ObjectArrayField = readonly [ObjectField];
 
 // The kind of SQL that a text field holds. `diff.all` can compare two texts of such a field by meaning.
-export type SqlKind = 'expression';
+export type SqlKind = 'expression' | 'query';
 
 export type Field =
 	| 'string'
@@ -175,7 +175,7 @@ function matches(row: Row, where: Row): boolean {
 }
 
 const nonNullableType = (s: string) => (s.endsWith('?') ? s.slice(0, -1) : s);
-const isSqlKind = (s: string): s is SqlKind => s === 'expression';
+const isSqlKind = (s: string): s is SqlKind => s === 'expression' || s === 'query';
 
 export function validateRow(data: any, def: Def, deep = false): boolean {
 	if (typeof data !== 'object' || data === null) return false;

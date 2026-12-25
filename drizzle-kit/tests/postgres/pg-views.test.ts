@@ -1484,7 +1484,7 @@ test('alter view ".as" value', async () => {
 		`CREATE VIEW "some_view" WITH (check_option = local, security_barrier = true, security_invoker = true) AS (select * from users where id > 101);`,
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // push ignored definition change
+	expect(pst).toStrictEqual(st0);
 });
 
 test('alter view ".as" value with existing flag', async () => {
@@ -1555,7 +1555,7 @@ test('alter materialized view ".as" value', async () => {
 		`CREATE MATERIALIZED VIEW "some_view" WITH (autovacuum_vacuum_cost_limit = 1) AS (SELECT '1234');`,
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we ignore definition changes for push
+	expect(pst).toStrictEqual(st0);
 });
 
 test('alter materialized view ".as" value with existing flag', async () => {
@@ -2105,11 +2105,12 @@ test('push view with same name', async () => {
 	await push({ db, to: schema1 });
 	const { sqlStatements: pst } = await push({ db, to: schema2 });
 
-	expect(st).toStrictEqual([
+	const st0 = [
 		'DROP VIEW "view";',
 		'CREATE VIEW "view" AS (select distinct "id" from "test" where "test"."id" = 1);',
-	]);
-	expect(pst).toStrictEqual([]);
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
 });
 
 test('push materialized view with same name', async () => {
@@ -2131,11 +2132,12 @@ test('push materialized view with same name', async () => {
 	await push({ db, to: schema1 });
 	const { sqlStatements: pst } = await push({ db, to: schema2 });
 
-	expect(st).toStrictEqual([
+	const st0 = [
 		'DROP MATERIALIZED VIEW "view";',
 		'CREATE MATERIALIZED VIEW "view" AS (select distinct "id" from "test" where "test"."id" = 1);',
-	]);
-	expect(pst).toStrictEqual([]);
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/4265
@@ -2304,7 +2306,6 @@ test('drop column referenced by a view', async () => {
 	const uv2 = pgView('users_view').as((q) => q.select().from(users2));
 	const to = { users2, uv2 };
 
-	// push command ignores view definition
 	const res = await diff(from, to, []);
 	await push({ db, to: from });
 	// no view recreate in push so far, with shadow db we can
@@ -2335,7 +2336,6 @@ test('rename column referenced in view', async () => {
 	const uv2 = pgView('users_view').as((q) => q.select().from(users2));
 	const to = { users2, uv2 };
 
-	// push command ignores view definition
 	const res = await diff(from, to, ['public.users.name->public.users.name2', 'public.users.id->public.users.id2']);
 	await push({ db, to: from });
 	for (const s of res.sqlStatements) {
@@ -2409,6 +2409,44 @@ test('a view that names another view in plain sql text is created after it', asy
 	];
 	expect(st).toStrictEqual(expectedSt);
 	expect(pst).toStrictEqual(expectedSt);
+});
+
+test('push recreates a view with * after its table gets a column, and then finds no change', async () => {
+	const users1 = pgTable('users', { id: integer(), name: text() });
+	const users2 = pgTable('users', { id: integer(), age: integer(), name: text() });
+	const view = pgView('all_users', { id: integer() }).as(sql`select * from users`);
+
+	await push({ db, to: { users: users1, view } });
+	const { sqlStatements: pst1 } = await push({ db, to: { users: users2, view } });
+	const { sqlStatements: pst2 } = await push({ db, to: { users: users2, view } });
+
+	expect(pst1).toStrictEqual([
+		'DROP VIEW "all_users";',
+		'ALTER TABLE "users" ADD COLUMN "age" integer;',
+		'CREATE VIEW "all_users" AS (select * from users);',
+	]);
+	expect(pst2).toStrictEqual([]);
+});
+
+test('push finds no change in a view that Postgres stores in another form', async () => {
+	const users = pgTable('users', { id: integer(), name: text(), created: timestamp({ withTimezone: true }) });
+	const orders = pgTable('orders', { id: integer(), userId: integer('user_id'), total: integer() });
+	const schema = {
+		users,
+		orders,
+		joined: pgView('joined', { name: text(), total: integer() }).as(
+			sql`select name, total from users join orders on user_id = users.id where total in (1, 2) and created > '2026-01-01'`,
+		),
+		grouped: pgView('grouped', { userId: integer('user_id'), count: integer() }).as(
+			sql`select user_id, count(*) from orders group by 1 order by 2 desc`,
+		),
+		united: pgView('united', { id: integer() }).as(sql`select id from users union all select user_id from orders`),
+	};
+
+	await push({ db, to: schema });
+	const { sqlStatements: pst } = await push({ db, to: schema });
+
+	expect(pst).toStrictEqual([]);
 });
 
 test('create 2 dependent views', async () => {
@@ -2625,18 +2663,16 @@ test('topological sort test. existing view starts reading a new view', async () 
 	await push({ db, to: schema1 });
 	const { sqlStatements: pst1 } = await push({ db, to: schema2 });
 
-	expect(st1).toStrictEqual([
+	const expectedSt1 = [
 		'DROP VIEW "v2";',
 		'CREATE VIEW "v_new" AS (select "id" from "t");',
 		'CREATE VIEW "v2" AS (select "id" from "v_new");',
-	]);
-	// push ignores definition changes
-	expect(pst1).toStrictEqual(['CREATE VIEW "v_new" AS (select "id" from "t");']);
+	];
+	expect(st1).toStrictEqual(expectedSt1);
+	expect(pst1).toStrictEqual(expectedSt1);
 });
 
-// TODO enhancement: dependents of a recreated view are not recreated, DROP VIEW "v1" fails since "v2" depends on it
-// can not know right now the dependency tree of dropped views
-test.skipIf(postponed)(
+test(
 	'topological sort test. recreate view that another view depends on',
 	async () => {
 		const t = pgTable('t', { id: integer() });
@@ -2653,14 +2689,14 @@ test.skipIf(postponed)(
 		await push({ db, to: schema1 });
 		const { sqlStatements: pst1 } = await push({ db, to: schema2 });
 
-		expect(st1).toStrictEqual([
+		const expectedSt1 = [
 			'DROP VIEW "v2";',
 			'DROP VIEW "v1";',
 			'CREATE VIEW "v1" AS (select "id" from "t" where "t"."id" > 0);',
 			'CREATE VIEW "v2" AS (select "id" from "v1");',
-		]);
-		// push ignores definition changes
-		expect(pst1).toStrictEqual([]);
+		];
+		expect(st1).toStrictEqual(expectedSt1);
+		expect(pst1).toStrictEqual(expectedSt1);
 	},
 );
 
