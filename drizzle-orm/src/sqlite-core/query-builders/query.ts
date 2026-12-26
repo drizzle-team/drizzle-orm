@@ -13,6 +13,7 @@ import type { Query, QueryWithTypings, SQL, SQLWrapper } from '~/sql/sql.ts';
 import type { KnownKeysOnly } from '~/utils.ts';
 import type { SQLiteDialect } from '../dialect.ts';
 import type { PreparedQueryConfig, SQLitePreparedQuery, SQLiteSession } from '../session.ts';
+import { Table } from '~/table.ts';
 import type { SQLiteTable } from '../table.ts';
 
 export type SQLiteRelationalQueryKind<TMode extends 'sync' | 'async', TResult> = TMode extends 'async'
@@ -183,6 +184,65 @@ export class SQLiteRelationalQuery<TType extends 'sync' | 'async', TResult> exte
 
 	toSQL(): Query {
 		return this._toSQL().builtQuery;
+	}
+
+	/**
+	 * Returns every table referenced by this relational query, including the
+	 * root table and tables reached through nested `with` relations. The list
+	 * is used by `useLiveQuery` (expo-sqlite) to re-run the query when any
+	 * involved table changes.
+	 *
+	 * Notes:
+	 *   - When `this.config === true` (an internal nested-relation constructor
+	 *     shape; never produced by user-facing `findMany`/`findFirst`), only
+	 *     the root table is referenced and no `with` tree is walked.
+	 *   - A relation whose value is a truthy non-object (plain `true`) is
+	 *     included but not descended into.
+	 *   - The walk guards against a caller-constructed cyclic `with` object
+	 *     (a `with` config whose subtree aliases itself by JS reference) by
+	 *     tracking visited `with` configs by object identity. The schema may
+	 *     still be self-referential (e.g., `employees.manager → employees`);
+	 *     the user's `with` config is always a finite tree they wrote out, so
+	 *     a self-referential relation visited through two distinct `with`
+	 *     subtrees is walked for each subtree.
+	 *
+	 * @internal
+	 */
+	getReferencedTables(): string[] {
+		const names = new Set<string>([this.table[Table.Symbol.BaseName]]);
+		if (this.config === true) return [...names];
+
+		// The schema is keyed by TypeScript table name, not SQL dbName. Build
+		// a dbName → config index once so nested walks do an O(1) lookup
+		// instead of an O(schema.size) scan per hop.
+		const configByDbName = new Map<string, TableRelationalConfig>();
+		for (const cfg of Object.values(this.schema)) {
+			configByDbName.set(cfg.dbName, cfg);
+		}
+
+		const visited = new Set<Record<string, unknown>>();
+		const walk = (
+			withConfig: Record<string, unknown> | undefined,
+			tableConfig: TableRelationalConfig,
+		) => {
+			if (!withConfig || visited.has(withConfig)) return;
+			visited.add(withConfig);
+			for (const [relName, value] of Object.entries(withConfig)) {
+				if (!value) continue;
+				const relation = tableConfig.relations[relName];
+				if (!relation) continue;
+				names.add(relation.referencedTableName);
+				if (typeof value === 'object') {
+					const nested = configByDbName.get(relation.referencedTableName);
+					if (nested) {
+						walk((value as DBQueryConfig<'many', true>).with as Record<string, unknown> | undefined, nested);
+					}
+				}
+			}
+		};
+
+		walk(this.config.with as Record<string, unknown> | undefined, this.tableConfig);
+		return [...names];
 	}
 
 	/** @internal */
