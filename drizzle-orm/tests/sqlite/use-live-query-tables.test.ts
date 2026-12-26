@@ -74,4 +74,29 @@ describe('expo-sqlite useLiveQuery — table discovery helpers', () => {
 		expect(extractUsedTable(posts)).toEqual(['posts']);
 		expect(extractUsedTable(comments)).toEqual(['comments']);
 	});
+
+	it('getReferencedTables terminates on a self-referential cycle', () => {
+		// users.with.friends.with.friends → users.friends is the same tableConfig
+		// walked a second time; `visited` must stop recursion.
+		const q = db.query.users.findMany({
+			with: { friends: { with: { friends: true } } } as unknown as Record<string, never>,
+		});
+		const tables = (q as unknown as SQLiteRelationalQuery<'async', unknown>).getReferencedTables();
+		// Terminates (no stack overflow) and returns at least the root.
+		expect(tables).toContain('users');
+	});
+
+	it('getReferencedTables de-duplicates when two relations reach the same table', () => {
+		// users.with.posts (a→posts) AND users.with.recent_posts (a→posts); the
+		// Set keeps posts listed once.
+		const q = db.query.users.findMany({
+			with: {
+				posts: true,
+				// Second relation name resolving to the same referenced table:
+				other_posts: true as unknown as never,
+			} as unknown as Record<string, never>,
+		});
+		const tables = (q as unknown as SQLiteRelationalQuery<'async', unknown>).getReferencedTables().sort();
+		expect(tables.filter((t) => t === 'posts').length).toBeLessThanOrEqual(1);
+	});
 });

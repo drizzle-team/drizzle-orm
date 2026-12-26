@@ -188,15 +188,32 @@ export class SQLiteRelationalQuery<TType extends 'sync' | 'async', TResult> exte
 
 	/**
 	 * Returns every table referenced by this relational query, including the
-	 * root table and tables reached through nested `with` relations. The
-	 * list is used by `useLiveQuery` (expo-sqlite) to re-run the query when
-	 * any involved table changes.
+	 * root table and tables reached through nested `with` relations. The list
+	 * is used by `useLiveQuery` (expo-sqlite) to re-run the query when any
+	 * involved table changes.
+	 *
+	 * Notes:
+	 *   - When `this.config === true` (an internal nested-relation constructor
+	 *     shape; never produced by user-facing `findMany`/`findFirst`), only
+	 *     the root table is referenced and no `with` tree is walked.
+	 *   - A relation whose value is a truthy non-object (plain `true`) is
+	 *     included but not descended into.
+	 *   - Cycles in the `with` tree (e.g., a self-referential relation like
+	 *     `posts.with.replies.with.posts`) are terminated by the `visited` set.
 	 *
 	 * @internal
 	 */
 	getReferencedTables(): string[] {
 		const names = new Set<string>([this.table[Table.Symbol.BaseName]]);
 		if (this.config === true) return [...names];
+
+		// The schema is keyed by TypeScript table name, not SQL dbName. Build
+		// a dbName → config index once so nested walks do an O(1) lookup
+		// instead of an O(schema.size) scan per hop.
+		const configByDbName = new Map<string, TableRelationalConfig>();
+		for (const cfg of Object.values(this.schema)) {
+			configByDbName.set(cfg.dbName, cfg);
+		}
 
 		const visited = new Set<TableRelationalConfig>();
 		const walk = (
@@ -211,9 +228,7 @@ export class SQLiteRelationalQuery<TType extends 'sync' | 'async', TResult> exte
 				if (!relation) continue;
 				names.add(relation.referencedTableName);
 				if (typeof value === 'object') {
-					const nested = Object.values(this.schema).find(
-						(c) => c.dbName === relation.referencedTableName,
-					);
+					const nested = configByDbName.get(relation.referencedTableName);
 					if (nested) {
 						walk((value as DBQueryConfig<'many', true>).with as Record<string, unknown> | undefined, nested);
 					}
