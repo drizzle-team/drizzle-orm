@@ -198,8 +198,13 @@ export class SQLiteRelationalQuery<TType extends 'sync' | 'async', TResult> exte
 	 *     the root table is referenced and no `with` tree is walked.
 	 *   - A relation whose value is a truthy non-object (plain `true`) is
 	 *     included but not descended into.
-	 *   - Cycles in the `with` tree (e.g., a self-referential relation like
-	 *     `posts.with.replies.with.posts`) are terminated by the `visited` set.
+	 *   - The walk guards against a caller-constructed cyclic `with` object
+	 *     (a `with` config whose subtree aliases itself by JS reference) by
+	 *     tracking visited `with` configs by object identity. The schema may
+	 *     still be self-referential (e.g., `employees.manager → employees`);
+	 *     the user's `with` config is always a finite tree they wrote out, so
+	 *     a self-referential relation visited through two distinct `with`
+	 *     subtrees is walked for each subtree.
 	 *
 	 * @internal
 	 */
@@ -215,13 +220,13 @@ export class SQLiteRelationalQuery<TType extends 'sync' | 'async', TResult> exte
 			configByDbName.set(cfg.dbName, cfg);
 		}
 
-		const visited = new Set<TableRelationalConfig>();
+		const visited = new Set<Record<string, unknown>>();
 		const walk = (
 			withConfig: Record<string, unknown> | undefined,
 			tableConfig: TableRelationalConfig,
 		) => {
-			if (!withConfig || visited.has(tableConfig)) return;
-			visited.add(tableConfig);
+			if (!withConfig || visited.has(withConfig)) return;
+			visited.add(withConfig);
 			for (const [relName, value] of Object.entries(withConfig)) {
 				if (!value) continue;
 				const relation = tableConfig.relations[relName];

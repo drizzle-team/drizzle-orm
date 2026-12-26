@@ -75,24 +75,85 @@ describe('expo-sqlite useLiveQuery — table discovery helpers', () => {
 		expect(extractUsedTable(comments)).toEqual(['comments']);
 	});
 
-	it('getReferencedTables terminates on a self-referential cycle', () => {
-		// users.with.friends.with.friends → users.friends is the same tableConfig
-		// walked a second time; `visited` must stop recursion.
-		const q = db.query.users.findMany({
-			with: { friends: { with: { friends: true } } } as unknown as Record<string, never>,
+	it('getReferencedTables walks a finite self-referential schema', () => {
+		// employees.manager → employees is the classic self-referential
+		// relation. The user's `with` config is finite (they wrote the
+		// nesting explicitly), so the walk must visit each level and
+		// return just the single reachable table.
+		const employees = sqliteTable('employees', {
+			id: integer('id').primaryKey(),
+			managerId: integer('manager_id'),
 		});
+		const employeesRelations = relations(employees, ({ one }) => ({
+			manager: one(employees, { fields: [employees.managerId], references: [employees.id] }),
+		}));
+		const selfRefSchema = { employees, employeesRelations };
+		const selfRefDb = drizzle(async () => ({ rows: [] }), { schema: selfRefSchema });
+
+		const q = selfRefDb.query.employees.findMany({
+			with: { manager: { with: { manager: { with: { manager: true } } } } },
+		});
+		const tables = (q as unknown as SQLiteRelationalQuery<'async', unknown>).getReferencedTables().sort();
+		expect(tables).toEqual(['employees']);
+	});
+
+	it('getReferencedTables terminates on a caller-constructed cyclic `with` object', () => {
+		// A pathological `with` config whose subtree aliases itself by JS
+		// reference. The identity-based `visited` set must stop recursion
+		// without stack overflow. The schema here is still well-formed; the
+		// cycle lives entirely in the user-supplied config object.
+		const cyclic: Record<string, unknown> = {};
+		cyclic.posts = { with: cyclic };
+
+		const q = db.query.users.findMany({ with: cyclic as unknown as { posts: true } });
 		const tables = (q as unknown as SQLiteRelationalQuery<'async', unknown>).getReferencedTables();
-		// Terminates (no stack overflow) and returns at least the root.
 		expect(tables).toContain('users');
+		expect(tables).toContain('posts');
+	});
+
+	it('getReferencedTables does not prune distinct `with` subtrees to the same table', () => {
+		// Regression: `visited` tracked `tableConfig` identity, so a second
+		// path to the same table was skipped and its deeper `with` branches
+		// were missed. With identity tracked by `with` object instead, each
+		// subtree is walked once.
+		const tags = sqliteTable('tags', {
+			id: integer('id').primaryKey(),
+			postId: integer('post_id').notNull(),
+		});
+		const postsAlt = sqliteTable('posts_alt', {
+			id: integer('id').primaryKey(),
+			userId: integer('user_id').notNull(),
+		});
+		const postsAltRelations = relations(postsAlt, ({ many }) => ({
+			tags: many(tags),
+		}));
+		const tagsRelations = relations(tags, ({ one }) => ({
+			post: one(postsAlt, { fields: [tags.postId], references: [postsAlt.id] }),
+		}));
+		const usersAlt = sqliteTable('users_alt', {
+			id: integer('id').primaryKey(),
+		});
+		const usersAltRelations = relations(usersAlt, ({ many }) => ({
+			postsA: many(postsAlt, { relationName: 'postsA' }),
+			postsB: many(postsAlt, { relationName: 'postsB' }),
+		}));
+		const altSchema = { usersAlt, postsAlt, tags, usersAltRelations, postsAltRelations, tagsRelations };
+		const altDb = drizzle(async () => ({ rows: [] }), { schema: altSchema });
+
+		const q = altDb.query.usersAlt.findMany({
+			with: {
+				postsA: { with: { tags: true } },
+				postsB: true,
+			},
+		});
+		const tables = (q as unknown as SQLiteRelationalQuery<'async', unknown>).getReferencedTables().sort();
+		expect(tables).toEqual(['posts_alt', 'tags', 'users_alt']);
 	});
 
 	it('getReferencedTables de-duplicates when two relations reach the same table', () => {
-		// users.with.posts (a→posts) AND users.with.recent_posts (a→posts); the
-		// Set keeps posts listed once.
 		const q = db.query.users.findMany({
 			with: {
 				posts: true,
-				// Second relation name resolving to the same referenced table:
 				other_posts: true as unknown as never,
 			} as unknown as Record<string, never>,
 		});
