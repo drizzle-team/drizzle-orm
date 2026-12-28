@@ -9,6 +9,7 @@ import type {
 	TableFull,
 	View,
 } from './ddl';
+import type { ViewDependencies } from './grammar';
 
 export interface JsonCreateTableStatement {
 	type: 'create_table';
@@ -84,6 +85,7 @@ export interface JsonRecreateColumnStatement {
 export type JsonCreateViewStatement = {
 	type: 'create_view';
 	view: View;
+	dependencies: ViewDependencies;
 };
 
 export interface JsonDropViewStatement {

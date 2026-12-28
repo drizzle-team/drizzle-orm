@@ -1,7 +1,6 @@
 // Compares the schema with the migrations for `check`. `schemaWarnings` gives the `CheckWarning` list of the
 // `ok` result: a changed schema, a needed merge, or a schema that could not be compared.
 
-import type { SchemaSource } from '../dialects/postgres/drizzle';
 import { mockResolver } from '../utils/mocks';
 import type { DeltaFormat } from './delta-format';
 import { combinedState, leafFolders, type MigrationHistory } from './history';
@@ -18,7 +17,7 @@ export const schemaWarnings = async (
 	migrations: MigrationHistory<MigrationSnapshot>,
 	format: DeltaFormat,
 	filenames: string[],
-	schemaSource?: SchemaSource,
+	schemaSource?: { load(): Promise<any> },
 ): Promise<CheckWarning[]> => {
 	const notCompared = (reason: string): CheckWarning[] => [{
 		kind: 'not_compared',

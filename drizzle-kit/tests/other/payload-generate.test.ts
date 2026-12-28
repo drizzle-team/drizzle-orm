@@ -184,7 +184,7 @@ test('sqlite up converts a format 6 snapshot that gives no SQL against the same 
 	const { snapshots, hints } = await sqliteUp({ '20250101000000_init': v6 });
 
 	expect(hints).toStrictEqual([]);
-	expect(snapshots['20250101000000_init'].version).toBe('7');
+	expect(snapshots['20250101000000_init'].version).toBe('8');
 	expect((await sqliteMigration(snapshots['20250101000000_init'], cur)).sqlStatements).toStrictEqual([]);
 });
 

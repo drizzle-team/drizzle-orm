@@ -4,12 +4,19 @@
 import { cockroachFormat } from '../dialects/cockroach/format';
 import { mysqlFormat } from '../dialects/mysql/format';
 import { postgresFormat } from '../dialects/postgres/format';
+import { sqliteFormat, tursoFormat } from '../dialects/sqlite/format';
 import type { Dialect } from '../utils/schemaValidator';
 import type { DeltaFormat } from './delta-format';
 
 // A dialect has the delta format when it has an entry here. A dialect without an entry keeps the older behavior:
 // it stores the full state in every snapshot and cannot fix a conflict by deleting migrations.
-const formats = { postgresql: postgresFormat, cockroach: cockroachFormat, mysql: mysqlFormat };
+const formats = {
+	postgresql: postgresFormat,
+	cockroach: cockroachFormat,
+	mysql: mysqlFormat,
+	sqlite: sqliteFormat,
+	turso: tursoFormat,
+};
 
 export type DeltaFormatDialect = keyof typeof formats;
 

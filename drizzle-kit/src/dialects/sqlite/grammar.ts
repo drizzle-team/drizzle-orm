@@ -881,3 +881,40 @@ export const transformOnUpdateDelete = (on: 'no action' | 'cascade' | 'restrict'
 
 	assertUnreachable(on);
 };
+
+// Every name in a SQLite text, for example a view definition or an index expression. A string in single quotes is
+// not a name. A name in double quotes, backticks or brackets counts as a name. A bare name that is followed by
+// `(` is a function call and does not count.
+// A keyword counts too, so a column with the name of a keyword gives a conflict that SQLite does not have.
+export const namesIn = (text: string): string[] => {
+	const tokens = text.matchAll(
+		/'(?:[^']|'')*'|"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[([^\]]*)\]|([A-Za-z_][\w$]*)(\s*\()?/g,
+	);
+	const names = new Set<string>();
+	for (const [, double, backtick, bracket, bare, call] of tokens) {
+		if (call !== undefined) continue;
+		const name = double?.replaceAll('""', '"') ?? backtick?.replaceAll('``', '`') ?? bracket ?? bare;
+		if (name !== undefined) names.add(name);
+	}
+	return [...names];
+};
+
+export type ViewDependencies = { tables: string[]; views: string[]; columns: { table: string; name: string }[] };
+
+// The tables, views and table columns that a view definition names. SQLite compares names without case.
+export const viewDependencies = (
+	definition: string | null,
+	ddl: { tables: { name: string }[]; views: { name: string }[]; columns: { table: string; name: string }[] },
+): ViewDependencies => {
+	const names = new Set(namesIn(definition ?? '').map((it) => it.toLowerCase()));
+	const isNamed = (it: { name: string }) => names.has(it.name.toLowerCase());
+	const tables = ddl.tables.filter(isNamed).map((it) => it.name);
+	return {
+		tables,
+		views: ddl.views.filter(isNamed).map((it) => it.name),
+		columns: ddl.columns.filter((it) => tables.includes(it.table) && isNamed(it)).map(({ table, name }) => ({
+			table,
+			name,
+		})),
+	};
+};

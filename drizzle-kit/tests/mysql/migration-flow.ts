@@ -96,7 +96,6 @@ export const createMigrationFlow = () => {
 				out: flow.dirOf(branch),
 				dialect: 'mysql',
 				schema: schemaFile(source),
-				ignoreConflicts: false,
 				output: 'json',
 			}));
 		return result.warnings ?? [];

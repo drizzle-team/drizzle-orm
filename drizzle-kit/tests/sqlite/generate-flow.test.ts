@@ -1,376 +1,391 @@
-import { int, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
-import { checkHandler } from 'src/cli/commands/check';
-import { ddlDiffDry } from 'src/dialects/sqlite/diff';
-import { generateLatestSnapshot } from 'src/dialects/sqlite/serializer';
-import type { SqliteSnapshot } from 'src/dialects/sqlite/snapshot';
-import type { JsonStatement } from 'src/dialects/sqlite/statements';
-import { describe, expect, test } from 'vitest';
-import { drizzleToDDL, type SqliteSchema } from './mocks';
+import { basename } from 'path';
+import { checkDeltaMigrations } from 'src/cli/commands/check';
+import { CheckCliError, errorToEnvelope } from 'src/cli/errors';
+import type { Delta } from 'src/dialects/dialect';
+import { deltaFormats } from 'src/migrations/registry';
+import { stripVTControlCharacters } from 'util';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { type GenerateOptions, quietly } from '../other/migration-flow';
+import { rename } from '../postgres/migration-flow';
+import { createMigrationFlow, type MigrationFlow } from './migration-flow';
 
-const ORIGIN = '00000000-0000-0000-0000-000000000000';
+// Runs `generate` for sqlite on schema files. A rename of a table or a column is stored as one rename delta, and
+// a change that recreates a table stores only the deltas of the changed entities. The reconstructed state equals
+// the schema, so the next `generate` finds no changes. `check` reports the conflicts of two branches, and
+// `generate --fix-conflicts` fixes them.
 
-function makeSnapshot(
-	id: string,
-	prevIds: string[],
-	schema: SqliteSchema,
-): SqliteSnapshot {
-	return {
-		version: '7',
-		dialect: 'sqlite',
-		id,
-		prevIds,
-		ddl: drizzleToDDL(schema).ddl.entities.list(),
-		renames: [],
-	};
-}
+const format = deltaFormats.sqlite;
 
-function snapshotPath(out: string, tag: string, snapshot: SqliteSnapshot) {
-	const folder = join(out, tag);
-	mkdirSync(folder, { recursive: true });
-	const path = join(folder, 'snapshot.json');
-	writeFileSync(path, JSON.stringify(snapshot, null, 2));
-	return path;
-}
+type Names = { table: string; contact: string };
 
-function mkOut(prefix: string) {
-	mkdirSync('tests/tmp', { recursive: true });
-	return mkdtempSync(join(tmpdir(), prefix));
-}
+// Every constraint has an explicit name, because a generated name keeps its old value in the reconstructed state
+// after a rename.
+const renameSchema = ({ table, contact }: Names) =>
+	`export const users = sqliteTable('${table}', { id: integer(), ${contact}: text() }, (t) => [
+	primaryKey({ name: 'users_pk', columns: [t.id] }),
+	index('users_contact_idx').on(t.${contact}),
+	check('users_id_check', sql\`\${t.id} > 0\`),
+]);
+export const posts = sqliteTable('posts', { id: integer().primaryKey(), author: integer() }, (t) => [
+	foreignKey({ name: 'posts_author_fk', columns: [t.author], foreignColumns: [users.id] }),
+]);
+`;
 
-const stable = (value: unknown): unknown => {
-	if (Array.isArray(value)) return value.map(stable);
-	if (value && typeof value === 'object') {
-		return Object.fromEntries(
-			Object.entries(value as Record<string, unknown>)
-				.sort(([a], [b]) => a.localeCompare(b))
-				.map(([k, v]) => [k, stable(v)]),
-		);
+type Scenario = { before: Names; after: Names; hint: ReturnType<typeof rename>; sql: string; deltas: Delta[] };
+
+const scenarios: Record<string, Scenario> = {
+	table: {
+		before: { table: 'users', contact: 'email' },
+		after: { table: 'accounts', contact: 'email' },
+		hint: rename('table', 'public.users', 'public.accounts'),
+		sql: 'ALTER TABLE `users` RENAME TO `accounts`;',
+		deltas: [{ op: 'rename', key: 'tables\0["users"]', set: { name: 'accounts' } }],
+	},
+	column: {
+		before: { table: 'users', contact: 'email' },
+		after: { table: 'users', contact: 'contact' },
+		hint: rename('column', 'public.users.email', 'public.users.contact'),
+		sql: 'ALTER TABLE `users` RENAME COLUMN `email` TO `contact`;',
+		deltas: [{ op: 'rename', key: 'columns\0["users","email"]', set: { name: 'contact' } }],
+	},
+};
+
+describe('a rename is stored as one delta, and the reconstructed state equals the schema', () => {
+	for (const [name, { before, after, hint, sql, deltas }] of Object.entries(scenarios)) {
+		test(name, async () => {
+			const flow = createMigrationFlow();
+			await flow.generate('main', renameSchema(before));
+
+			const { folder } = await flow.generate('main', renameSchema(after), { hints: [hint] });
+
+			expect(flow.sql('main', folder)).toBe(sql);
+			expect(flow.snapshot('main', folder).deltas).toStrictEqual(deltas);
+			expect(flow.state('main', folder)).toStrictEqual(await flow.schemaState(renameSchema(after)));
+			expect(await flow.tryGenerate('main', renameSchema(after))).toMatchObject({ status: 'no_changes' });
+		});
 	}
-	return value;
-};
-const stableEntries = (entities: any[]) => entities.map((e) => JSON.stringify(stable(e))).sort();
+});
 
-const schemas = {
-	users: {
-		users: sqliteTable('users', { id: int('id') }),
-	} satisfies SqliteSchema,
-	usersWithEmail: {
-		users: sqliteTable('users', {
-			id: int('id'),
-			email: text('email'),
-		}),
-	} satisfies SqliteSchema,
-	usersAndLikes: {
-		users: sqliteTable('users', { id: int('id') }),
-		likes: sqliteTable('likes', { id: int('id') }),
-	} satisfies SqliteSchema,
-	usersAndGroups: {
-		users: sqliteTable('users', { id: int('id') }),
-		groups: sqliteTable('groups', { id: int('id') }),
-	} satisfies SqliteSchema,
-	usersLikesAndGroups: {
-		users: sqliteTable('users', { id: int('id') }),
-		likes: sqliteTable('likes', { id: int('id') }),
-		groups: sqliteTable('groups', { id: int('id') }),
-	} satisfies SqliteSchema,
-	usersAndPosts: {
-		users: sqliteTable('users', { id: int('id') }),
-		posts: sqliteTable('posts', { id: int('id') }),
-	} satisfies SqliteSchema,
-	usersWithEmailAndPosts: {
-		users: sqliteTable('users', {
-			id: int('id'),
-			email: text('email'),
-		}),
-		posts: sqliteTable('posts', { id: int('id') }),
-	} satisfies SqliteSchema,
-	usersEmailWithText: {
-		users: sqliteTable('users', { id: int('id'), email: text('email') }),
-	} satisfies SqliteSchema,
-	usersEmailNotNull: {
-		users: sqliteTable('users', {
-			id: int('id'),
-			email: text('email').notNull(),
-		}),
-	} satisfies SqliteSchema,
-	usersEmailAsInt: {
-		users: sqliteTable('users', { id: int('id'), email: int('email') }),
-	} satisfies SqliteSchema,
-};
+test('a table rename with a generated foreign key name gives no changes on the next generate', async () => {
+	const schema = (table: string) =>
+		`export const users = sqliteTable('${table}', { id: integer().primaryKey() });
+export const posts = sqliteTable('posts', { id: integer().primaryKey(), author: integer().references(() => users.id) });`;
+	const flow = createMigrationFlow();
+	await flow.generate('main', schema('users'));
 
-describe('checkHandler (sqlite)', () => {
-	test(
-		'returns aggregated statements + parent snapshot for commutative open branches',
-		async () => {
-			const out = mkOut('dk-check-sqlite-');
+	await flow.generate('main', schema('accounts'), { hints: [rename('table', 'public.users', 'public.accounts')] });
 
-			snapshotPath(out, '000_parent', makeSnapshot('p1', [ORIGIN], schemas.users));
-			snapshotPath(out, '001_left', makeSnapshot('a1', ['p1'], schemas.usersAndLikes));
-			snapshotPath(out, '002_right', makeSnapshot('b1', ['p1'], schemas.usersAndGroups));
+	expect(await flow.tryGenerate('main', schema('accounts'))).toMatchObject({ status: 'no_changes' });
+});
 
-			const result = await checkHandler(out, 'sqlite');
+const table = (columns: string, extras = '') =>
+	`export const parent = sqliteTable('parent', { id: integer().primaryKey() });
+export const users = sqliteTable('users', { id: integer().primaryKey(), name: text(), ${columns} }, (t) => [
+	index('users_name_idx').on(t.name),${extras}
+]);`;
 
-			expect(result.parentSnapshot).not.toBeNull();
-			expect((result.parentSnapshot as SqliteSnapshot).id).toBe('p1');
-			expect(result.leafIds).toStrictEqual(['a1', 'b1']);
-			expect(result.statements.length).toBeGreaterThan(0);
-			expect(result.nonCommutativityMessage).toBeUndefined();
+// Each change makes generate recreate the table. The snapshot stores the deltas of the changed entities, and the
+// reconstructed state equals the schema.
+describe('a change that recreates the table gives a state that equals the schema', () => {
+	const cases: Record<string, [string, string]> = {
+		'a type change': [table('age: integer()'), table('age: text()')],
+		'NOT NULL on a column': [table('age: integer()'), table('age: integer().notNull()')],
+		'a new check': [
+			table('age: integer()'),
+			table('age: integer()', `check('users_age_check', sql\`\${t.age} > 0\`),`),
+		],
+		'a new foreign key': [
+			table('parentId: integer()'),
+			table('parentId: integer()', `foreignKey({ columns: [t.parentId], foreignColumns: [parent.id] }),`),
+		],
+		'a new unique constraint': [
+			table('age: integer()'),
+			table('age: integer()', `unique('users_age_unique').on(t.age),`),
+		],
+		'a column that becomes a stored generated column': [
+			table('upper: text()'),
+			table("upper: text().generatedAlwaysAs(sql`upper(name)`, { mode: 'stored' })"),
+		],
+		'a new column with a non-constant default': [
+			table('age: integer()'),
+			table('age: integer(), created: text().default(sql`(CURRENT_TIMESTAMP)`)'),
+		],
+	};
+
+	for (const [name, [before, after]] of Object.entries(cases)) {
+		test(name, async () => {
+			const flow = createMigrationFlow();
+			await flow.generate('main', before);
+
+			const { folder } = await flow.generate('main', after);
+
+			expect(flow.sql('main', folder)).toContain('CREATE TABLE `__new_users`');
+			expect(flow.state('main', folder)).toStrictEqual(await flow.schemaState(after));
+			expect(await flow.tryGenerate('main', after)).toMatchObject({ status: 'no_changes' });
+		});
+	}
+});
+
+test('a view definition change drops and creates the view, and the state equals the schema', async () => {
+	const schema = (columns: string) =>
+		`export const users = sqliteTable('users', { id: integer().primaryKey(), name: text() });
+export const names = sqliteView('names').as((qb) => qb.select({ ${columns} }).from(users));`;
+	const flow = createMigrationFlow();
+	await flow.generate('main', schema('id: users.id'));
+
+	const { folder } = await flow.generate('main', schema('id: users.id, name: users.name'));
+
+	expect(flow.sql('main', folder)).toBe(
+		'DROP VIEW `names`;--> statement-breakpoint\n'
+			+ 'CREATE VIEW `names` AS select "id", "name" from "users";',
+	);
+	expect(flow.deltas('main', folder)).toMatchObject([{ op: 'alter', key: 'views\0["names"]' }]);
+	expect(flow.state('main', folder)).toStrictEqual(await flow.schemaState(schema('id: users.id, name: users.name')));
+	expect(await flow.tryGenerate('main', schema('id: users.id, name: users.name'))).toMatchObject({
+		status: 'no_changes',
+	});
+});
+
+describe('warnings of the diff', () => {
+	const before = table('age: integer()');
+	const after = table("age: integer(), upper: text().generatedAlwaysAs(sql`upper(name)`, { mode: 'stored' })");
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	// The text output prints warnings through `process.stdout.write`.
+	const printed = (write: { mock: { calls: unknown[][] } }) =>
+		stripVTControlCharacters(write.mock.calls.map(([chunk]) => String(chunk)).join(''));
+
+	test('a new stored generated column prints a warning in text output', async () => {
+		const flow = createMigrationFlow();
+		await flow.generate('main', before);
+		const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+
+		await flow.generate('main', after, { output: 'text' });
+
+		expect(printed(write)).toContain('It is not possible to ALTER TABLE ADD COLUMN a STORED column.');
+	});
+
+	test('a new column with a non-constant default prints a warning in text output', async () => {
+		const flow = createMigrationFlow();
+		await flow.generate('main', before);
+		const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+
+		await flow.generate('main', table('age: integer(), created: text().default(sql`(CURRENT_TIMESTAMP)`)'), {
+			output: 'text',
+		});
+
+		expect(printed(write)).toContain('table "users" will be recreated to add column "created"');
+	});
+
+	test('JSON output prints no warning, and the result holds none', async () => {
+		const flow = createMigrationFlow();
+		await flow.generate('main', before);
+		const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+		const result = await flow.generate('main', after);
+
+		expect(printed(write)).toBe('');
+		expect(log).not.toHaveBeenCalled();
+		expect(JSON.stringify(result)).not.toContain('STORED');
+	});
+});
+
+test('generate for turso gives the turso dialect and writes sqlite snapshots', async () => {
+	const flow = createMigrationFlow('turso');
+	const schema = `export const users = sqliteTable('users', { id: integer().primaryKey() });`;
+
+	const next = `${schema}\nexport const likes = sqliteTable('likes', { id: integer() });`;
+
+	const first = await flow.generate('main', schema);
+	const second = await flow.generate('main', next);
+
+	expect(first).toMatchObject({ status: 'ok', dialect: 'turso' });
+	expect(second).toMatchObject({ status: 'ok', dialect: 'turso' });
+	expect(flow.snapshot('main', first.folder)).toMatchObject({ version: '8', dialect: 'sqlite', type: 'base' });
+	expect(flow.snapshot('main', second.folder)).toMatchObject({ version: '8', dialect: 'sqlite', type: 'diff' });
+	expect(await flow.tryGenerate('main', next)).toStrictEqual({ status: 'no_changes', dialect: 'turso' });
+});
+
+test('--custom writes an empty migration whose state equals the previous state', async () => {
+	const flow = createMigrationFlow();
+	const schema = `export const users = sqliteTable('users', { id: integer().primaryKey() });`;
+	const { folder: first } = await flow.generate('main', schema);
+
+	const { folder } = await flow.generate(
+		'main',
+		`${schema}\nexport const likes = sqliteTable('likes', { id: integer() });`,
+		{
+			custom: true,
 		},
 	);
 
-	test('returns empty statements when branches already merged into one leaf', async () => {
-		const out = mkOut('dk-check-sqlite-');
-
-		snapshotPath(out, '000_parent', makeSnapshot('p1', [ORIGIN], schemas.users));
-		snapshotPath(out, '001_left', makeSnapshot('a1', ['p1'], schemas.usersAndLikes));
-		snapshotPath(out, '002_right', makeSnapshot('b1', ['p1'], schemas.usersAndGroups));
-		snapshotPath(
-			out,
-			'003_merged',
-			makeSnapshot('m1', ['a1', 'b1'], schemas.usersLikesAndGroups),
-		);
-
-		const result = await checkHandler(out, 'sqlite');
-
-		expect(result.statements).toStrictEqual([]);
-		expect(result.parentSnapshot).toBeNull();
-		expect(result.nonCommutativityMessage).toBeUndefined();
-	});
-
-	test('reports non-commutativity for two branches altering the same column', async () => {
-		const out = mkOut('dk-check-sqlite-');
-
-		snapshotPath(out, '000_parent', makeSnapshot('p1', [ORIGIN], schemas.usersEmailWithText));
-		snapshotPath(out, '001_left', makeSnapshot('a1', ['p1'], schemas.usersEmailNotNull));
-		snapshotPath(out, '002_right', makeSnapshot('b1', ['p1'], schemas.usersEmailAsInt));
-
-		const result = await checkHandler(out, 'sqlite', false, false);
-
-		expect(result.statements).toStrictEqual([]);
-		expect(result.nonCommutativityMessage).toContain(
-			'Conflicting migrations detected',
-		);
-	});
-
-	test('ignoreConflicts keeps both leaf ids for conflicting branches', async () => {
-		const out = mkOut('dk-check-sqlite-');
-
-		snapshotPath(out, '000_parent', makeSnapshot('p1', [ORIGIN], schemas.usersEmailWithText));
-		snapshotPath(out, '001_left', makeSnapshot('a1', ['p1'], schemas.usersEmailNotNull));
-		snapshotPath(out, '002_right', makeSnapshot('b1', ['p1'], schemas.usersEmailAsInt));
-
-		const result = await checkHandler(out, 'sqlite', true, false);
-
-		expect(result.statements).toStrictEqual([]);
-		expect(result.parentSnapshot).toBeNull();
-		expect(result.leafIds).toStrictEqual(['a1', 'b1']);
-	});
+	expect(flow.sql('main', folder)).toBe('-- Custom SQL migration file, put your code below! --');
+	expect(flow.snapshot('main', folder)).toMatchObject({ type: 'diff', deltas: [], footprints: [] });
+	expect(flow.state('main', folder)).toStrictEqual(flow.state('main', first));
 });
 
-describe('generateLatestSnapshot (sqlite)', () => {
-	async function applyTransition(from: SqliteSchema, to: SqliteSchema) {
-		const fromDDL = drizzleToDDL(from).ddl;
-		const toDDL = drizzleToDDL(to).ddl;
-		const base: SqliteSnapshot = {
-			version: '7',
-			dialect: 'sqlite',
-			id: 'snapshot-id',
-			prevIds: [ORIGIN],
-			ddl: fromDDL.entities.list(),
-			renames: [],
-		};
-		const { statements } = await ddlDiffDry(fromDDL, toDDL, 'default');
-		const actual = generateLatestSnapshot(base, statements);
-		return {
-			actualDdl: stableEntries(actual.ddl),
-			expectedDdl: stableEntries(toDDL.entities.list()),
-			statements,
-		};
-	}
+test('--explain writes nothing', async () => {
+	const flow = createMigrationFlow();
+	const schema = `export const users = sqliteTable('users', { id: integer().primaryKey() });`;
+	await flow.generate('main', schema);
+	const before = flow.files('main');
 
-	test('create_table reproduces target ddl', async () => {
-		const { actualDdl, expectedDdl, statements } = await applyTransition(
-			{},
-			schemas.users,
-		);
-		expect(statements.map((s) => s.type)).toStrictEqual(['create_table']);
-		expect(actualDdl).toStrictEqual(expectedDdl);
-	});
+	const result = await flow.tryGenerate(
+		'main',
+		`${schema}\nexport const likes = sqliteTable('likes', { id: integer() });`,
+		{
+			explain: true,
+		},
+	);
 
-	test('drop_table reproduces target ddl', async () => {
-		const { actualDdl, expectedDdl, statements } = await applyTransition(
-			schemas.users,
-			{},
-		);
-		expect(statements.map((s) => s.type)).toStrictEqual(['drop_table']);
-		expect(actualDdl).toStrictEqual(expectedDdl);
-	});
-
-	test('add_column reproduces target ddl', async () => {
-		const { actualDdl, expectedDdl, statements } = await applyTransition(
-			schemas.users,
-			schemas.usersWithEmail,
-		);
-		expect(statements.map((s) => s.type)).toStrictEqual(['add_column']);
-		expect(actualDdl).toStrictEqual(expectedDdl);
-	});
-
-	test('drop_column reproduces target ddl', async () => {
-		const { actualDdl, expectedDdl, statements } = await applyTransition(
-			schemas.usersWithEmail,
-			schemas.users,
-		);
-		expect(statements.map((s) => s.type)).toStrictEqual(['drop_column']);
-		expect(actualDdl).toStrictEqual(expectedDdl);
-	});
-
-	test('union of independent branches reproduces the merged schema', async () => {
-		const parentDDL = drizzleToDDL(schemas.users).ddl;
-		const branchADDL = drizzleToDDL(schemas.usersAndLikes).ddl;
-		const branchBDDL = drizzleToDDL(schemas.usersAndGroups).ddl;
-		const mergedDDL = drizzleToDDL(schemas.usersLikesAndGroups).ddl;
-
-		const { statements: stmtsA } = await ddlDiffDry(parentDDL, branchADDL, 'default');
-		const { statements: stmtsB } = await ddlDiffDry(parentDDL, branchBDDL, 'default');
-		const combined: JsonStatement[] = [...stmtsA, ...stmtsB];
-
-		const base: SqliteSnapshot = {
-			version: '7',
-			dialect: 'sqlite',
-			id: 'parent-id',
-			prevIds: [ORIGIN],
-			ddl: parentDDL.entities.list(),
-			renames: [],
-		};
-		const result = generateLatestSnapshot(base, combined);
-
-		expect(stableEntries(result.ddl)).toStrictEqual(
-			stableEntries(mergedDDL.entities.list()),
-		);
-	});
+	expect(result).toMatchObject({ status: 'ok', dialect: 'sqlite', statements: [{ type: 'create_table' }] });
+	expect(flow.files('main')).toStrictEqual(before);
 });
 
-/**
- * Reproduces the user-described flow:
- *   1. branch-a generates a migration M_A from parent P (prevIds=[P]).
- *   2. primary branch generates a migration M_P from parent P (prevIds=[P]).
- *   3. branch-a rebases on primary → migrations folder now has M_A and M_P
- *      as siblings under P. M_P's snapshot does not include M_A's changes.
- *
- * Running `drizzle-kit generate` on branch-a after rebase must:
- *   - detect the open commutative branches under P,
- *   - feed (parent=P, statements=A∪P) into prepareSqliteSnapshot, which uses
- *     generateLatestSnapshot to derive the effective prev snapshot,
- *   - yield a merge migration whose prevIds reference both leafs (M_A, M_P).
- */
-describe('rebase scenario (sqlite)', () => {
-	test('open commutative branches resolve into a merge migration with no diff', async () => {
-		const out = mkOut('dk-rebase-sqlite-');
+// Gives the lines of a conflict report with folder names in place of the temporary folder paths.
+const reportOf = (message: string) =>
+	stripVTControlCharacters(message).replaceAll(/\S*[\\/](?=\d{14}_)/g, '').split('\n');
 
-		snapshotPath(out, '0000_parent', makeSnapshot('p1', [ORIGIN], schemas.users));
-		snapshotPath(out, '0001_branchA', makeSnapshot('a1', ['p1'], schemas.usersAndLikes));
-		snapshotPath(
-			out,
-			'0001_primary',
-			makeSnapshot('pri1', ['p1'], schemas.usersAndGroups),
-		);
+const usersTable = (column: string, index?: string) =>
+	`export const users = sqliteTable('users', { id: integer().primaryKey(), ${column}: text() }${
+		index ? `, (t) => [index('${index}').on(t.${column})]` : ''
+	});`;
+const postsTable = (columns = '') =>
+	`export const posts = sqliteTable('posts', { id: integer().primaryKey()${columns} });`;
+const likesTable = (column: string) => `export const likes = sqliteTable('likes', { ${column}: integer() });`;
 
-		const result = await checkHandler(out, 'sqlite', false, false);
+const base = [usersTable('email'), postsTable()].join('\n');
+const renamed = [usersTable('contact'), postsTable()].join('\n');
+const indexed = [usersTable('email', 'users_email_idx'), postsTable()].join('\n');
+const renameEmail = rename('column', 'public.users.email', 'public.users.contact');
 
-		expect(result.parentSnapshot).not.toBeNull();
-		expect((result.parentSnapshot as SqliteSnapshot).id).toBe('p1');
-		expect(result.leafIds?.sort()).toStrictEqual(['a1', 'pri1']);
-		expect(result.nonCommutativityMessage).toBeUndefined();
-		const types = result.statements.map((s) => (s as JsonStatement).type).sort();
-		expect(types).toStrictEqual(['create_table', 'create_table']);
+// Generates `base` on main, then the schemas of `a` and `b` on two branches from it, and merges both into main.
+const forkOf = async (a: string[], b: string[], hints: { a?: GenerateOptions['hints'] } = {}) => {
+	const flow = createMigrationFlow();
+	await flow.generate('main', base);
+	flow.branch('a', 'main');
+	flow.branch('b', 'main');
+	for (const source of a) await flow.generate('a', source, { hints: hints.a });
+	for (const source of b) await flow.generate('b', source, {});
+	flow.merge('main', 'a', 'b');
+	return flow;
+};
 
-		const parentSnap = result.parentSnapshot as SqliteSnapshot;
-		const effectivePrev = generateLatestSnapshot(
-			parentSnap,
-			result.statements as JsonStatement[],
-		);
-		const finalDDL = drizzleToDDL(schemas.usersLikesAndGroups).ddl;
+const check = (flow: MigrationFlow) => quietly(async () => checkDeltaMigrations(flow.dirOf('main'), format));
 
-		// Effective prev = parent + (branchA + primary) statements applied.
-		// It must already match the post-rebase schema (the user's TS files),
-		// so the next ddlDiff against the user schema is empty and the merge
-		// migration carries only the prevIds=[a1, pri1] linkage.
-		expect(stableEntries(effectivePrev.ddl)).toStrictEqual(
-			stableEntries(finalDDL.entities.list()),
-		);
+const checkError = async (flow: MigrationFlow) => {
+	const error = await check(flow).catch((e: unknown) => e);
+	if (!(error instanceof CheckCliError)) throw new Error('check found no conflict.');
+	return error;
+};
 
-		const effectiveDDL = drizzleToDDL({}).ddl;
-		for (const e of effectivePrev.ddl) effectiveDDL.entities.push(e);
-		const { statements: mergeStatements } = await ddlDiffDry(
-			effectiveDDL,
-			finalDDL,
-			'default',
-		);
-		expect(mergeStatements).toStrictEqual([]);
+describe('check and --fix-conflicts', () => {
+	test('a rename of a column conflicts with an index on it, in the text and in the JSON output', async () => {
+		const flow = await forkOf([renamed], [indexed], { a: [renameEmail] });
+
+		const error = await checkError(flow);
+
+		expect(reportOf(error.humanMessage)).toStrictEqual([
+			'',
+			' Conflicting migrations detected  Found 1 conflict across 2 migrations',
+			'',
+			'  20260101120001_main',
+			'  ├── 20260101120002_a',
+			'  │   └─ ⚠ rename_column: email on users table (20260101120002_a)',
+			'  └── 20260101120003_b',
+			'      └─ ⚠ create_index: users_email_idx on users table (20260101120003_b)',
+			'',
+			'To fix the conflicts, drizzle-kit can delete the conflicting migration branches, which is 2 migrations in '
+			+ 'total, and generate one new migration from your schema. It deletes these folders:',
+			'  20260101120002_a',
+			'  20260101120003_b',
+			'Every database that already ran a deleted migration must be reset.',
+			'To apply this fix, run:',
+			'  drizzle-kit generate --fix-conflicts',
+		]);
+		expect(errorToEnvelope(error)).toMatchObject({
+			status: 'error',
+			error: {
+				code: 'check_error',
+				kind: 'conflicts',
+				conflicts: 1,
+				details: [{
+					parentId: flow.snapshot('main', '20260101120001_main').id,
+					branches: [
+						{
+							leafId: flow.snapshot('main', '20260101120002_a').id,
+							leafPath: expect.stringMatching(/20260101120002_a$/),
+							action: 'rename_column',
+							target: { kind: 'column', table: 'users', name: 'email' },
+							statementDescription: 'rename_column: email on users table (20260101120002_a)',
+						},
+						{
+							leafId: flow.snapshot('main', '20260101120003_b').id,
+							leafPath: expect.stringMatching(/20260101120003_b$/),
+							action: 'create_index',
+							target: { kind: 'index', table: 'users', name: 'users_email_idx' },
+							statementDescription: 'create_index: users_email_idx on users table (20260101120003_b)',
+						},
+					],
+				}],
+			},
+		});
 	});
 
-	test('rebase with column added in one branch and table added in the other', async () => {
-		const out = mkOut('dk-rebase-sqlite-');
+	test('a table and a view that take one name are reported', async () => {
+		const likesView = `export const likes = sqliteView('likes').as((qb) => qb.select().from(users));`;
+		const flow = await forkOf([[base, likesTable('id')].join('\n')], [[base, likesView].join('\n')]);
 
-		snapshotPath(out, '0000_parent', makeSnapshot('p1', [ORIGIN], schemas.users));
-		snapshotPath(out, '0001_branchA', makeSnapshot('a1', ['p1'], schemas.usersWithEmail));
-		snapshotPath(
-			out,
-			'0001_primary',
-			makeSnapshot('pri1', ['p1'], schemas.usersAndPosts),
-		);
+		const report = reportOf((await checkError(flow)).humanMessage);
 
-		const result = await checkHandler(out, 'sqlite', false, false);
-
-		expect(result.nonCommutativityMessage).toBeUndefined();
-		expect(result.leafIds?.sort()).toStrictEqual(['a1', 'pri1']);
-		expect(result.parentSnapshot).not.toBeNull();
-
-		const parentSnap = result.parentSnapshot as SqliteSnapshot;
-		const effectivePrev = generateLatestSnapshot(
-			parentSnap,
-			result.statements as JsonStatement[],
-		);
-
-		expect(stableEntries(effectivePrev.ddl)).toStrictEqual(
-			stableEntries(drizzleToDDL(schemas.usersWithEmailAndPosts).ddl.entities.list()),
-		);
+		expect(report).toContain('  │   └─ ⚠ create_table: likes table (20260101120002_a)');
+		expect(report).toContain('      └─ ⚠ create_view: likes view (20260101120003_b)');
 	});
 
-	test('the next migration prevIds points at both open leafs', async () => {
-		const out = mkOut('dk-rebase-sqlite-');
+	test('each statement of the report appears under the migration that holds it', async () => {
+		const flow = await forkOf([renamed, [renamed, likesTable('id')].join('\n')], [indexed], { a: [renameEmail] });
 
-		snapshotPath(out, '0000_parent', makeSnapshot('p1', [ORIGIN], schemas.users));
-		snapshotPath(out, '0001_branchA', makeSnapshot('a1', ['p1'], schemas.usersAndLikes));
-		snapshotPath(
-			out,
-			'0001_primary',
-			makeSnapshot('pri1', ['p1'], schemas.usersAndGroups),
-		);
+		const report = reportOf((await checkError(flow)).humanMessage);
 
-		const result = await checkHandler(out, 'sqlite', false, false);
-
-		expect(result.leafIds).toBeDefined();
-		expect(result.leafIds!.length).toBe(2);
-		expect(new Set(result.leafIds)).toStrictEqual(new Set(['a1', 'pri1']));
+		expect(report.slice(3, 9)).toStrictEqual([
+			'  20260101120001_main',
+			'  ├── 20260101120002_a',
+			'  │   20260101120003_a',
+			'  │   └─ ⚠ rename_column: email on users table (20260101120002_a)',
+			'  └── 20260101120004_b',
+			'      └─ ⚠ create_index: users_email_idx on users table (20260101120004_b)',
+		]);
 	});
 
-	test('rebase produces a conflict report when branches conflict on the same column', async () => {
-		const out = mkOut('dk-rebase-sqlite-');
-
-		snapshotPath(out, '0000_parent', makeSnapshot('p1', [ORIGIN], schemas.usersEmailWithText));
-		snapshotPath(out, '0001_branchA', makeSnapshot('a1', ['p1'], schemas.usersEmailNotNull));
-		snapshotPath(out, '0001_primary', makeSnapshot('pri1', ['p1'], schemas.usersEmailAsInt));
-
-		const result = await checkHandler(out, 'sqlite', false, false);
-
-		expect(result.statements).toStrictEqual([]);
-		expect(result.nonCommutativityMessage).toContain(
-			'Conflicting migrations detected',
+	test('branches that change different tables do not conflict', async () => {
+		const flow = await forkOf(
+			[[usersTable('email'), postsTable(), likesTable('id')].join('\n')],
+			[[usersTable('email'), postsTable(', body: integer()')].join('\n')],
 		);
-		expect(result.nonCommutativityMessage).toContain('users');
+
+		await expect(check(flow)).resolves.toMatchObject({ report: { conflicts: [] } });
+	});
+
+	test('--fix-conflicts deletes the named migrations and writes one migration, and check then passes', async () => {
+		const flow = await forkOf([renamed], [indexed], { a: [renameEmail] });
+		const fix = (await checkError(flow)).meta?.fix as { migrations: string[] };
+		const resolved = [usersTable('contact', 'users_contact_idx'), postsTable()].join('\n');
+
+		const fixed = await flow.generate('main', resolved, { fixConflicts: true, hints: [renameEmail] });
+
+		expect(fixed.deleted).toStrictEqual(['20260101120002_a', '20260101120003_b']);
+		expect(fix.migrations.map((it) => basename(it))).toStrictEqual(fixed.deleted);
+		expect(flow.folders('main')).toStrictEqual(['20260101120001_main', fixed.folder]);
+		expect(flow.snapshot('main', fixed.folder).prevIds).toStrictEqual([
+			flow.snapshot('main', '20260101120001_main').id,
+		]);
+		expect(flow.state('main', fixed.folder)).toStrictEqual(await flow.schemaState(resolved));
+		await expect(check(flow)).resolves.toMatchObject({ report: { conflicts: [] } });
 	});
 });

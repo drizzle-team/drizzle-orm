@@ -1,59 +1,22 @@
-import chalk from 'chalk';
 import type { UpdateDeleteAction } from 'drizzle-orm/sqlite-core';
-import { existsSync, writeFileSync } from 'fs';
-import { join } from 'path';
-import { createDDL } from '../../dialects/sqlite/ddl';
-import { transformOnUpdateDelete } from '../../dialects/sqlite/grammar';
-import { nameForPk } from '../../dialects/sqlite/grammar';
-import {
-	sqliteSchemaV5,
-	type SQLiteSchemaV6,
-	sqliteSchemaV6,
-	type SqliteSnapshot,
-} from '../../dialects/sqlite/snapshot';
+import type { TypeOf } from 'zod';
+import { CommandOutputCliError } from '../../cli/errors';
 import { mapEntries } from '../../utils';
-import { prepareOutFolder, validateWithReport } from '../../utils/utils-node';
-import { outputFormat } from '../context';
-import { CommandOutputCliError } from '../errors';
-import { embeddedMigrations } from './generate-common';
-import { migrateToFoldersV3 } from './utils';
+import { createDDL } from './ddl';
+import { nameForPk, transformOnUpdateDelete } from './grammar';
+import { sqliteSchemaV5, type SQLiteSchemaV6, sqliteSchemaV6, type SqliteSnapshot } from './snapshot';
 
-export const upSqliteHandler = (out: string): string[] => {
-	migrateToFoldersV3(out);
-
-	const { snapshots } = prepareOutFolder(out);
-	const report = validateWithReport(snapshots, 'sqlite');
-
-	const upgraded: string[] = [];
-	report.nonLatest
-		.map((it) => ({
-			path: it,
-			raw: report.rawMap[it]! as Record<string, any>,
-		}))
-		.forEach((it) => {
-			const path = it.path;
-
-			const result = upToV7(it.raw);
-
-			if (outputFormat() === 'text') console.log(`[${chalk.green('✓')}] ${path}`);
-			writeFileSync(path, JSON.stringify(result, null, 2));
-
-			upgraded.push(path);
-		});
-
-	if (existsSync(join(out, 'migrations.js'))) {
-		const js = embeddedMigrations(snapshots);
-		writeFileSync(`${out}/migrations.js`, js);
+// Brings a format 5 or format 6 snapshot of drizzle-kit 0.x to the format 7 full state. It returns undefined for
+// a file that does not have the shape of its format.
+export const upToV7 = (raw: Record<string, any>): SqliteSnapshot | undefined => {
+	if (raw['version'] === '5') {
+		const parsed = sqliteSchemaV5.safeParse(raw);
+		return parsed.success ? updateToV7(updateUpToV6(parsed.data)) : undefined;
 	}
-
-	if (outputFormat() === 'text') console.log("Everything's fine 🐶🔥");
-
-	return upgraded;
-};
-
-export const upToV7 = (raw: Record<string, any>): SqliteSnapshot => {
-	if (raw['version'] === '5') return updateToV7(updateUpToV6(raw));
-	if (raw['version'] === '6') return updateToV7(sqliteSchemaV6.parse(raw));
+	if (raw['version'] === '6') {
+		const parsed = sqliteSchemaV6.safeParse(raw);
+		return parsed.success ? updateToV7(parsed.data) : undefined;
+	}
 	throw new CommandOutputCliError('up', `unexpected version of SQLite snapshot: ${raw['version']}`);
 };
 
@@ -152,10 +115,11 @@ export const updateToV7 = (snapshot: SQLiteSchemaV6): SqliteSnapshot => {
 		});
 	}
 
+	// drizzle-kit 0.x stored the renames of a migration in `_meta` with quoted names, for example `"users"."email"`.
+	// A format 7 rename string has no quotes.
+	const renameName = (key: string) => key.replaceAll('"', '');
 	const renames = [...Object.entries(snapshot._meta.tables), ...Object.entries(snapshot._meta.columns)].map(
-		([key, value]) => {
-			return `${key}->${value}`;
-		},
+		([from, to]) => `${renameName(from)}->${renameName(to)}`,
 	);
 
 	return {
@@ -168,9 +132,7 @@ export const updateToV7 = (snapshot: SQLiteSchemaV6): SqliteSnapshot => {
 	};
 };
 
-const updateUpToV6 = (json: object): SQLiteSchemaV6 => {
-	const schema = sqliteSchemaV5.parse(json);
-
+const updateUpToV6 = (schema: TypeOf<typeof sqliteSchemaV5>): SQLiteSchemaV6 => {
 	const tables = mapEntries(schema.tables, (tableKey, table) => {
 		const columns = mapEntries(table.columns, (key, value) => {
 			if (

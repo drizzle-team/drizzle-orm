@@ -17,8 +17,9 @@ import {
 	unique,
 	uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
+import { sqliteSchemaError } from 'src/cli/views';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
-import { diff, prepareTestDatabase, push, TestDatabase } from './mocks';
+import { diff, drizzleToDDL, prepareTestDatabase, push, TestDatabase } from './mocks';
 
 fs.mkdirSync('./tests/sqlite/migrations', { recursive: true });
 
@@ -1281,4 +1282,18 @@ test('Issue 6251. drop tables referencing each other', async () => {
 		'DROP TABLE `b`;',
 	];
 	expect(st).toStrictEqual(st0);
+});
+
+test('two indexes with one name on two tables are a schema error', () => {
+	const users = sqliteTable('users', { email: text() }, (t) => [index('email_idx').on(t.email)]);
+	const admins = sqliteTable('admins', { email: text() }, (t) => [index('email_idx').on(t.email)]);
+
+	const { ddl, errors } = drizzleToDDL({ users, admins });
+
+	expect(errors).toStrictEqual([{ type: 'conflict_index', name: 'email_idx', tables: ['users', 'admins'] }]);
+	expect(errors.map(sqliteSchemaError)).toStrictEqual([
+		"Two indexes have the name 'email_idx', on tables 'users' and 'admins'. SQLite needs a unique name for each index "
+		+ 'in the database. Rename one of the indexes.',
+	]);
+	expect(ddl.indexes.list().map((it) => it.table)).toStrictEqual(['users']);
 });

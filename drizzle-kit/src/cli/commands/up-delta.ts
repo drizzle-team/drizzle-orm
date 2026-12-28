@@ -2,7 +2,7 @@
 // to the delta format of a dialect. It writes or moves files only after every snapshot is converted and checked.
 
 import chalk from 'chalk';
-import { writeFileSync } from 'fs';
+import { existsSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { StateMismatchError, UnsupportedMergeError } from '../../migrations/convert';
 import type { DeltaFormat } from '../../migrations/delta-format';
@@ -12,6 +12,7 @@ import { originUUID } from '../../utils';
 import { assertSnapshotStatus } from '../../utils/utils-node';
 import { outputFormat } from '../context';
 import { CheckCliError, CommandOutputCliError, DrizzleCliError, UnsupportedSnapshotVersionCliError } from '../errors';
+import { embeddedMigrations } from './generate-common';
 import { applyFoldersV3, planFoldersV3 } from './utils';
 
 const reportIssueHint =
@@ -194,7 +195,13 @@ export const upToDeltaFormat = async (out: string, format: DeltaFormat): Promise
 		}
 	}
 
-	if (moves) applyFoldersV3(out, moves);
+	if (moves) {
+		applyFoldersV3(out, moves);
+		// The bundle file of the expo and durable-sqlite drivers imports the SQL files by path, and the move
+		// changed the paths.
+		const bundle = join(out, 'migrations.js');
+		if (existsSync(bundle)) writeFileSync(bundle, embeddedMigrations(readEntries(out).map((it) => it.path)));
+	}
 	for (const { path, text } of converted) {
 		writeFileSync(path, text);
 		if (outputFormat() === 'text') console.log(`[${chalk.green('✓')}] ${path}`);
