@@ -101,9 +101,24 @@ export const parseCheckDefinition = (value: string): string => {
 	return value.replace(/^CHECK\s*\(\(/, '').replace(/\)\)\s*$/, '');
 };
 
-export const parseViewDefinition = (value: string | null | undefined): string | null => {
+const identifierPattern = /"(?:[^"]|"")*"|[A-Za-z_][\w$]*/;
+const literalOrQualifiedNamePattern = new RegExp(
+	`\\b[be]'(?:[^'\\\\]|\\\\.)*'|'(?:[^']|'')*'|(${identifierPattern.source})((?:\\.(?:${identifierPattern.source})){2,})|"(?:[^"]|"")*"`,
+	'g',
+);
+
+// CockroachDB writes every relation in a view as database.schema.name.
+export const parseViewDefinition = (value: string | null | undefined, database: string): string | null => {
 	if (!value) return null;
-	return value.replace(/\s+/g, ' ').replace(';', '').trim();
+	return value
+		.replace(/\s+/g, ' ')
+		.replace(';', '')
+		.trim()
+		.replace(literalOrQualifiedNamePattern, (match, first: string | undefined, rest: string | undefined) => {
+			if (!first || !rest) return match;
+			const name = first.startsWith('"') ? first.slice(1, -1).replaceAll('""', '"') : first;
+			return name === database ? rest.slice(1) : match;
+		});
 };
 
 export const defaultNameForIdentitySequence = (table: string, column: string) => {
