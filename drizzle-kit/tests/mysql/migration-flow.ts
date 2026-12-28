@@ -41,6 +41,7 @@ import {
 	primaryKey,
 	serial,
 	timestamp,
+	uniqueIndex,
 	varchar,
 } from 'drizzle-orm/mysql-core';
 ${source}`,
