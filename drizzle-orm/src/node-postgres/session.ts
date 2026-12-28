@@ -254,16 +254,28 @@ export class NodePgSession<
 			? new NodePgSession(await (<pg.Pool> this.client).connect(), this.dialect, this.schema, this.options)
 			: this;
 		const tx = new NodePgTransaction<TFullSchema, TSchema>(this.dialect, session, this.schema);
-		await tx.execute(sql`begin${config ? sql` ${tx.getTransactionConfigSQL(config)}` : undefined}`);
+		let begun = false;
+		let releaseError: Error | undefined;
 		try {
+			await tx.execute(sql`begin${config ? sql` ${tx.getTransactionConfigSQL(config)}` : undefined}`);
+			begun = true;
 			const result = await transaction(tx);
 			await tx.execute(sql`commit`);
 			return result;
 		} catch (error) {
-			await tx.execute(sql`rollback`);
+			if (begun) {
+				try {
+					await tx.execute(sql`rollback`);
+				} catch (rollbackError) {
+					releaseError = rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError));
+				}
+			} else {
+				// BEGIN failed: the server's transaction state may be unknown.
+				releaseError = error instanceof Error ? error : new Error(String(error));
+			}
 			throw error;
 		} finally {
-			if (isPool) (session.client as PoolClient).release();
+			if (isPool) (session.client as PoolClient).release(releaseError);
 		}
 	}
 
