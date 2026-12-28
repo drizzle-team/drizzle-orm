@@ -215,11 +215,11 @@ test('mssql hint ids use the dbo schema', async () => {
 		missingHints: [{ type: 'rename_or_create', kind: 'table', entity: ['dbo', 'b'] }],
 	});
 
-	const sql = await mssqlMigration(prev, cur, {
+	const { sqlStatements } = await mssqlMigration(prev, cur, {
 		hints: [{ type: 'rename', kind: 'table', from: ['dbo', 'a'], to: ['dbo', 'b'] }],
 	});
 
-	expect(sql).toEqual([`EXEC sp_rename 'a', [b];`]);
+	expect(sqlStatements).toEqual([`EXEC sp_rename 'a', [b];`]);
 });
 
 test('sqlite column rename hint leaves the snapshots of the caller unchanged', async () => {

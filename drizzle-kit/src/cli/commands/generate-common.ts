@@ -3,7 +3,6 @@ import fs from 'fs';
 import { render } from 'hanji';
 import path, { join } from 'path';
 import type { CockroachSnapshot } from '../../dialects/cockroach/snapshot';
-import type { MssqlSnapshot } from '../../dialects/mssql/snapshot';
 import type { PostgresSnapshot } from '../../dialects/postgres/snapshot';
 import type { SingleStoreSnapshot } from '../../dialects/singlestore/snapshot';
 import type { DeltaSnapshot } from '../../migrations/delta-format';
@@ -16,7 +15,6 @@ import { humanLog } from '../views';
 type WriteResultConfigBase = {
 	snapshot:
 		| PostgresSnapshot
-		| MssqlSnapshot
 		| CockroachSnapshot
 		| SingleStoreSnapshot
 		| DeltaSnapshot<unknown, string, string>;

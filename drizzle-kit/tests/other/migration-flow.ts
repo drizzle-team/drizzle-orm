@@ -18,6 +18,7 @@ import { basename, dirname, join, relative } from 'path';
 import { checkDeltaMigrations } from 'src/cli/commands/check';
 import { generateMigration } from 'src/cli/commands/generate-delta';
 import { handle as pullCockroach } from 'src/cli/commands/pull-cockroach';
+import { handle as pullMssql } from 'src/cli/commands/pull-mssql';
 import { handle as pullMysql } from 'src/cli/commands/pull-mysql';
 import { handle as pullPostgres } from 'src/cli/commands/pull-postgres';
 import { handle as pullSqlite } from 'src/cli/commands/pull-sqlite';
@@ -224,6 +225,7 @@ const schemaModules: Record<DeltaFormatDialect, [string, string, string]> = {
 	mysql: ['mysql-core', 'mysqlTable', 'int'],
 	sqlite: ['sqlite-core', 'sqliteTable', 'integer'],
 	turso: ['sqlite-core', 'sqliteTable', 'integer'],
+	mssql: ['mssql-core', 'mssqlTable', 'int'],
 };
 
 // Writes a schema file of the state and returns its path, because `check` reads a schema only from files. The
@@ -253,12 +255,16 @@ const writeSchemaFile = (dialect: DeltaFormatDialect, state: TestSchema) => {
 // The sqlite handler takes the dialect as one more argument. Pull throws before it reads the argument, so the
 // tests do not pass it.
 const pullSqliteFolder = pullSqlite as unknown as typeof pullMysql;
-const pullHandlers: Record<DeltaFormatDialect, typeof pullPostgres | typeof pullCockroach | typeof pullMysql> = {
+const pullHandlers: Record<
+	DeltaFormatDialect,
+	typeof pullPostgres | typeof pullCockroach | typeof pullMysql | typeof pullMssql
+> = {
 	postgresql: pullPostgres,
 	cockroach: pullCockroach,
 	mysql: pullMysql,
 	sqlite: pullSqliteFolder,
 	turso: pullSqliteFolder,
+	mssql: pullMssql,
 };
 
 // Runs the CLI commands of a delta-format dialect on the migration folders of several git branches. Each schema

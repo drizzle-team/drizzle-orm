@@ -6,11 +6,12 @@ test("public surface exports exactly ['defineConfig']", () => {
 	expect(keys).toEqual(['defineConfig']);
 });
 
-test('the mysql programmatic API exports the same names as the postgres one', async () => {
+test('the mysql and mssql programmatic APIs export the same names as the postgres one', async () => {
 	const names = (module: object) => Object.keys(module).filter((k) => !k.startsWith('__') && k !== 'default').sort();
 	const mysql = names(await import('../../src/payload/mysql'));
 
 	expect(mysql).toEqual(names(await import('../../src/ext/api-postgres')));
+	expect(names(await import('../../src/payload/mssql'))).toEqual(mysql);
 	expect(mysql).toEqual([
 		'generateDrizzleJson',
 		'generateMigration',

@@ -36,9 +36,9 @@ export const sortsAfter = (folder: string, parent: string) => folder > parent &&
 
 type NamedFile = Pick<MigrationEntry, 'folder' | 'path'>;
 
-// Only postgres and cockroach have schemas, so the migrations table of another dialect has no schema part.
+// Only the dialects with schemas give the migrations table a schema part.
 const migrationsTableText = ({ dialect }: DeltaFormat) =>
-	dialect === 'postgresql' || dialect === 'cockroach'
+	dialect === 'postgresql' || dialect === 'cockroach' || dialect === 'mssql'
 		? 'The migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and `migrations.schema` in the '
 			+ 'config name another table.'
 		: 'The migrations table is __drizzle_migrations, unless `migrations.table` in the config names another table.';

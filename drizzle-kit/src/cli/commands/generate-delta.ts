@@ -89,7 +89,7 @@ export const generateMigration = async <TState extends State>(
 		.diff(
 			ddlPrev,
 			ddlCur,
-			resolverOf(config.hints),
+			resolverOf(config.hints, format.defaultSchema),
 			{ metadata, concurrentlyResolver: concurrentlyResolver(config.hints) },
 		);
 

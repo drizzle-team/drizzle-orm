@@ -84,7 +84,7 @@ The `'ok'` envelope is a paths-manifest — it names the files pull wrote, not t
 
 So the manifest is `{ schemaPath, snapshotPath, relationsPath?, migrationPath? }`: `schemaPath` and `snapshotPath` are always present; `relationsPath?` is optional and omitted for mssql; `migrationPath?` is optional and present only when pull wrote a new migration folder. The envelope carries no inline DDL array.
 
-When the `out` folder has no migrations yet, pull writes a new migration folder, and `snapshotPath` points to its `snapshot.json`. For postgresql, cockroach, mysql, sqlite and turso that snapshot is a base snapshot, which holds the full schema, so later `generate` runs continue from it. When the folder already has migrations, pull writes no snapshot, and `snapshotPath` is the newest existing `snapshot.json`.
+When the `out` folder has no migrations yet, pull writes a new migration folder, and `snapshotPath` points to its `snapshot.json`. For postgresql, cockroach, mysql, mssql, sqlite and turso that snapshot is a base snapshot, which holds the full schema, so later `generate` runs continue from it. When the folder already has migrations, pull writes no snapshot, and `snapshotPath` is the newest existing `snapshot.json`.
 
 The `'error'` envelope, when the driver cannot connect or introspection fails:
 

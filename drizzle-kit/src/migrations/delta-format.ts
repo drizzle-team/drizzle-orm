@@ -48,8 +48,10 @@ type Grouped<TStatement> = { jsonStatement: TStatement; sqlStatements: string[] 
 export type DeltaFormat<TState extends State = any, TStatement = any> = {
 	dialect: Dialect;
 	// The `dialect` and the `version` fields of a snapshot.
-	snapshotDialect: 'postgres' | 'cockroach' | 'mysql' | 'sqlite';
+	snapshotDialect: 'postgres' | 'cockroach' | 'mysql' | 'sqlite' | 'mssql';
 	version: string;
+	// The schema that the rename prompts leave out of a name. It is `public` when it is not set.
+	defaultSchema?: 'dbo';
 	fromEntities: (entities: Row[]) => TState;
 	validate: (snapshot: object) => ValidationResult;
 	footprintsOf: (grouped: Grouped<TStatement>) => Footprint[];
@@ -73,7 +75,7 @@ export type DeltaFormat<TState extends State = any, TStatement = any> = {
 	}>;
 	// Converts the schema files to a state, with the errors and the warnings as text. A dialect that reads
 	// `schemaSource` loads it in place of the files. The config holds the sqlite source for sqlite and turso, and
-	// the postgres source for every other dialect, so cockroach and mysql ignore `schemaSource`. `ddl` is null when
+	// the postgres source for every other dialect, so cockroach, mysql and mssql ignore `schemaSource`. `ddl` is null when
 	// `stage` failed.
 	loadSchema: (filenames: string[], schemaSource?: { load(): Promise<any> }) => Promise<
 		{ stage: string; ddl: TState | null; metadata: SchemaMetadata; errors: string[]; warnings: string[] }
