@@ -5,9 +5,11 @@ import { PgDialect } from '~/pg-core/dialect.ts';
 
 class MockPoolClient {
 	releaseCalls: unknown[] = [];
+	queryCalls: string[] = [];
 	failQuery: ((text: string) => Error | undefined) | undefined;
 
 	async query(config: { text: string }, _params: unknown[]) {
+		this.queryCalls.push(config.text);
 		const error = this.failQuery?.(config.text);
 		if (error) throw error;
 		return { rows: [] };
@@ -41,20 +43,23 @@ describe('NodePgSession.transaction', () => {
 			text.startsWith('begin') ? new Error('Connection terminated unexpectedly') : undefined;
 
 		const session = makeSession(pool);
-		const error: unknown = await session.transaction(async () => {}).catch((e) => e);
+		let callbackCalled = false;
+		const error: unknown = await session.transaction(async () => {
+			callbackCalled = true;
+		}).catch((e) => e);
 
 		expect(error).toBeInstanceOf(DrizzleQueryError);
 		const drizzleError = error as DrizzleQueryError;
 		expect((drizzleError.cause as Error).message).toBe('Connection terminated unexpectedly');
-		// The client must be released back to the pool even though `begin` threw,
-		// otherwise it is leaked for the life of the process.
-		expect(pool.client.releaseCalls).toHaveLength(1);
+		expect(callbackCalled).toBe(false);
+		expect(pool.client.queryCalls).toEqual(['begin']);
+		// Do not return a client with unknown transaction state to the pool.
+		expect(pool.client.releaseCalls).toEqual([error]);
 	});
 
 	it('destroys the pooled client when ROLLBACK fails', async () => {
 		const pool = new MockPool();
-		pool.client.failQuery = (text) =>
-			text.startsWith('rollback') ? new Error('connection is closed') : undefined;
+		pool.client.failQuery = (text) => text.startsWith('rollback') ? new Error('connection is closed') : undefined;
 
 		const session = makeSession(pool);
 		await expect(session.transaction(async () => {
@@ -74,5 +79,35 @@ describe('NodePgSession.transaction', () => {
 
 		expect(result).toBe(42);
 		expect(pool.client.releaseCalls).toEqual([undefined]);
+	});
+
+	it('rolls back after a callback failure and releases the healthy client', async () => {
+		const pool = new MockPool();
+		const session = makeSession(pool);
+		const error = new Error('callback failed');
+		await expect(session.transaction(async () => {
+			throw error;
+		})).rejects.toBe(error);
+		expect(pool.client.queryCalls).toEqual(['begin', 'rollback']);
+		expect(pool.client.releaseCalls).toEqual([undefined]);
+	});
+
+	it('preserves the commit failure if the rollback also fails', async () => {
+		const pool = new MockPool();
+		const commitFailure = new Error('commit failed');
+		const rollbackFailure = new Error('rollback failed');
+		pool.client.failQuery = (text) =>
+			text.startsWith('commit')
+				? commitFailure
+				: text.startsWith('rollback')
+				? rollbackFailure
+				: undefined;
+		const session = makeSession(pool);
+		const error = await session.transaction(async () => 42).catch((e) => e);
+		expect(error).toBeInstanceOf(DrizzleQueryError);
+		expect(error.cause).toBe(commitFailure);
+		expect(pool.client.queryCalls).toEqual(['begin', 'commit', 'rollback']);
+		expect(pool.client.releaseCalls).toHaveLength(1);
+		expect((pool.client.releaseCalls[0] as DrizzleQueryError).cause).toBe(rollbackFailure);
 	});
 });
