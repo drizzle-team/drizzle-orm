@@ -40,8 +40,6 @@ import {
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { drizzle as drizzleOrm045 } from 'orm045/netlify-db';
 import { migrate as migrateOrm045 } from 'orm045/netlify-db/migrator';
-import { drizzle as drizzleOrmRc6 } from 'ormRc6/netlify-db';
-import { migrate as migrateOrmRc6 } from 'ormRc6/netlify-db/migrator';
 import pg from 'pg';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
@@ -61,22 +59,11 @@ const skips = [] as string[];
 
 const connectionString = process.env['NETLIFY_DB_URL']!;
 
-// drizzle-orm rc.6 calls the Neon HTTP client with a string. A 1.x client accepts a string only through `query`.
-function withStringCallableHttpClient<TClient>(client: TClient): TClient {
-	const { driver, httpClient } = client as { driver?: string; httpClient?: any };
-	if (driver !== 'serverless') return client;
-	return {
-		...client,
-		httpClient: Object.assign((...args: unknown[]) => httpClient.query(...args), httpClient),
-	};
-}
-
 // COMMON
 tests(test, skips);
 migratorTests(test, {
 	migrate,
 	migrateV0: (client, config) => migrateOrm045(drizzleOrm045({ client }), config),
-	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client: withStringCallableHttpClient(client) }), config),
 });
 // queries outside a transaction go over HTTP, which keeps no statements; a transaction runs on a WebSocket session
 preparedNameTests(test);

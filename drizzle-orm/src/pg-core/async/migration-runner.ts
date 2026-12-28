@@ -1,9 +1,10 @@
+// TODO This file potentially can be moved into pg-core/migrate-program, but effect will then import "~/runtime/async.ts"
 import type { BatchItem } from '~/batch.ts';
-import type { BasePgAsyncDatabase, PgAsyncDatabase } from '~/pg-core/async/db.ts';
-import type { PgQueryResultHKT } from '~/pg-core/session.ts';
 import { asyncMigrationRunner } from '~/runtime/async.ts';
-import { type Query, type SQL, sql } from '~/sql/sql.ts';
-import type { MigrationRunner, PGMigrationRunner } from './utils.ts';
+import { sql } from '~/sql/sql.ts';
+import type { PGMigrationRunner } from '../migration-program.ts';
+import type { PgQueryResultHKT } from '../session.ts';
+import type { BasePgAsyncDatabase, PgAsyncDatabase } from './db.ts';
 
 /**
  * The migrator's view of an async database. `mode` is how it runs statements atomically:
@@ -31,12 +32,12 @@ export function pgMigrationRunner(
 			: undefined,
 	);
 
-	return { ...commonRunner, tableSchema: { id: sql`serial` } };
+	return { ...commonRunner, tableSchema: { id: sql`serial` }, nextId: () => sql`default` };
 }
 
 /**
  * The migrator's view of a DSQL database. It has no sequences, and a transaction can have only one DDL statement and no
- * DML with it, so statements run one by one
+ * DML with it, so statements run one by one - rollbacks on failure must be done manually
  */
 export function dsqlMigrationRunner(db: BasePgAsyncDatabase<PgQueryResultHKT, any>): PGMigrationRunner {
 	const commonRunner = asyncMigrationRunner(
@@ -44,7 +45,9 @@ export function dsqlMigrationRunner(db: BasePgAsyncDatabase<PgQueryResultHKT, an
 			execute: (query) => db.execute(query),
 			objects: (query) => db.session.objects(query),
 			transaction: () => {
-				throw new Error('DSQL runs no transactions');
+				throw new Error(
+					"The DSQL migrator runs no transactions: a DSQL transaction can't have more than one DDL statement, and can't have DDL and DML statements together. See https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-ddl.html",
+				);
 			},
 		},
 		async (statements) => {
@@ -54,30 +57,7 @@ export function dsqlMigrationRunner(db: BasePgAsyncDatabase<PgQueryResultHKT, an
 
 	return {
 		...commonRunner,
-		atomic: false,
 		tableSchema: { id: sql`integer` },
 		nextId: (table) => sql`(select coalesce(max("id"), 0) + 1 from ${table})`,
-	};
-}
-
-/**
- * The migrator's view of a pg proxy database. Every write goes to `callback`, which tells the server how to run it:
- * `transaction: true` - the statements all or none, in one transaction; `transaction: false` - one statement as it is
- * (a migration without a transaction, and the migrator's own records). Reads go through the proxy's queries
- */
-export function pgProxyMigrationRunner(
-	dialect: { sqlToQuery(sql: SQL): Query },
-	callback: (migrationQueries: string[], transaction: boolean) => Promise<void>,
-	objects: MigrationRunner['objects'],
-): PGMigrationRunner {
-	const send = (statements: SQL[], transaction: boolean) =>
-		callback(statements.map((statement) => dialect.sqlToQuery(statement.inlineParams()).sql), transaction);
-
-	return {
-		// used to run migrations in non tx mode
-		execute: (query) => send([query], false),
-		objects,
-		atomically: (statements) => send(statements, true),
-		tableSchema: { id: sql`serial` },
 	};
 }

@@ -4,6 +4,7 @@ import { is } from 'drizzle-orm';
 import { PgRole } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate as migrateFolder } from 'drizzle-orm/pglite/migrator';
+import { migrate as migrateFolderPro } from 'drizzle-orm/postgres/pro-migrations/pglite';
 import { join } from 'path';
 import { checkDeltaMigrations } from 'src/cli/commands/check';
 import { generateMigration } from 'src/cli/commands/generate-delta';
@@ -73,7 +74,7 @@ export const reconstructFix = (folder: string) =>
 	`Restore the migration folder from git, or delete ${folder} and every later migration, then run generate again.`;
 
 // Runs the postgres CLI commands on the migration folders of several git branches.
-export const createMigrationFlow = () => {
+export const createMigrationFlow = (proMigrations?: boolean) => {
 	const flow = createMigrationBranches<PostgresSnapshot>('postgresql');
 	const { dirOf, folders, snapshot, atTime } = flow;
 
@@ -115,6 +116,7 @@ export const createMigrationFlow = () => {
 				fixConflicts: options.fixConflicts,
 				explain: options.explain ?? false,
 				hints: new HintsHandler(options.hints),
+				pro: proMigrations,
 			}, postgresFormat), options.output);
 
 	// Runs generate and throws when it writes no migration. `folder` is the folder of the new migration, and
@@ -168,6 +170,22 @@ export const createMigrationFlow = () => {
 		}
 	};
 
+	const migratePro = async (branch: string, schema: PostgresSchema) => {
+		const client = await borrowPGlite();
+		try {
+			// `generate` runs with `pro`, and only the pro migrator runs what it writes for CONCURRENTLY
+			await migrateFolderPro(client, { migrationsFolder: dirOf(branch), logger: false });
+			const db = { query: async (query: string, params?: any[]) => (await client.query<any>(query, params)).rows };
+			// `entities` limits push to the roles of `schema`, because the database also has roles of its own.
+			const roles = Object.values(schema).filter((it) => is(it, PgRole)).map((it) => it.name);
+			const entities = roles.length > 0 ? { roles: { include: roles } } : undefined;
+			const { sqlStatements } = await push({ db, to: schema, entities });
+			return sqlStatements;
+		} finally {
+			await returnPGlite(client);
+		}
+	};
+
 	return {
 		...flow,
 		history,
@@ -181,6 +199,7 @@ export const createMigrationFlow = () => {
 		schemaWarnings,
 		appendDeltas,
 		migrate,
+		migratePro,
 	};
 };
 

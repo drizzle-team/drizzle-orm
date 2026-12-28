@@ -6,8 +6,6 @@ import { getTableConfig, integer, pgTable, serial, text, timestamp } from 'drizz
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { drizzle as drizzleOrm045 } from 'orm045/node-postgres';
 import { migrate as migrateOrm045 } from 'orm045/node-postgres/migrator';
-import { drizzle as drizzleOrmRc6 } from 'ormRc6/node-postgres';
-import { migrate as migrateOrmRc6 } from 'ormRc6/node-postgres/migrator';
 import { Pool, type QueryResult } from 'pg';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
@@ -28,7 +26,6 @@ preparedNameTests(test);
 migratorTests(test, {
 	migrate,
 	migrateV0: (client, config) => migrateOrm045(drizzleOrm045({ client }), config),
-	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
 });
 
 test('raw db.execute type matches returned data', async ({ db: fixtureDb }) => {

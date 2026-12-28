@@ -1,6 +1,6 @@
 import { readMigrationsFromRecord } from '~/migrator.utils.ts';
 import type { AnyRelations } from '~/relations.ts';
-import { migrate as coreMigrate } from '~/sqlite-core/effect/session.ts';
+import { migrate as coreMigrate } from '~/sqlite-core/effect/migration-runner.ts';
 import type { EffectSQLiteWasmDatabase } from './driver.ts';
 
 interface MigrationConfig {

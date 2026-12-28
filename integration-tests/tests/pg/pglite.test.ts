@@ -7,15 +7,15 @@ import { getTableConfig, integer, pgTable, serial, text } from 'drizzle-orm/pg-c
 import { drizzle } from 'drizzle-orm/pglite';
 import type { PgliteDatabase } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
+import { migrate as migratePro, resolveMigration } from 'drizzle-orm/postgres/pro-migrations/pglite';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { drizzle as drizzleOrm045 } from 'orm045/pglite';
 import { migrate as migrateOrm045 } from 'orm045/pglite/migrator';
-import { drizzle as drizzleOrmRc6 } from 'ormRc6/pglite';
-import { migrate as migrateOrmRc6 } from 'ormRc6/pglite/migrator';
 import { describe, expect, expectTypeOf, test as vitestTest } from 'vitest';
 import { tests } from './common';
 import { _push, pgliteTest as test } from './instrumentation';
 import { tests as migratorTests } from './migrator';
+import { proTests } from './migrator-pro';
 import { usersMigratorTable, usersTable } from './schema';
 import { assertMalformedSnapshotRejected, assertSnapshotIdNotInjectable } from './snapshot';
 import { normalizeDataWithDbCodecs } from './utils';
@@ -24,7 +24,16 @@ tests(test, []);
 migratorTests(test, {
 	migrate,
 	migrateV0: (client, config) => migrateOrm045(drizzleOrm045({ client }), config),
-	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
+// Here and not with `drizzle-orm/postgres/pglite`: PGlite takes one connection of that driver at a time, and the migrator
+// opens its own. This driver reads through PGlite's own API
+proTests(test, {
+	connection: ({ client }) => client as PGlite,
+	migrate: migratePro,
+	resolveMigration,
+	normalMigrate: migrate,
+	migrateV0: (client, config) => migrateOrm045(drizzleOrm045({ client }), config),
+	progress: false,
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/661

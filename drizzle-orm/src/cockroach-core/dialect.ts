@@ -13,8 +13,6 @@ import { type CodecIdentifier, CodecsCollection, jsonObjectCodecs } from '~/code
 import { Column } from '~/column.ts';
 import { entityKind, is } from '~/entity.ts';
 import { DrizzleError } from '~/errors.ts';
-import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import { getMigrationsToRun, type MigrationMeta } from '~/migrator.utils.ts';
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
 import type {
 	AnyOne,
@@ -43,7 +41,6 @@ import { type Name, type Query, SQL, sql, type SQLChunk, ValueRows } from '~/sql
 import { chunkKindOf, chunkKinds, isChunk, isSQLWrapper, unqualifyColumns } from '~/sql/sql.ts';
 import type { Subquery } from '~/subquery.ts';
 import { getTableName, Qualifier, Table, TableColumns } from '~/table.ts';
-import { upgradeIfNeeded } from '~/up-migrations/cockroach.ts';
 import {
 	assertUnreachable,
 	describeUnknown,
@@ -59,7 +56,6 @@ import {
 import { ViewBaseConfig } from '~/view-common.ts';
 import { View } from '~/view.ts';
 import { type CockroachCodecs, type CockroachType, resolveCockroachTypeAlias } from './codecs.ts';
-import type { CockroachSession } from './session.ts';
 import type { CockroachViewBase } from './view-base.ts';
 import type { CockroachMaterializedView } from './view.ts';
 
@@ -104,101 +100,6 @@ export class CockroachDialect {
 				rows: makeDefaultQueryMapper,
 				relationalRows: makeDefaultRqbMapper,
 			};
-	}
-
-	async migrate(
-		migrations: MigrationMeta[],
-		session: CockroachSession,
-		config: string | MigrationConfig,
-	): Promise<void | MigratorInitFailResponse> {
-		const migrationsTable = typeof config === 'string'
-			? '__drizzle_migrations'
-			: (config.migrationsTable ?? '__drizzle_migrations');
-		const migrationsSchema = typeof config === 'string'
-			? 'drizzle'
-			: (config.migrationsSchema ?? 'drizzle');
-
-		await session.execute(
-			sql`CREATE SCHEMA IF NOT EXISTS ${sql.identifier(migrationsSchema)}`,
-		);
-
-		const { newDb } = await upgradeIfNeeded(
-			migrationsSchema,
-			migrationsTable,
-			session,
-			migrations,
-		);
-
-		if (newDb) {
-			const migrationTableCreate = sql`
-			CREATE TABLE IF NOT EXISTS ${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)} (
-				id INT GENERATED ALWAYS AS IDENTITY,
-				hash text NOT NULL,
-				created_at bigint,
-				name text,
-				applied_at timestamp with time zone DEFAULT now()
-			)
-		`;
-
-			await session.execute(migrationTableCreate);
-		}
-
-		const dbMigrations = await session.objects<{
-			id: number;
-			hash: string;
-			created_at: string;
-			name: string | null;
-		}>(
-			sql`select id, hash, created_at, name from ${sql.identifier(migrationsSchema)}.${
-				sql.identifier(
-					migrationsTable,
-				)
-			}`,
-		);
-
-		if (typeof config === 'object' && config.init) {
-			if (dbMigrations.length) {
-				return { exitCode: 'databaseMigrations' as const };
-			}
-
-			if (migrations.length > 1) {
-				return { exitCode: 'localMigrations' as const };
-			}
-
-			const [migration] = migrations;
-
-			if (!migration) return;
-
-			await session.execute(
-				sql`insert into ${sql.identifier(migrationsSchema)}.${
-					sql.identifier(
-						migrationsTable,
-					)
-				} ("hash", "created_at", "name") 
-				values (${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
-			);
-
-			return;
-		}
-
-		const migrationsToRun = getMigrationsToRun({
-			localMigrations: migrations,
-			dbMigrations,
-		});
-		for await (const migration of migrationsToRun) {
-			await session.transaction(async (tx) => {
-				for (const stmt of migration.sql) {
-					await tx.execute(sql.raw(stmt));
-				}
-				await tx.execute(
-					sql`insert into ${sql.identifier(migrationsSchema)}.${
-						sql.identifier(
-							migrationsTable,
-						)
-					} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
-				);
-			});
-		}
 	}
 
 	escapeName(name: string): string {

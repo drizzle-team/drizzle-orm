@@ -39,8 +39,6 @@ import { getTableConfig } from 'drizzle-orm/pg-core';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { drizzle as drizzleOrm045 } from 'orm045/neon-http';
 import { migrate as migrateOrm045 } from 'orm045/neon-http/migrator';
-import { drizzle as drizzleOrmRc6 } from 'ormRc6/neon-http';
-import { migrate as migrateOrmRc6 } from 'ormRc6/neon-http/migrator';
 import { describe, expect, expectTypeOf, vi } from 'vitest';
 import { randomString } from '~/utils';
 import { tests } from './common';
@@ -77,7 +75,6 @@ migratorTests(test, {
 	// db.batch throws Neon's error as it is (neon-http/session.ts)
 	rawBatchErrors: true,
 	migrateV0: (client, config) => migrateOrm045(drizzleOrm045({ client }), config),
-	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/661

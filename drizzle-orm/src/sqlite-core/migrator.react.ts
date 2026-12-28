@@ -1,3 +1,4 @@
+// Apart from `migrator.utils.ts`, which every driver loads, so only the React Native drivers load `react`
 import { useEffect, useReducer } from 'react';
 
 /** What `useMigrations` of the React Native drivers (`expo-sqlite`, `op-sqlite`) reports */

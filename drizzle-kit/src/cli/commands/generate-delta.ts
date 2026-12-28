@@ -3,7 +3,7 @@
 // of the leaves and writes a base or diff snapshot. `handleExport` gives the SQL of the schema for `export`.
 
 import { randomUUID } from 'crypto';
-import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/migrator.utils';
+import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/postgres/pro-migrations/migration-program';
 import type { Footprint } from '../../commutativity/engine';
 import type { Delta } from '../../dialects/dialect';
 import type { SchemaSource } from '../../dialects/postgres/drizzle';
@@ -85,7 +85,8 @@ export const generateMigration = async <TState extends State>(
 		ddlPrev,
 		ddlCur,
 		resolverOf(config.hints),
-		{ metadata, concurrentlyResolver: concurrentlyResolver(config.hints) },
+		// Without a resolver every index statement is a plain one, which a migration can run in a transaction
+		{ metadata, concurrentlyResolver: config.pro ? concurrentlyResolver(config.hints) : undefined },
 	);
 
 	if (config.hints.hasMissingHints()) {

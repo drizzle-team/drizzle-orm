@@ -1,13 +1,10 @@
 import { entityKind } from '~/entity.ts';
 import { DrizzleQueryError, TransactionRollbackError } from '~/errors.ts';
 import type { Logger } from '~/logger.ts';
-import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import type { MigrationMeta } from '~/migrator.utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { asyncMigrationRunner, asyncQueryRuntime, runAsyncProgram } from '~/runtime/async.ts';
+import { asyncQueryRuntime } from '~/runtime/async.ts';
 import type { QueryRuntime } from '~/runtime/core.ts';
 import { fillPlaceholders, type Query, type SQL } from '~/sql/sql.ts';
-import { migrate as migrateProgram } from '~/up-migrations/mysql-program.ts';
 import type { MySqlDialect } from '../dialect.ts';
 import {
 	type AnyMySqlMapper,
@@ -168,19 +165,4 @@ export abstract class MySqlAsyncTransaction<
 			tx: MySqlAsyncTransaction<TQueryResult, TRelations>,
 		) => Promise<T>,
 	): Promise<T>;
-}
-
-/** Applies the migrations that the database doesn't have yet, in a transaction */
-export function migrate(
-	migrations: MigrationMeta[],
-	db: MySqlAsyncDatabase<MySqlQueryResultHKT, any>,
-	config: Omit<MigrationConfig, 'migrationsSchema'>,
-): Promise<void | MigratorInitFailResponse> {
-	const runner = asyncMigrationRunner({
-		execute: (query) => db.session.execute(query),
-		objects: (query) => db.session.objects(query),
-		transaction: (transaction) => db.transaction(transaction),
-	});
-
-	return runAsyncProgram(() => migrateProgram(migrations, runner, config));
 }

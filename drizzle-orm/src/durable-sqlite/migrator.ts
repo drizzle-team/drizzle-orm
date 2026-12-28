@@ -2,8 +2,8 @@ import type { MigratorInitFailResponse } from '~/migrator.ts';
 import { readMigrationsFromRecord } from '~/migrator.utils.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { runSyncProgram } from '~/runtime/sync.ts';
-import { migrate as migrateProgram } from '~/up-migrations/sqlite-program.ts';
-import { sqliteSyncMigrationRunner } from '~/up-migrations/sqlite.ts';
+import { sqliteSyncMigrationRunner } from '~/sqlite-core/async/migration-runner.ts';
+import { migrate as migrateProgram } from '~/sqlite-core/migration-program.ts';
 import type { DrizzleSqliteDODatabase } from './driver.ts';
 
 interface MigrationConfig {

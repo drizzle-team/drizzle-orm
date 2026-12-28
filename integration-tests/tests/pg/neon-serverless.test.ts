@@ -8,8 +8,6 @@ import { PgAsyncDatabase } from 'drizzle-orm/pg-core/async/db';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { drizzle as drizzleOrm045 } from 'orm045/neon-serverless';
 import { migrate as migrateOrm045 } from 'orm045/neon-serverless/migrator';
-import { drizzle as drizzleOrmRc6 } from 'ormRc6/neon-serverless';
-import { migrate as migrateOrmRc6 } from 'ormRc6/neon-serverless/migrator';
 import { describe, expect, expectTypeOf } from 'vitest';
 import { randomString } from '~/utils';
 import { tests } from './common';
@@ -33,7 +31,6 @@ preparedNameTests(test);
 migratorTests(test, {
 	migrate,
 	migrateV0: (client, config) => migrateOrm045(drizzleOrm045({ client }), config),
-	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/661

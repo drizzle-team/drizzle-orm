@@ -1,7 +1,9 @@
 import type { MigrationConfig } from '~/migrator.ts';
 import { readMigrationFiles } from '~/migrator.ts';
 import type { AnyRelations } from '~/relations.ts';
-import { migrateAsync } from '~/sqlite-core/async/session.ts';
+import { runAsyncProgram } from '~/runtime/async.ts';
+import { sqliteAsyncMigrationRunner } from '~/sqlite-core/async/migration-runner.ts';
+import { migrate as migrateProgram } from '~/sqlite-core/migration-program.ts';
 import type { BunSQLiteDatabase } from './driver.ts';
 
 export async function migrate<TRelations extends AnyRelations>(
@@ -9,5 +11,5 @@ export async function migrate<TRelations extends AnyRelations>(
 	config: MigrationConfig,
 ) {
 	const migrations = readMigrationFiles(config);
-	return await migrateAsync(migrations, db, config);
+	return await runAsyncProgram(() => migrateProgram(migrations, sqliteAsyncMigrationRunner(db), config));
 }

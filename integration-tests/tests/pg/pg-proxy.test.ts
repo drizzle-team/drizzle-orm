@@ -5,8 +5,6 @@ import { migrate } from 'drizzle-orm/pg-proxy/migrator';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { drizzle as drizzleOrm045 } from 'orm045/pg-proxy';
 import { migrate as migrateOrm045 } from 'orm045/pg-proxy/migrator';
-import { drizzle as drizzleOrmRc6 } from 'ormRc6/pg-proxy';
-import { migrate as migrateOrmRc6 } from 'ormRc6/pg-proxy/migrator';
 import { expect, expectTypeOf } from 'vitest';
 import { tests } from './common';
 import { proxyTest as test } from './instrumentation';
@@ -55,16 +53,15 @@ const oldProxy = (client: any) => ({
 });
 
 migratorTests(test, {
-	// The callback is the server. The proxy's server is one connection, so the statements run there through `db`: in a
-	// transaction when the migrator asks for one, as they are otherwise
+	// The callback is the server. The proxy's server is one connection, so the statements run there through `db`
 	migrate: (db: PgRemoteDatabase, config) =>
-		migrate(db, async (queries, transaction) => {
-			if (transaction) await db.execute(sql`begin`);
+		migrate(db, async (queries) => {
+			await db.execute(sql`begin`);
 			try {
 				for (const query of queries) await db.execute(sql.raw(query));
-				if (transaction) await db.execute(sql`commit`);
+				await db.execute(sql`commit`);
 			} catch (error) {
-				if (transaction) await db.execute(sql`rollback`);
+				await db.execute(sql`rollback`);
 				throw error;
 			}
 		}, config),
@@ -75,10 +72,6 @@ migratorTests(test, {
 		// there, where the current migrator finds it with the default config: it moves to where the tests look for it
 		await client.query(`create schema if not exists "${config.migrationsSchema}"`);
 		await client.query(`alter table drizzle.__drizzle_migrations set schema "${config.migrationsSchema}"`);
-	},
-	migrateV1: (client, config) => {
-		const proxy = oldProxy(client);
-		return migrateOrmRc6(drizzleOrmRc6(proxy.query), proxy.migrations, config);
 	},
 });
 

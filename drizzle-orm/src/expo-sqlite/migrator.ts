@@ -1,7 +1,9 @@
 import { readMigrationsFromRecord } from '~/migrator.utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { migrateSync } from '~/sqlite-core/async/session.ts';
-import { type MigrationsState, useMigrationsState } from '~/up-migrations/react.ts';
+import { runSyncProgram } from '~/runtime/sync.ts';
+import { sqliteSyncMigrationRunner } from '~/sqlite-core/async/migration-runner.ts';
+import { migrate as migrateProgram } from '~/sqlite-core/migration-program.ts';
+import { type MigrationsState, useMigrationsState } from '~/sqlite-core/migrator.react.ts';
 import type { ExpoSQLiteDatabase } from './driver.ts';
 
 interface MigrationConfig {
@@ -13,7 +15,7 @@ export async function migrate<TRelations extends AnyRelations = EmptyRelations>(
 	config: MigrationConfig,
 ) {
 	const migrations = readMigrationsFromRecord(config.migrations);
-	return migrateSync(migrations, db.session);
+	return runSyncProgram(() => migrateProgram(migrations, sqliteSyncMigrationRunner(db.session)));
 }
 
 export const useMigrations = (db: ExpoSQLiteDatabase<any>, migrations: {

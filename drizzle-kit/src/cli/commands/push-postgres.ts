@@ -47,6 +47,7 @@ export const handle = async (
 		schema: string;
 	},
 	hints: HintsHandler,
+	pro?: boolean,
 ) => {
 	const json = outputFormat() === 'json';
 	const { preparePostgresDB } = await import('../connections');
@@ -112,7 +113,7 @@ export const handle = async (
 		metadata,
 		true,
 		// Push runs each statement on its own, outside a transaction, so a CONCURRENTLY statement runs as it is
-		concurrentlyResolver(hints),
+		pro ? concurrentlyResolver(hints) : undefined,
 	);
 
 	if (hints.hasMissingHints()) {

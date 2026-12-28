@@ -13,9 +13,8 @@ import {
 } from 'drizzle-orm/pg-core';
 import { drizzle as drizzleNeonHttp, type PostgresNeonHttpDatabase } from 'drizzle-orm/postgres/neon-http';
 import { migrate } from 'drizzle-orm/postgres/neon-http/migrator';
+import { migrate as migratePro, resolveMigration } from 'drizzle-orm/postgres/pro-migrations/neon-http';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import { drizzle as drizzleOrmRc6 } from 'ormRc6/postgres/neon-http';
-import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/neon-http/migrator';
 import { describe, expect, expectTypeOf, vi } from 'vitest';
 import { randomString } from '~/utils';
 import {
@@ -33,8 +32,9 @@ import {
 	makeAllTypes,
 } from './all-types';
 import { tests } from './common';
-import { localNeonHttpOptions, postgresNeonHttpTest as test } from './instrumentation';
+import { databaseUrl, localNeonHttpOptions, postgresNeonHttpTest as test } from './instrumentation';
 import { tests as migratorTests } from './migrator';
+import { proTests } from './migrator-pro';
 import { usersMigratorTable, usersTable } from './schema';
 
 const skips = [
@@ -95,7 +95,18 @@ migratorTests(test, {
 	migrate,
 	// db.batch throws the client's error as it is (postgres/neon-http/session.ts)
 	rawBatchErrors: true,
-	migrateV1: (client, config) => migrateOrmRc6(drizzleOrmRc6({ client }), config),
+});
+proTests(test, {
+	connection: ({ database }) => {
+		const url = databaseUrl('NEON_CONNECTION_STRING', database!);
+		return { url, ...localNeonHttpOptions(url) };
+	},
+	migrate: migratePro,
+	resolveMigration,
+	normalMigrate: migrate,
+	// db.batch throws the client's error as it is (postgres/neon-http/session.ts)
+	rawBatchErrors: true,
+	progress: true,
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/661
@@ -313,7 +324,7 @@ describe('migrator', () => {
 		rmSync(migrationDir, { recursive: true });
 	});
 
-	test('migrator : a failing migration leaves broken unapplied', async ({ db }) => {
+	test('migrator : a failing migration rolls back all pending ones', async ({ db }) => {
 		await db.execute(sql`drop schema if exists "drizzle" cascade;`);
 		await db.execute(sql`drop table if exists neon_http_mig_ok`);
 
@@ -336,12 +347,13 @@ describe('migrator', () => {
 		const present = await db.execute<{ present: boolean }>(
 			sql`select to_regclass('public.neon_http_mig_ok') is not null as present`,
 		);
-		expect(present.rows[0]!.present).toBe(true);
+		// All pending migrations are one batch, so the first one is rolled back too
+		expect(present.rows[0]!.present).toBe(false);
 
 		const applied = await db.execute<{ n: number }>(
 			sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
 		);
-		expect(applied.rows[0]!.n).toBe(1);
+		expect(applied.rows[0]!.n).toBe(0);
 
 		await db.execute(sql`drop schema "drizzle" cascade`);
 		rmSync(migrationDir, { recursive: true });

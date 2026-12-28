@@ -1,8 +1,18 @@
 import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import { getMigrationsToRun, type MigrationMeta } from '~/migrator.utils.ts';
+import {
+	getMigrationsToRun,
+	matchMigrationRows,
+	type MigrationMeta,
+	type MigrationRunner,
+	type UpgradeResult,
+} from '~/migrator.utils.ts';
 import { perform, type QueryProgram } from '~/runtime/core.ts';
 import { type SQL, sql } from '~/sql/sql.ts';
-import { GET_VERSION_FOR, matchMigrationRows, type MigrationRunner, type UpgradeResult } from './utils.ts';
+
+const getVersionFor = (columns: string[]): number => {
+	if (columns.includes('name')) return 1;
+	return 0;
+};
 
 /**
  * Upgrade from version 0 to version 1:
@@ -19,7 +29,8 @@ function* upToV1(
 
 	// 1. Read all existing DB migrations
 	// Sort them by ids asc (order how they were applied)
-	const dbRows = yield* perform<{ id: number; hash: string; created_at: string }[]>(
+	// this can be null from legacy implementation where id was serial
+	const dbRows = yield* perform<{ id: number | null; hash: string; created_at: number }[]>(
 		runner.objects(sql`SELECT id, hash, created_at FROM ${table} ORDER BY id ASC`, ['id', 'hash', 'created_at']),
 	);
 
@@ -27,15 +38,24 @@ function* upToV1(
 
 	// 3. Create extra column and backfill names for matched migrations
 	const statements: SQL[] = [
-		sql`ALTER TABLE ${table} ADD ${sql.identifier('name')} text`,
-		sql`ALTER TABLE ${table} ADD ${sql.identifier('applied_at')} TIMESTAMP DEFAULT CURRENT_TIMESTAMP`,
+		sql`ALTER TABLE ${table} ADD COLUMN ${sql.identifier('name')} text`,
+		sql`ALTER TABLE ${table} ADD COLUMN ${sql.identifier('applied_at')} TEXT`,
 	];
 	for (const { row, name } of toApply) {
-		statements.push(
-			sql`UPDATE ${table} SET ${sql.identifier('name')} = ${name}, ${sql.identifier('applied_at')} = NULL WHERE ${
-				sql.identifier('id')
-			} = ${row.id}`,
-		);
+		const updateQuery = sql`UPDATE ${table} SET ${sql.identifier('name')} = ${name}, ${
+			sql.identifier('applied_at')
+		} = NULL WHERE`;
+
+		// id is NULL in tables that the first migrator created with `id SERIAL`. Rows can share a hash (the same SQL), so
+		// both hash and created_at select the row
+		if (row.id) updateQuery.append(sql` ${sql.identifier('id')} = ${row.id}`);
+		else {
+			updateQuery.append(
+				sql` ${sql.identifier('created_at')} = ${String(row.created_at)} AND ${sql.identifier('hash')} = ${row.hash}`,
+			);
+		}
+
+		statements.push(updateQuery);
 	}
 
 	yield* perform(runner.atomically(statements));
@@ -47,38 +67,26 @@ function* upToV1(
  * Version 0: Original schema (id, hash, created_at)
  * Version 1: Extended schema (id, hash, created_at, name, applied_at)
  */
-export function* upgradeIfNeeded(
+function* upgradeIfNeeded(
 	migrationsTable: string,
 	runner: MigrationRunner,
 	localMigrations: MigrationMeta[],
 ): QueryProgram<UpgradeResult> {
 	// Check if the table exists at all
-	const result = yield* perform<unknown[]>(
-		runner.objects(
-			sql`SELECT 1 FROM information_schema.tables
-			WHERE table_name = ${migrationsTable}
-			AND table_schema = DATABASE()`,
-			['1'],
-		),
+	const tableExists = yield* perform<unknown[]>(
+		runner.objects(sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${migrationsTable}`, ['1']),
 	);
 
-	if (result.length === 0) {
+	if (tableExists.length === 0) {
 		return { newDb: true };
 	}
 
 	// Table exists, check table shape
 	const rows = yield* perform<{ column_name: string }[]>(
-		runner.objects(
-			sql`SELECT column_name as \`column_name\`
-			FROM information_schema.columns
-			WHERE table_name = ${migrationsTable}
-			AND table_schema = DATABASE()
-			ORDER BY ordinal_position`,
-			['column_name'],
-		),
+		runner.objects(sql`SELECT name as column_name FROM pragma_table_info(${migrationsTable})`, ['column_name']),
 	);
 
-	const version = GET_VERSION_FOR.mysql(rows.map((r) => r.column_name));
+	const version = getVersionFor(rows.map((r) => r.column_name));
 
 	if (version < 1) yield* upToV1(migrationsTable, runner, localMigrations);
 
@@ -86,41 +94,46 @@ export function* upgradeIfNeeded(
 }
 
 /**
- * Applies the migrations that the database doesn't have yet, in one transaction (or the driver's equivalent). With
- * `init`, records the single local migration as applied, or gives the reason it can't
+ * Applies the migrations that the database doesn't have yet, all or none of them. With `init`, records the single
+ * local migration as applied, or gives the reason it can't
  */
 export function* migrate(
 	migrations: MigrationMeta[],
 	runner: MigrationRunner,
-	config: Omit<MigrationConfig, 'migrationsSchema'>,
+	config?: string | Omit<MigrationConfig, 'migrationsFolder'>,
 ): QueryProgram<void | MigratorInitFailResponse> {
-	const migrationsTable = config.migrationsTable ?? '__drizzle_migrations';
+	const migrationsTable = typeof config === 'object'
+		? config.migrationsTable ?? '__drizzle_migrations'
+		: '__drizzle_migrations';
 	const table = sql.identifier(migrationsTable);
 	const record = (migration: MigrationMeta) =>
-		sql`insert into ${table} (\`hash\`, \`created_at\`, \`name\`) values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`;
+		sql`insert into ${table} ("hash", "created_at", "name", "applied_at") values(${migration.hash}, ${migration.folderMillis}, ${migration.name}, ${
+			new Date().toISOString()
+		})`;
 
 	// Detect DB version and upgrade table schema if needed
 	const { newDb } = yield* upgradeIfNeeded(migrationsTable, runner, migrations);
 
+	// Create table with latest schema (version 1) if this is a new database
 	if (newDb) {
 		yield* perform(
 			runner.execute(sql`
 				CREATE TABLE IF NOT EXISTS ${table} (
-					id SERIAL PRIMARY KEY,
-					hash TEXT NOT NULL,
-					created_at BIGINT,
-					name TEXT,
-					applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+					id INTEGER PRIMARY KEY,
+					hash text NOT NULL,
+					created_at numeric,
+					name text,
+					applied_at TEXT
 				)
 			`),
 		);
 	}
 
 	const dbMigrations = yield* perform<{ id: number; hash: string; created_at: string; name: string | null }[]>(
-		runner.objects(sql`select id, hash, created_at, name from ${table}`, ['id', 'hash', 'created_at', 'name']),
+		runner.objects(sql`SELECT id, hash, created_at, name FROM ${table}`, ['id', 'hash', 'created_at', 'name']),
 	);
 
-	if (config.init) {
+	if (typeof config === 'object' && config.init) {
 		if (dbMigrations.length) return { exitCode: 'databaseMigrations' as const };
 		if (migrations.length > 1) return { exitCode: 'localMigrations' as const };
 

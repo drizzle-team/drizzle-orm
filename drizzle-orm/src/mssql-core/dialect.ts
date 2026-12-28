@@ -2,8 +2,6 @@ import { aliasedTable, aliasedTableSQL, aliasedViewSQL, getOriginalColumnFromAli
 import { type CodecIdentifier, CodecsCollection, jsonObjectCodecs } from '~/codecs.ts';
 import { Column } from '~/column.ts';
 import { entityKind, is } from '~/entity.ts';
-import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
-import { getMigrationsToRun, type MigrationMeta } from '~/migrator.utils.ts';
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
 import type {
 	AnyOne,
@@ -33,7 +31,6 @@ import { chunkKindOf, chunkKinds, isChunk, isSQLWrapper, unqualifyColumns } from
 import { ValueRows } from '~/sql/sql.ts';
 import type { Subquery } from '~/subquery.ts';
 import { getTableName, Qualifier, Table, TableColumns } from '~/table.ts';
-import { upgradeIfNeeded } from '~/up-migrations/mssql.ts';
 import {
 	assertUnreachable,
 	describeUnknown,
@@ -59,7 +56,6 @@ import type {
 	SelectedFieldsOrderedOutput,
 } from './query-builders/select.types.ts';
 import type { MsSqlUpdateConfig } from './query-builders/update.ts';
-import type { MsSqlSession } from './session.ts';
 import { MsSqlTable } from './table.ts';
 import type { MsSqlViewBase } from './view-base.ts';
 
@@ -116,115 +112,6 @@ export class MsSqlDialect {
 				rows: makeDefaultQueryMapper,
 				relationalRows: makeDefaultRqbMapper,
 			};
-	}
-
-	async migrate(
-		migrations: MigrationMeta[],
-		session: MsSqlSession,
-		config: MigrationConfig,
-	): Promise<void | MigratorInitFailResponse> {
-		const migrationsSchema = typeof config === 'string'
-			? 'drizzle'
-			: (config.migrationsSchema ?? 'drizzle');
-
-		const migrationSchemaCreate = sql`
-			IF NOT EXISTS (
-				SELECT 1 FROM sys.schemas WHERE name = ${migrationsSchema}
-			)
-			EXEC(\'CREATE SCHEMA ${sql.identifier(migrationsSchema)}\')
-		`;
-
-		await session.execute(migrationSchemaCreate);
-
-		const migrationsTable = typeof config === 'string'
-			? '__drizzle_migrations'
-			: (config.migrationsTable ?? '__drizzle_migrations');
-
-		// Detect DB version and upgrade table schema if needed
-		const { newDb } = await upgradeIfNeeded(
-			migrationsSchema,
-			migrationsTable,
-			session,
-			migrations,
-		);
-
-		if (newDb) {
-			const migrationTableCreate = sql`
-			IF NOT EXISTS (
-				SELECT 1 FROM INFORMATION_SCHEMA.TABLES 
-				WHERE TABLE_NAME = ${migrationsTable} AND TABLE_SCHEMA = ${migrationsSchema}
-			)
-			CREATE TABLE ${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)} (
-				id bigint identity PRIMARY KEY,
-				hash text NOT NULL,
-				created_at bigint,
-				name text,
-				applied_at datetime2 NOT NULL DEFAULT GETUTCDATE()
-			)
-		`;
-
-			await session.execute(migrationTableCreate);
-		}
-
-		const dbMigrations = (
-			await session.execute<{
-				recordset: {
-					id: number;
-					hash: string;
-					created_at: string;
-					name: string | null;
-				}[];
-			}>(
-				sql`select id, hash, created_at, name from ${sql.identifier(migrationsSchema)}.${
-					sql.identifier(
-						migrationsTable,
-					)
-				}`,
-			)
-		).recordset;
-
-		if (typeof config === 'object' && config.init) {
-			if (dbMigrations.length > 0) {
-				return { exitCode: 'databaseMigrations' as const };
-			}
-
-			if (migrations.length > 1) {
-				return { exitCode: 'localMigrations' as const };
-			}
-
-			const [migration] = migrations;
-
-			if (!migration) return;
-
-			await session.execute(
-				sql`insert into ${sql.identifier(migrationsSchema)}.${
-					sql.identifier(
-						migrationsTable,
-					)
-				} ([hash], [created_at], [name]) values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
-			);
-
-			return;
-		}
-
-		const migrationsToRun = getMigrationsToRun({
-			localMigrations: migrations,
-			dbMigrations,
-		});
-		for (const migration of migrationsToRun) {
-			await session.transaction(async (tx) => {
-				for (const stmt of migration.sql) {
-					await tx.execute(sql.raw(stmt));
-				}
-				await tx.execute(
-					sql`insert into ${sql.identifier(migrationsSchema)}.${
-						sql.identifier(
-							migrationsTable,
-						)
-					} ([hash], [created_at], [name]) values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
-				);
-			});
-		}
 	}
 
 	escapeName(name: string): string {

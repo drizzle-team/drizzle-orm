@@ -1,9 +1,9 @@
 import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
 import { EffectDrizzleQueryError } from '~/effect-core/errors.ts';
+import type { MigrationRunner } from '~/migrator.utils.ts';
 import type { SQL } from '~/sql/sql.ts';
 import { hasTelemetry } from '~/tracing.ts';
-import type { MigrationRunner } from '~/up-migrations/utils.ts';
 import { type ProgramRuntime, type QueryProgram, type QueryRuntime, runProgram, tracedSpan } from './core.ts';
 
 type AnyEffect = Effect.Effect<unknown, unknown, unknown>;

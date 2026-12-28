@@ -1,7 +1,7 @@
 import type { MigrationConfig } from '~/migrator.ts';
-import { readPgMigrationFiles } from '~/migrator.ts';
+import { readMigrationFiles } from '~/migrator.ts';
+import { migrate as coreMigrate, pgEffectMigrationRunner } from '~/pg-core/effect/migration-runner.ts';
 import type { AnyRelations } from '~/relations.ts';
-import { migrateHttp } from '../http/session.ts';
 import type { EffectPostgresNeonHttpDatabase } from './driver.ts';
 
 /**
@@ -16,6 +16,11 @@ export function migrate<TRelations extends AnyRelations>(
 	db: EffectPostgresNeonHttpDatabase<TRelations>,
 	config: MigrationConfig,
 ) {
-	const migrations = readPgMigrationFiles(config);
-	return migrateHttp(migrations, db.session, config);
+	const migrations = readMigrationFiles(config);
+	// HTTP has no interactive transactions: statements apply atomically as one batch
+	return coreMigrate(
+		migrations,
+		pgEffectMigrationRunner(db, (statements) => db.session.atomically(statements)),
+		config,
+	);
 }

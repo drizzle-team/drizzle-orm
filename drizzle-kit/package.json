@@ -58,7 +58,7 @@
 		"skills:revision:check": "tsx scripts/check-skills-revision.ts"
 	},
 	"peerDependencies": {
-		"drizzle-orm": ">=1.0.0-rc.5",
+		"drizzle-orm": ">=1.0.0-rc.7",
 		"oxc-parser": "^0.157.0"
 	},
 	"peerDependenciesMeta": {
