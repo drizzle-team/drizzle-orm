@@ -18,6 +18,24 @@ export const grey = (msg: string): string => {
 	return chalk.grey(msg);
 };
 
+const errorMessage = (err: unknown, seen = new Set<Error>()): string => {
+	if (!(err instanceof Error)) {
+		if (err === undefined || err === null) return 'Unknown error';
+		try {
+			return String(err);
+		} catch {
+			return 'Unknown error';
+		}
+	}
+	seen.add(err);
+	const message = err.message || err.name;
+	const cause = (err as Error & { cause?: unknown }).cause;
+	if (cause === undefined || cause === null || seen.size >= 5 || (cause instanceof Error && seen.has(cause))) {
+		return message;
+	}
+	return `${message}: ${errorMessage(cause, seen)}`;
+};
+
 export const error = (error: string, greyMsg: string = ''): string => {
 	return `${chalk.bgRed.bold(' Error ')} ${error} ${greyMsg ? chalk.grey(greyMsg) : ''}`.trim();
 };
@@ -509,7 +527,10 @@ export class IntrospectProgress extends TaskView {
 		return `${prefix} ${suffix}\n`;
 	};
 
-	render(): string {
+	render(status?: 'pending' | 'done' | 'rejected', err?: unknown): string {
+		if (status === 'rejected') {
+			return `[${chalk.red('✗')}] Error during introspection: ${errorMessage(err)}\n`;
+		}
 		let info = '';
 		const spin = this.spinner.value();
 		info += this.statusText(spin, this.state.tables);
@@ -539,8 +560,11 @@ export class MigrateProgress extends TaskView {
 		this.on('detach', () => clearInterval(this.timeout));
 	}
 
-	render(status: 'pending' | 'done' | 'rejected'): string {
-		if (status === 'pending' || status === 'rejected') {
+	render(status: 'pending' | 'done' | 'rejected', err?: unknown): string {
+		if (status === 'rejected') {
+			return `[${chalk.red('✗')}] Error during migration: ${errorMessage(err)}\n`;
+		}
+		if (status === 'pending') {
 			const spin = this.spinner.value();
 			return `[${spin}] applying migrations...`;
 		}
@@ -565,8 +589,11 @@ export class ProgressView extends TaskView {
 		this.on('detach', () => clearInterval(this.timeout));
 	}
 
-	render(status: 'pending' | 'done' | 'rejected'): string {
-		if (status === 'pending' || status === 'rejected') {
+	render(status: 'pending' | 'done' | 'rejected', err?: unknown): string {
+		if (status === 'rejected') {
+			return `[${chalk.red('✗')}] Error: ${errorMessage(err)}\n`;
+		}
+		if (status === 'pending') {
 			const spin = this.spinner.value();
 			return `[${spin}] ${this.progressText}\n`;
 		}
