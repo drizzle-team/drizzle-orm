@@ -275,3 +275,62 @@ ruleTester.run('enforce update with where (array option)', myRule, {
 		},
 	],
 });
+
+ruleTester.run('enforce update with where (no cross-statement state leak)', myRule, {
+	valid: [
+		// `.where(...)` chained on the update call itself stays valid even after another statement
+		'const filtered = base.where(x);\nconst a = db.update({}).set({}).where({});',
+	],
+	invalid: [
+		{
+			// a `.where()` on a previous statement must not suppress the report
+			code: 'const filtered = base.where(x);\ndb.update(users).set({});',
+			errors: [{ messageId: 'enforceUpdateWithWhere', data: { drizzleObjName: 'db' } }],
+		},
+		{
+			code: 'const filtered = base.where(x);\nthis.dataSource.db.update({}).set({});',
+			errors: [{ messageId: 'enforceUpdateWithWhere', data: { drizzleObjName: 'this.dataSource.db' } }],
+		},
+		{
+			code: 'let q = db.select().from(users).$dynamic();\nq = q.where(filter);\nawait db.update(users).set({});',
+			errors: [{ messageId: 'enforceUpdateWithWhere', data: { drizzleObjName: 'db' } }],
+		},
+	],
+});
+
+ruleTester.run('enforce update with where (.from() before .where())', myRule, {
+	valid: [
+		'const a = db.update({}).set({}).from({}).where({});',
+		'const a = db.update({}).set({}).from({}).where({}).returning();',
+	],
+	invalid: [
+		{
+			code: 'const a = db.update({}).set({}).from({});',
+			errors: [{ messageId: 'enforceUpdateWithWhere', data: { drizzleObjName: 'db' } }],
+		},
+	],
+});
+
+ruleTester.run('enforce update with where (actual chained method call)', myRule, {
+	valid: [
+		'db.update(users).set({}).from(other)["where"](filter);',
+	],
+	invalid: [
+		{
+			code: 'wrapper(db.update(users).set({})).where(filter);',
+			errors: [{ messageId: 'enforceUpdateWithWhere', data: { drizzleObjName: 'db' } }],
+		},
+		{
+			code: 'wrapper[db.update(users).set({})].where(filter);',
+			errors: [{ messageId: 'enforceUpdateWithWhere', data: { drizzleObjName: 'db' } }],
+		},
+		{
+			code: 'const where = db.update(users).set({}).where;',
+			errors: [{ messageId: 'enforceUpdateWithWhere', data: { drizzleObjName: 'db' } }],
+		},
+		{
+			code: 'db.update(users).set({})[where](filter);',
+			errors: [{ messageId: 'enforceUpdateWithWhere', data: { drizzleObjName: 'db' } }],
+		},
+	],
+});
