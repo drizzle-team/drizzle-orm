@@ -1895,8 +1895,8 @@ export function proTests<TConnection>(
 
 --  20250102000000_create
     -> create index concurrently first_id on first (id);
-     waiting for writers before build
-     done in Ns
+       waiting for writers before build
+       done in Ns
   -- ok (Ns)
 `,
 				);
@@ -1907,8 +1907,8 @@ export function proTests<TConnection>(
 
 --  20250103000000_drop
     -> drop index concurrently first_id;
-     waiting for transactions that use the table, 1 of 2
-     done in Ns
+       waiting for transactions that use the table, 1 of 2
+       done in Ns
   -- ok (Ns)
 `,
 				);
@@ -1928,8 +1928,8 @@ export function proTests<TConnection>(
 				try {
 					await expect(migrate(kit, { ...migrationConfig, logger: true })).rejects.toThrow();
 					expect(log.text()).toContain(
-						`
-Note: the failed build left the index "first_id" invalid. Queries don't use it, and every write to the table still updates it. Drop it before the next run: DROP INDEX CONCURRENTLY "public"."first_id";
+						`       failed in Ns
+       Note: the failed build left the index "first_id" invalid. Queries don't use it, and every write to the table still updates it. Drop it before the next run: DROP INDEX CONCURRENTLY "public"."first_id";
 
   -- failed (Ns): could not create unique index "first_id"
 `,

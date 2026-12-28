@@ -121,7 +121,7 @@ export function pgMigrationRunner(
 				log.progress(`failed in ${duration(elapsed())}`, true);
 
 				const left = watcher.failed && await read(watcher.failed);
-				if (left) log.note(`\nNote: ${left}`);
+				if (left) log.note(`Note: ${left}`);
 				throw error;
 			} finally {
 				await (await monitor)?.end?.().catch(() => {});

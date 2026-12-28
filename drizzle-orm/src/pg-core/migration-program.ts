@@ -14,6 +14,8 @@ export interface PGMigrationRunner extends MigrationRunner {
 type LocalMigration = Pick<MigrationMeta, 'name' | 'hash' | 'folderMillis'>;
 
 const getVersionFor = (columns: string[]): number => {
+	// for pro migrations
+	if (columns.includes('applied_statements')) return 2;
 	if (columns.includes('name')) return 1;
 	return 0;
 };

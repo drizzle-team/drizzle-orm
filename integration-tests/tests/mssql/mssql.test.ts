@@ -4256,6 +4256,61 @@ test('migrator: local migration is unapplied. Migrations timestamp is less than 
 	rmSync(migrationDir, { recursive: true });
 });
 
+test('migrator : a failed migration rolls back all pending ones', async ({ db }) => {
+	const migrationsSchema = 'drzl_migrations_rollback';
+	const migrationsTable = 'drzl_rollback';
+	const migrationsFolder = './migrations/mssql-rollback';
+
+	rmSync(migrationsFolder, { recursive: true, force: true });
+	const write = (name: string, statements: string[]) => {
+		mkdirSync(`${migrationsFolder}/${name}`, { recursive: true });
+		writeFileSync(`${migrationsFolder}/${name}/migration.sql`, statements.join('\n--> statement-breakpoint\n'));
+	};
+	const readTables = async () =>
+		(await db.execute<{ name: string }>(
+			sql`select table_name as name from information_schema.tables where table_name like 'rollback_%' order by table_name`,
+		)).recordset;
+	const readMigrations = async () =>
+		(await db.execute<{ name: string }>(
+			sql`select name from ${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)} order by id`,
+		)).recordset;
+
+	const brokenStatement = 'insert into rollback_missing values (1);';
+	write('20250101000000_first', ['create table rollback_first (id int);']);
+	write('20250102000000_second', ['create table rollback_second (id int);', brokenStatement]);
+	write('20250103000000_third', ['create table rollback_third (id int);']);
+
+	try {
+		const config = { migrationsFolder, migrationsSchema, migrationsTable };
+		await expect(migrate(db, config)).rejects.toThrow(brokenStatement);
+
+		// One transaction for all of them, so the first one is rolled back too
+		expect(await readTables()).toEqual([]);
+		expect(await readMigrations()).toEqual([]);
+
+		// fix second migration
+		write('20250102000000_second', [
+			'create table rollback_second (id int);',
+			'insert into rollback_second values (1);',
+		]);
+		await migrate(db, config);
+
+		expect(await readTables()).toEqual([
+			{ name: 'rollback_first' },
+			{ name: 'rollback_second' },
+			{ name: 'rollback_third' },
+		]);
+		expect(await readMigrations()).toEqual([
+			{ name: '20250101000000_first' },
+			{ name: '20250102000000_second' },
+			{ name: '20250103000000_third' },
+		]);
+	} finally {
+		rmSync(migrationsFolder, { recursive: true, force: true });
+		await db.execute(sql`drop table if exists rollback_first, rollback_second, rollback_third`);
+	}
+});
+
 test('insert via db.execute + select via db.execute', async ({ db }) => {
 	await db.execute(
 		sql`insert into ${usersTable} (${new Name(usersTable.name.name)}) values (${'John'})`,

@@ -99,10 +99,6 @@ async function upgradeIfNeeded(
 	return { newDb: false };
 }
 
-/**
- * Applies the migrations that the database doesn't have yet. With `init`, records the single local migration as
- * applied, or gives the reason it can't
- */
 export async function migrate(
 	migrations: MigrationMeta[],
 	session: CockroachSession,
@@ -182,8 +178,8 @@ export async function migrate(
 		localMigrations: migrations,
 		dbMigrations,
 	});
-	for await (const migration of migrationsToRun) {
-		await session.transaction(async (tx) => {
+	await session.transaction(async (tx) => {
+		for (const migration of migrationsToRun) {
 			for (const stmt of migration.sql) {
 				await tx.execute(sql.raw(stmt));
 			}
@@ -194,6 +190,6 @@ export async function migrate(
 					)
 				} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
 			);
-		});
-	}
+		}
+	});
 }

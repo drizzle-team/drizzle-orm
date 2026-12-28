@@ -42,7 +42,7 @@ export function migrationLogger(output: Output) {
 		note: (text: string) => line(`       ${text}`),
 		/** On a terminal one line is redrawn until the `last` text; elsewhere (CI, a log file) lines are added */
 		progress(text: string, last: boolean) {
-			output.write(output.isTTY === true ? `\r\x1b[2K       ${text}${last ? '\n' : ''}` : `     ${text}\n`);
+			output.write(output.isTTY === true ? `\r\x1b[2K       ${text}${last ? '\n' : ''}` : `       ${text}\n`);
 		},
 		done: () => line(`  -- ok (${duration(Date.now() - startedAt)})`),
 		failed: (error: string) => line(`\n  -- failed (${duration(Date.now() - startedAt)}): ${error}`),

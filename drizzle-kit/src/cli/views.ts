@@ -1966,7 +1966,8 @@ export class MigratePgProProgress extends TaskView implements MigrationLogger {
 
 		if (status === 'rejected') {
 			lines.push(`[${chalk.red('✗')}] ${this.current ? `${this.current.name} failed:` : 'Error during migration:'}`);
-			if (this.current && !this.log) lines.push(...this.fit(this.current.lines));
+			// An empty line between what the migrator logged and the failure
+			if (this.current && !this.log) lines.push(...this.fit(this.current.lines), '');
 
 			if (this.failureInfo?.length) lines.push(...this.failureInfo);
 			else {

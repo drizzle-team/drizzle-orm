@@ -117,12 +117,6 @@ export function writeResult(
 
 	if (!json) {
 		render(`[${chalk.green('✓')}] Your SQL migration ➜ ${chalk.bold.underline.blue(migrationPath)} 🚀`);
-		if (noTransactionDirective) {
-			render(
-				`[${chalk.yellow('i')}] This migration runs without a transaction, because some of its statements can't `
-					+ 'run inside one. If a statement fails, the statements before it stay applied.',
-			);
-		}
 	}
 
 	if (type === 'introspect') {
