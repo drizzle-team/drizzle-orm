@@ -283,5 +283,33 @@ ruleTester.run('enforce delete with where (no cross-statement state leak)', myRu
 			code: 'const filtered = base.where(x);\nthis.dataSource.db.delete({});',
 			errors: [{ messageId: 'enforceDeleteWithWhere', data: { drizzleObjName: 'this.dataSource.db' } }],
 		},
+		{
+			code: 'let q = db.select().from(users).$dynamic();\nq = q.where(filter);\nawait db.delete(users);',
+			errors: [{ messageId: 'enforceDeleteWithWhere', data: { drizzleObjName: 'db' } }],
+		},
+	],
+});
+
+ruleTester.run('enforce delete with where (actual chained method call)', myRule, {
+	valid: [
+		'db.delete(users)["where"](filter);',
+	],
+	invalid: [
+		{
+			code: 'wrapper(db.delete(users)).where(filter);',
+			errors: [{ messageId: 'enforceDeleteWithWhere', data: { drizzleObjName: 'db' } }],
+		},
+		{
+			code: 'wrapper[db.delete(users)].where(filter);',
+			errors: [{ messageId: 'enforceDeleteWithWhere', data: { drizzleObjName: 'db' } }],
+		},
+		{
+			code: 'const where = db.delete(users).where;',
+			errors: [{ messageId: 'enforceDeleteWithWhere', data: { drizzleObjName: 'db' } }],
+		},
+		{
+			code: 'db.delete(users)[where](filter);',
+			errors: [{ messageId: 'enforceDeleteWithWhere', data: { drizzleObjName: 'db' } }],
+		},
 	],
 });
