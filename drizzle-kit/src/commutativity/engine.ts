@@ -235,7 +235,10 @@ export const describeFootprint = ({ statementType: action, statementTarget }: Fo
 	} else if (kind === 'index' || kind === 'column') {
 		description = `${action}: ${name} on ${target.table} table`;
 	} else if (['enum', 'sequence', 'view'].includes(kind) || (kind === 'table' && action.endsWith('_table'))) {
-		description = `${action}: ${name} in ${target.schema || 'schema'} schema`;
+		// A dialect without schemas, such as mysql, stores an empty schema part.
+		description = target.schema === ''
+			? `${action}: ${name} ${kind}`
+			: `${action}: ${name} in ${target.schema || 'schema'} schema`;
 	}
 	return { description, target, action };
 };

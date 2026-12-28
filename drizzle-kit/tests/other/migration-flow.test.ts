@@ -4,7 +4,7 @@
 import { join } from 'path';
 import { assertConflictOptions } from 'src/cli/commands/check';
 import { errorToEnvelope } from 'src/cli/errors';
-import { deltaFormatDialects, deltaFormats } from 'src/migrations/registry';
+import { type DeltaFormatDialect, deltaFormatDialects, deltaFormats } from 'src/migrations/registry';
 import { afterAll, describe, expect, test } from 'vitest';
 import { rename } from '../postgres/migration-flow';
 import { createFlow, type Flow, type TestSchema } from './migration-flow';
@@ -37,13 +37,23 @@ const indexAsUsual = (name: string) =>
 
 const conflictMarkers = '<<<<<<< HEAD\n{ "id": "a" }\n=======\n{ "id": "b" }\n>>>>>>> feature\n';
 
-const sortsBeforeMessage =
+// Mysql has no schemas, so its footprints and its migrations table have no schema part.
+const schemaOf = (dialect: DeltaFormatDialect) => (dialect === 'mysql' ? '' : 'public');
+
+const migrationsTableText: Record<DeltaFormatDialect, string> = {
+	postgresql: 'The migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and '
+		+ '`migrations.schema` in the config name another table.',
+	cockroach: 'The migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and '
+		+ '`migrations.schema` in the config name another table.',
+	mysql: 'The migrations table is __drizzle_migrations, unless `migrations.table` in the config names another table.',
+};
+
+const sortsBeforeMessage = (dialect: DeltaFormatDialect) =>
 	'Migration 20260101115959_main sorts before its parent 20260101120001_main, so migrate can run it first. '
 	+ 'Rename the folders so that 20260101115959_main sorts after 20260101120001_main. migrate finds the migrations '
 	+ 'that a database already ran by folder name. So in each database that already ran a renamed migration, set '
-	+ '`name` of its row in the migrations table to the new folder name, or migrate runs that migration again. The '
-	+ 'migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and `migrations.schema` in the '
-	+ 'config name another table.';
+	+ '`name` of its row in the migrations table to the new folder name, or migrate runs that migration again. '
+	+ migrationsTableText[dialect];
 
 const sortsBeforeEnvelope = {
 	status: 'error',
@@ -82,7 +92,7 @@ describe.each(deltaFormatDialects)('migration flow for %s', (dialect) => {
 		expect(flow.snapshot('main', firstFolder).type).toBe('base');
 		const diff = diffSnapshot(flow, 'main', second.folder);
 		expect(diff.footprints).toMatchObject([
-			{ statementType: 'add_column', statementTarget: ['column', 'public', 'users', 'email'] },
+			{ statementType: 'add_column', statementTarget: ['column', schemaOf(dialect), 'users', 'email'] },
 		]);
 		expect(diff).not.toHaveProperty('ddl');
 		expect(flow.state('main', second.folder)).toStrictEqual(
@@ -160,6 +170,22 @@ describe.each(deltaFormatDialects)('migration flow for %s', (dialect) => {
 			/generate --fix-conflicts/,
 		);
 		expect(() => assertConflictOptions('generate', dialect, { fixConflicts: true })).not.toThrow();
+	});
+
+	test('an old snapshot asks for drizzle-kit up, and a newer snapshot is unsupported', async () => {
+		const flow = createFlow(dialect);
+		await flow.generate('main', base);
+		const [folder] = flow.folders('main');
+		const current = flow.snapshot('main', folder);
+
+		flow.downgradeToOldFormat('main');
+		await expect(flow.check('main')).rejects.toThrow(/is not of the latest version, please run "drizzle-kit up"/);
+		await expect(flow.generate('main', base)).rejects.toThrow(/please run "drizzle-kit up"/);
+
+		const newer = { ...current, version: String(Number(version) + 1) };
+		flow.overwriteSnapshot('main', folder, JSON.stringify(newer, null, 2));
+		await expect(flow.check('main')).rejects.toThrow(/snapshot is of unsupported version/);
+		await expect(flow.generate('main', base)).rejects.toThrow(/snapshot is of unsupported version/);
 	});
 
 	test('up converts an old folder and keeps every state', async () => {
@@ -268,8 +294,8 @@ describe.each(deltaFormatDialects)('migration flow for %s', (dialect) => {
 		await generateLinear(flow, 2);
 		flow.renameFolder('main', '20260101120002_main', '20260101115959_main');
 
-		await expect(flow.check('main')).rejects.toThrow(sortsBeforeMessage);
-		await expect(flow.generate('main', linear[2])).rejects.toThrow(sortsBeforeMessage);
+		await expect(flow.check('main')).rejects.toThrow(sortsBeforeMessage(dialect));
+		await expect(flow.generate('main', linear[2])).rejects.toThrow(sortsBeforeMessage(dialect));
 		expect(errorToEnvelope(await flow.check('main').catch((e) => e))).toStrictEqual(sortsBeforeEnvelope);
 	});
 
@@ -360,7 +386,7 @@ describe.each(deltaFormatDialects)('migration flow for %s', (dialect) => {
 
 		const error = await flow.up('main').catch((e: unknown) => e);
 
-		expect((error as Error).message).toBe(sortsBeforeMessage);
+		expect((error as Error).message).toBe(sortsBeforeMessage(dialect));
 		expect(errorToEnvelope(error)).toStrictEqual(sortsBeforeEnvelope);
 		expect(flow.files('main')).toStrictEqual(before);
 	});
@@ -395,5 +421,5 @@ describe.each(deltaFormatDialects)('migration flow for %s', (dialect) => {
 });
 
 test('--fix-conflicts fails for a dialect without the delta format and names --ignore-conflicts', () => {
-	expect(() => assertConflictOptions('generate', 'mysql', { fixConflicts: true })).toThrow(/--ignore-conflicts/);
+	expect(() => assertConflictOptions('generate', 'sqlite', { fixConflicts: true })).toThrow(/--ignore-conflicts/);
 });

@@ -4,7 +4,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { check, exportSql, generate, pull, push, up } from '../cli-sdk/index.js';
 import type { Hint } from '../cli-sdk/index.js';
-import { deltaFormatDialects } from '../migrations/registry.js';
+import { listDeltaFormatDialects } from '../migrations/registry.js';
 
 // Under moduleResolution:"node", the MCP SDK's registerTool generic — which resolves
 // both zod/v3 and zod/v4/core as distinct module paths and unifies them against the
@@ -59,8 +59,8 @@ const unexpectedErrorEnvelope = (): SdkEnvelope => ({
 });
 
 export function createDrizzleMcpServer(): McpServer {
-	const deltaFormatAnd = deltaFormatDialects.join(' and ');
-	const deltaFormatOr = deltaFormatDialects.join(' or ');
+	const deltaFormatAnd = listDeltaFormatDialects('and');
+	const deltaFormatOr = listDeltaFormatDialects('or');
 	const server = new McpServer({
 		name: 'drizzle',
 		version: process.env.DRIZZLE_KIT_VERSION ?? '0.0.0',

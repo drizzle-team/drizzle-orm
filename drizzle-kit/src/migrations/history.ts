@@ -36,15 +36,21 @@ export const sortsAfter = (folder: string, parent: string) => folder > parent &&
 
 type NamedFile = Pick<MigrationEntry, 'folder' | 'path'>;
 
-export const folderOrderError = (node: NamedFile, parent: NamedFile) =>
+// Mysql has no schemas, so its migrations table has no schema part.
+const migrationsTableText = ({ dialect }: DeltaFormat) =>
+	dialect === 'mysql'
+		? 'The migrations table is __drizzle_migrations, unless `migrations.table` in the config names another table.'
+		: 'The migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and `migrations.schema` in the '
+			+ 'config name another table.';
+
+export const folderOrderError = (node: NamedFile, parent: NamedFile, format: DeltaFormat) =>
 	new CheckCliError(
 		'order',
 		`Migration ${node.folder} sorts before its parent ${parent.folder}, so migrate can run it first. `
 			+ `Rename the folders so that ${node.folder} sorts after ${parent.folder}. migrate finds the migrations `
 			+ 'that a database already ran by folder name. So in each database that already ran a renamed migration, set '
-			+ '`name` of its row in the migrations table to the new folder name, or migrate runs that migration again. The '
-			+ 'migrations table is drizzle.__drizzle_migrations, unless `migrations.table` and `migrations.schema` in the '
-			+ 'config name another table.',
+			+ '`name` of its row in the migrations table to the new folder name, or migrate runs that migration again. '
+			+ migrationsTableText(format),
 		{ snapshot: node.path, parentSnapshot: parent.path },
 	);
 
@@ -103,7 +109,7 @@ export const assertHistory = (entries: MigrationEntry[], format: DeltaFormat) =>
 			if (parentId === originUUID) continue;
 			const parent = byId.get(parentId);
 			if (!parent) throw broken(node, missingParentMessage(node.folder, parentId), { parentId });
-			if (!sortsAfter(node.folder, parent.folder)) throw folderOrderError(node, parent);
+			if (!sortsAfter(node.folder, parent.folder)) throw folderOrderError(node, parent, format);
 		}
 	}
 };

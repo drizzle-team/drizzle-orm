@@ -9,7 +9,6 @@ import {
 	UnsupportedSnapshotVersionCliError,
 } from '../cli/errors';
 import { snapshotValidator as mssqlValidatorSnapshot } from '../dialects/mssql/snapshot';
-import { snapshotValidator as mysqlSnapshotValidator } from '../dialects/mysql/snapshot';
 import { snapshotValidator as singlestoreSnapshotValidator } from '../dialects/singlestore/snapshot';
 import { snapshotValidator as sqliteStapshotValidator } from '../dialects/sqlite/snapshot';
 import type { DeltaFormatDialect } from '../migrations/registry';
@@ -162,16 +161,6 @@ const assertVersion = (
 	return null;
 };
 
-const mysqlValidator = (snapshot: object): ValidationResult => {
-	const versionError = assertVersion(snapshot, 6);
-	if (versionError) return { status: versionError };
-
-	const { success } = mysqlSnapshotValidator.parse(snapshot);
-	if (!success) return { status: 'malformed', errors: [] };
-
-	return { status: 'valid' };
-};
-
 const mssqlSnapshotValidator = (snapshot: object): ValidationResult => {
 	const versionError = assertVersion(snapshot, 2);
 	if (versionError) return { status: versionError };
@@ -240,8 +229,6 @@ export const validatorForDialect = (
 			return sqliteValidator;
 		case 'turso':
 			return sqliteValidator;
-		case 'mysql':
-			return mysqlValidator;
 		case 'singlestore':
 			return singlestoreValidator;
 		case 'mssql':

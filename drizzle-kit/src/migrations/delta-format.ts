@@ -49,11 +49,13 @@ type Grouped<TStatement> = { jsonStatement: TStatement; sqlStatements: string[] 
 export type DeltaFormat<TState extends State = any, TStatement = any> = {
 	dialect: Dialect;
 	// The `dialect` and the `version` fields of a snapshot.
-	snapshotDialect: 'postgres' | 'cockroach';
+	snapshotDialect: 'postgres' | 'cockroach' | 'mysql';
 	version: string;
 	fromEntities: (entities: Row[]) => TState;
 	validate: (snapshot: object) => ValidationResult;
 	footprintsOf: (grouped: Grouped<TStatement>) => Footprint[];
+	// Gives an error text for each statement of the diff that generate must refuse. `to` is the new state.
+	statementErrors?: (statements: TStatement[], to: TState) => string[];
 	// Runs the diff of the dialect. `keepGeneratedNames` and `concurrentlyResolver` are the options of the same name
 	// of a diff that has them. `noTransaction` is true when the statements can't run inside a transaction.
 	diff: (
@@ -69,8 +71,8 @@ export type DeltaFormat<TState extends State = any, TStatement = any> = {
 		noTransaction?: boolean;
 	}>;
 	// Converts the schema files to a state, with the errors and the warnings as text. A dialect that reads
-	// `schemaSource` loads it in place of the files. Cockroach ignores `schemaSource`, because the config holds the
-	// postgres source for it. `ddl` is null when `stage` failed.
+	// `schemaSource` loads it in place of the files. Cockroach and mysql ignore `schemaSource`, because the config
+	// holds the postgres source for them. `ddl` is null when `stage` failed.
 	loadSchema: (filenames: string[], schemaSource?: SchemaSource) => Promise<
 		{ stage: string; ddl: TState | null; metadata: SchemaMetadata; errors: string[]; warnings: string[] }
 	>;

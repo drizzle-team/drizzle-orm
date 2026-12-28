@@ -4,9 +4,11 @@
 
 Every migration has its own folder, `<out>/<YYYYMMDDHHMMSS>_<name>/`, with `migration.sql` and `snapshot.json`. Every snapshot has an `id` and a `prevIds` array. The first snapshot has the origin id `00000000-0000-0000-0000-000000000000` as its only parent.
 
-Postgres, mysql, sqlite and turso have a branch check. The other dialects have none.
+Postgres, cockroach, mysql, sqlite and turso have a branch check. The other dialects have none.
 
-## Postgres: compare the footprints of two branches
+## Postgres, cockroach and mysql: compare the footprints of two branches
+
+Cockroach (format 2) and mysql (format 7) store the same base and diff snapshots as postgres, and `check` compares their footprints in the same way. This section uses postgres for its examples. Mysql has no schemas, so its keys have no schema part, and its footprint targets keep an empty string at the place of the schema.
 
 Postgres snapshots use format 11. The first snapshot is a base snapshot with the full state, and a folder holds one base snapshot. Every later snapshot is a diff snapshot with the deltas of its own migration: one `create`, `drop`, `alter` or `rename` for each changed entity. A delta names its entity by key. Except for a base snapshot from the programmatic API, every snapshot also stores a footprint for each statement of its migration in `footprints`, as `generate`, `pull` or `up` computed them. A base snapshot from the programmatic API stores an empty list, because every branch shares the base and the check never compares its footprints. A footprint names the kind and the target of its statement and the nodes that the statement writes, reads and shares a write of.
 
@@ -125,7 +127,7 @@ The footprint rules are also the source of the commutativity matrix. `tests/post
 
 The file stores verdicts only. A rule change that keeps every verdict leaves no diff in the file. The same test writes the reason for each conflict to a JSON file for the visualizer page: `GEN_MATRIX=<out.json> pnpm vitest run tests/postgres/commutativity.matrix-gen.test.ts`.
 
-## mysql, sqlite and turso: compare full states at each fork
+## sqlite and turso: compare full states at each fork
 
 These dialects store the full state in every snapshot: `{ version, dialect, id, prevIds, ddl, renames }`. Their check uses the conflict-list walk, `ConflictListCommutativity.detectNonCommutative`:
 

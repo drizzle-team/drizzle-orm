@@ -108,7 +108,7 @@ export const upToDeltaFormat = async (out: string, format: DeltaFormat): Promise
 					);
 				}
 				if (!sortsAfter(file.folder, parent.folder)) {
-					throw moves ? journalOrderError(file, parent) : folderOrderError(file, parent);
+					throw moves ? journalOrderError(file, parent) : folderOrderError(file, parent, format);
 				}
 			}
 		}

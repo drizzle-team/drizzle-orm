@@ -1,63 +1,15 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
-import { checkHandler } from 'src/cli/commands/check';
-import { handle as generate } from 'src/cli/commands/generate-mysql';
-import { upMysqlHandler } from 'src/cli/commands/up-mysql';
-import { runWithCliContext } from 'src/cli/context';
-import { HintsHandler } from 'src/cli/hints';
-import { SchemaSource } from 'src/dialects/postgres/drizzle';
+import { randomUUID } from 'crypto';
+import { normalizeDDL } from 'src/dialects/ddl-canonical';
+import { deltaFormats } from 'src/migrations/registry';
 import { originUUID } from 'src/utils';
-import { expect, onTestFinished, test } from 'vitest';
+import { expect, test } from 'vitest';
+import { createUpFlow, schemaFile } from './migration-flow';
 
-// Verifies that `up` converts the mysql folders that drizzle-kit 0.x wrote, so that `check` passes and `generate`
-// with the matching schema finds no changes. The fixtures follow the serializers of the released versions:
-// format 3 from 0.12.0 to 0.16.0, format 4 from 0.16.1 to 0.16.9, format 5 from 0.17.0 to 0.31.x.
+// Verifies that `up` converts the mysql folders that drizzle-kit 0.x wrote to format 7 in one run, so that `check`
+// passes and `generate` with the matching schema finds no changes. The fixtures follow the serializers of the
+// released versions: format 3 from 0.12.0 to 0.16.0, format 4 from 0.16.1 to 0.16.9, format 5 from 0.17.0 to 0.31.x.
 
-const quietly = <T>(fn: () => Promise<T>) => runWithCliContext({ output: 'json', interactive: false }, fn);
-
-const tempDir = (parent: string, prefix: string) => {
-	mkdirSync(parent, { recursive: true });
-	const dir = mkdtempSync(join(parent, prefix));
-	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-	return dir;
-};
-
-const writeFiles = (out: string, files: Record<string, unknown>) => {
-	for (const [path, content] of Object.entries(files)) {
-		const full = join(out, path);
-		mkdirSync(join(full, '..'), { recursive: true });
-		writeFileSync(full, typeof content === 'string' ? content : JSON.stringify(content, null, 2));
-	}
-};
-
-// The schema file must be inside the package, so that it can import `drizzle-orm`.
-const generateWith = async (out: string, schema: string) => {
-	const path = join(tempDir('tests/mysql/tmp', 'schema-'), 'schema.ts');
-	writeFileSync(path, schema);
-	const filenames = [path];
-	return quietly(async () =>
-		generate({
-			dialect: 'mysql',
-			filenames,
-			schemaSource: SchemaSource.fromFilenames(filenames),
-			out,
-			breakpoints: true,
-			name: 'next',
-			custom: false,
-			bundle: false,
-			explain: false,
-			hints: new HintsHandler(),
-		}, await checkHandler(out, 'mysql'))
-	);
-};
-
-const snapshotsOf = (out: string) =>
-	readdirSync(out).sort().map((folder) => JSON.parse(readFileSync(join(out, folder, 'snapshot.json'), 'utf8')));
-
-const imports = `import { sql } from 'drizzle-orm';
-import { check, date, datetime, decimal, index, int, mysqlTable, primaryKey, serial, timestamp, varchar } from 'drizzle-orm/mysql-core';
-`;
+const format = deltaFormats.mysql;
 
 // The schema of the old snapshots, written with the current `drizzle-orm`.
 const usersSchema = `export const users = mysqlTable('users', {
@@ -81,6 +33,8 @@ const membershipsSchema = `export const memberships = mysqlTable('memberships', 
 	postId: int('post_id').notNull(),
 }, (t) => [primaryKey({ columns: [t.userId, t.postId] }), check('memberships_user_check', sql\`\${t.userId} > 0\`)]);
 `;
+
+const renameDelta = { op: 'rename', key: 'columns\0["users","email"]', set: { name: 'name' } };
 
 // A column as the serializers of 0.12.0 to 0.16.9 wrote it. `JSON.stringify` turned a `Date` default into an
 // ISO string without quotes, `defaultNow()` was `now()`, and `serial` had no `autoincrement`.
@@ -131,10 +85,10 @@ const oldTables = (contact: string) => ({
 });
 
 test('up converts a format 3 folder of drizzle-kit 0.12 to 0.16.0', async () => {
-	const out = tempDir(tmpdir(), 'mysql-up-v3-');
+	const flow = createUpFlow();
 	const ids = ['0f9b3a52-6f0e-4b8c-9a0e-3c1c1b0f0a01', '0f9b3a52-6f0e-4b8c-9a0e-3c1c1b0f0a02'];
 	// 0.16.0 wrote one folder for each migration, named by the UTC time.
-	writeFiles(out, {
+	flow.write({
 		'20230111120000/snapshot.json': {
 			version: '3',
 			dialect: 'mysql',
@@ -155,20 +109,22 @@ test('up converts a format 3 folder of drizzle-kit 0.12 to 0.16.0', async () => 
 		'20230112120000/migration.sql': '',
 	});
 
-	expect(await quietly(async () => upMysqlHandler(out))).toHaveLength(2);
+	expect(await flow.up('main')).toHaveLength(2);
 
-	expect(snapshotsOf(out).map((it) => [it.version, it.id, it.prevIds])).toStrictEqual([
-		['6', ids[0], [originUUID]],
-		['6', ids[1], [ids[0]]],
-	]);
-	await quietly(() => checkHandler(out, 'mysql'));
-	expect(await generateWith(out, imports + usersSchema)).toMatchObject({ status: 'no_changes' });
+	const folders = flow.folders('main');
+	expect(folders.map((folder) => flow.snapshot('main', folder)).map((it) => [it.id, it.type, it.version, it.prevIds]))
+		.toStrictEqual([
+			[ids[0], 'base', '7', [originUUID]],
+			[ids[1], 'diff', '7', [ids[0]]],
+		]);
+	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
+	expect(await flow.tryGenerate('main', usersSchema)).toMatchObject({ status: 'no_changes' });
 });
 
 test('up converts a format 4 folder of drizzle-kit 0.16.1 to 0.16.8', async () => {
-	const out = tempDir(tmpdir(), 'mysql-up-v4-');
+	const flow = createUpFlow();
 	const id = '1f9b3a52-6f0e-4b8c-9a0e-3c1c1b0f0a01';
-	writeFiles(out, {
+	flow.write({
 		'20230120120000/snapshot.json': {
 			version: '4',
 			dialect: 'mysql',
@@ -180,19 +136,20 @@ test('up converts a format 4 folder of drizzle-kit 0.16.1 to 0.16.8', async () =
 		'20230120120000/migration.sql': '',
 	});
 
-	await quietly(async () => upMysqlHandler(out));
+	await flow.up('main');
 
-	await quietly(() => checkHandler(out, 'mysql'));
-	expect(await generateWith(out, imports + usersSchema)).toMatchObject({ status: 'no_changes' });
+	expect(flow.folders('main').map((folder) => flow.snapshot('main', folder).version)).toStrictEqual(['7']);
+	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
+	expect(await flow.tryGenerate('main', usersSchema)).toMatchObject({ status: 'no_changes' });
 });
 
 test('up converts a format 4 journal folder of drizzle-kit 0.16.9 and keeps its rename', async () => {
-	const out = tempDir(tmpdir(), 'mysql-up-v4-journal-');
+	const flow = createUpFlow();
 	const ids = ['2f9b3a52-6f0e-4b8c-9a0e-3c1c1b0f0a01', '2f9b3a52-6f0e-4b8c-9a0e-3c1c1b0f0a02'];
 	const when = Date.UTC(2023, 0, 31, 12, 0, 0);
 	// 0.16.9 wrote the journal layout, and `_meta` with the renames of a migration.
 	const meta = (columns: Record<string, string>) => ({ schemas: {}, tables: {}, columns });
-	writeFiles(out, {
+	flow.write({
 		'meta/_journal.json': {
 			version: '5',
 			dialect: 'mysql',
@@ -220,11 +177,13 @@ test('up converts a format 4 journal folder of drizzle-kit 0.16.9 and keeps its 
 		'0001_tidy_storm.sql': '',
 	});
 
-	await quietly(async () => upMysqlHandler(out));
+	await flow.up('main');
 
-	expect(snapshotsOf(out).map((it) => it.renames)).toStrictEqual([[], ['users.email->users.name']]);
-	await quietly(() => checkHandler(out, 'mysql'));
-	expect(await generateWith(out, imports + usersSchema)).toMatchObject({ status: 'no_changes' });
+	const folders = flow.folders('main');
+	expect(folders.map((folder) => flow.snapshot('main', folder).version)).toStrictEqual(['7', '7']);
+	expect(flow.deltas('main', folders[1])).toStrictEqual([renameDelta]);
+	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
+	expect(await flow.tryGenerate('main', usersSchema)).toMatchObject({ status: 'no_changes' });
 });
 
 // drizzle-kit 0.17.0 to 0.19.0 marked a single-column primary key only with `primaryKey` of the column, kept
@@ -300,7 +259,7 @@ test.each([
 	['0.17.0 to 0.19.0', false],
 	['0.31', true],
 ])('up converts a format 5 journal folder of drizzle-kit %s and keeps its renames', async (_, isLate) => {
-	const out = tempDir(tmpdir(), 'mysql-up-v5-');
+	const flow = createUpFlow();
 	const ids = ['3f9b3a52-6f0e-4b8c-9a0e-3c1c1b0f0a01', '3f9b3a52-6f0e-4b8c-9a0e-3c1c1b0f0a02'];
 	const when = Date.UTC(2024, 0, 1, 12, 0, 0);
 	const snapshot = (id: string, prevId: string, contact: string, columns: Record<string, string>) => ({
@@ -313,7 +272,7 @@ test.each([
 		_meta: { schemas: {}, tables: {}, columns },
 		...(isLate && { internal: { tables: {}, indexes: {} } }),
 	});
-	writeFiles(out, {
+	flow.write({
 		'meta/_journal.json': {
 			version: isLate ? '7' : '5',
 			dialect: 'mysql',
@@ -331,13 +290,115 @@ test.each([
 		'0001_rename.sql': '',
 	});
 
-	await quietly(async () => upMysqlHandler(out));
+	await flow.up('main');
 
-	expect(snapshotsOf(out).map((it) => it.renames)).toStrictEqual([[], ['users.email->users.name']]);
-	await quietly(() => checkHandler(out, 'mysql'));
+	const folders = flow.folders('main');
+	expect(folders.map((folder) => flow.snapshot('main', folder).version)).toStrictEqual(['7', '7']);
+	expect(flow.deltas('main', folders[1])).toStrictEqual([renameDelta]);
+	expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
 	const memberships = isLate
 		? membershipsSchema
 		: membershipsSchema.replace(`, check('memberships_user_check', sql\`\${t.userId} > 0\`)`, '');
-	const schema = imports + usersSchema + memberships;
-	expect(await generateWith(out, schema)).toMatchObject({ status: 'no_changes' });
+	expect(await flow.tryGenerate('main', usersSchema + memberships)).toMatchObject({ status: 'no_changes' });
 });
+
+const contactSchema = (table: string, contact: string) =>
+	`export const users = mysqlTable('${table}', { id: int().primaryKey(), ${contact}: varchar({ length: 255 }) }, (t) => [
+	index('users_contact_idx').on(t.${contact}),
+]);`;
+
+const rowsOf = async (source: string) => (await format.loadSchema([schemaFile(source)])).ddl!.entities.list();
+
+// The tables of a format 5 file for `contactSchema`. drizzle-kit 0.31 stored every primary key in
+// `compositePrimaryKeys`. Kits of 2023 marked a single-column key with `primaryKey` of the column and wrote no
+// `uniqueConstraints` and no `checkConstraint`.
+const contactTables = (table: string, contact: string, isKeyOnColumn: boolean) => ({
+	[table]: {
+		name: table,
+		columns: {
+			id: { name: 'id', type: 'int', primaryKey: isKeyOnColumn, notNull: true, autoincrement: false },
+			[contact]: { name: contact, type: 'varchar(255)', primaryKey: false, notNull: false, autoincrement: false },
+		},
+		indexes: { users_contact_idx: { name: 'users_contact_idx', columns: [contact], isUnique: false } },
+		foreignKeys: {},
+		compositePrimaryKeys: isKeyOnColumn ? {} : { [`${table}_id`]: { name: `${table}_id`, columns: ['id'] } },
+		...(isKeyOnColumn ? {} : { uniqueConstraints: {}, checkConstraint: {} }),
+	},
+});
+
+const contactSnapshot = (
+	id: string,
+	prevId: string,
+	tables: Record<string, unknown>,
+	meta: { tables: Record<string, string>; columns: Record<string, string> },
+) => ({
+	version: '5',
+	dialect: 'mysql',
+	id,
+	prevId,
+	tables,
+	views: {},
+	_meta: { schemas: {}, ...meta },
+	internal: { tables: {}, indexes: {} },
+});
+
+// drizzle-kit 0.x stored the renames of a migration in `_meta` with quoted names.
+test.each([
+	['drizzle-kit 0.31', false],
+	['drizzle-kit of 2023', true],
+])(
+	'up converts a format 5 journal folder of %s and turns its table and column renames into rename deltas',
+	async (_, isKeyOnColumn) => {
+		const flow = createUpFlow();
+		const ids = [randomUUID(), randomUUID(), randomUUID()];
+		const when = Date.UTC(2025, 0, 1, 12, 0, 0);
+		flow.write({
+			'meta/_journal.json': {
+				version: '5',
+				dialect: 'mysql',
+				entries: ['0000_init', '0001_contact', '0002_accounts'].map((tag, idx) => ({
+					idx,
+					version: '5',
+					when: when + idx * 5000,
+					tag,
+					breakpoints: true,
+				})),
+			},
+			'meta/0000_snapshot.json': contactSnapshot(ids[0], originUUID, contactTables('users', 'email', isKeyOnColumn), {
+				tables: {},
+				columns: {},
+			}),
+			'meta/0001_snapshot.json': contactSnapshot(ids[1], ids[0], contactTables('users', 'contact', isKeyOnColumn), {
+				tables: {},
+				columns: { '"users"."email"': '"users"."contact"' },
+			}),
+			'meta/0002_snapshot.json': contactSnapshot(
+				ids[2],
+				ids[1],
+				contactTables('accounts', 'contact', isKeyOnColumn),
+				{ tables: { '"users"': '"accounts"' }, columns: {} },
+			),
+			'0000_init.sql': '',
+			'0001_contact.sql': '',
+			'0002_accounts.sql': '',
+		});
+
+		await flow.up('main');
+
+		const folders = flow.folders('main');
+		expect(folders.map((folder) => flow.snapshot('main', folder).version)).toStrictEqual(['7', '7', '7']);
+		expect(flow.deltas('main', folders[1])).toStrictEqual([
+			{ op: 'rename', key: 'columns\0["users","email"]', set: { name: 'contact' } },
+		]);
+		expect(flow.deltas('main', folders[2])).toStrictEqual([
+			{ op: 'rename', key: 'tables\0["users"]', set: { name: 'accounts' } },
+		]);
+		expect(flow.state('main', folders[2])).toStrictEqual(
+			normalizeDDL(await rowsOf(contactSchema('accounts', 'contact'))),
+		);
+		expect(await flow.check('main')).toStrictEqual({ status: 'passed' });
+		expect(await flow.tryGenerate('main', contactSchema('accounts', 'contact'))).toMatchObject({
+			status: 'no_changes',
+		});
+	},
+);
