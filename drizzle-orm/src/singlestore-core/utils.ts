@@ -47,7 +47,7 @@ export function getTableConfig(table: SingleStoreTable) {
 			} else if (is(builder, PrimaryKeyBuilder)) {
 				primaryKeys.push(builder.build(table));
 			} else {
-				throwUnknownExtraConfigValue(builder);
+				throwUnknownExtraConfigValue(builder, name, 'singlestore');
 			}
 		}
 	}

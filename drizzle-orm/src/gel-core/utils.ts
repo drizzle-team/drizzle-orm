@@ -48,7 +48,7 @@ export function getTableConfig<TTable extends GelTable>(table: TTable) {
 			} else if (is(builder, GelPolicy)) {
 				policies.push(builder);
 			} else {
-				throwUnknownExtraConfigValue(builder);
+				throwUnknownExtraConfigValue(builder, name, 'gel');
 			}
 		}
 	}

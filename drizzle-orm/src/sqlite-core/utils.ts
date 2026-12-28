@@ -43,7 +43,7 @@ export function getTableConfig<TTable extends SQLiteTable>(table: TTable) {
 			} else if (is(builder, ForeignKeyBuilder)) {
 				foreignKeys.push(builder.build(table));
 			} else {
-				throwUnknownExtraConfigValue(builder);
+				throwUnknownExtraConfigValue(builder, name, 'sqlite');
 			}
 		}
 	}

@@ -48,7 +48,7 @@ export function getTableConfig<TTable extends PgTable>(table: TTable) {
 			} else if (is(builder, PgPolicy)) {
 				policies.push(builder);
 			} else {
-				throwUnknownExtraConfigValue(builder);
+				throwUnknownExtraConfigValue(builder, name, 'pg');
 			}
 		}
 	}
