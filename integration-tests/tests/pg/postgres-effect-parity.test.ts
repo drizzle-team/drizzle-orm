@@ -26,7 +26,6 @@ const POOL_METHODS = [
 	'copyFrom',
 	'cursor',
 	'connect',
-	'acquire',
 	'release',
 ] as const;
 const CONNECTION_METHODS = [
@@ -73,16 +72,19 @@ const record = (pool: Pool) => {
 		}
 	};
 	wrap(pool, POOL_METHODS, 'pool', () => true);
-	const acquire = pool.acquire;
-	pool.acquire = async function(this: Pool) {
-		const conn = await acquire.call(this);
+	// Every checkout adds the connection to the pool's set of checked-out ones: `acquire()`, and a call with a
+	// `signal` (as the Effect driver's carry), which takes a connection without `acquire()`
+	const checkedOut = (pool as unknown as { out: Set<object> }).out;
+	const add = checkedOut.add.bind(checkedOut);
+	checkedOut.add = (conn: any) => {
+		if (on) calls.push('pool.acquire');
 		if (!wrapped.has(conn)) {
 			wrapped.add(conn);
 			wrap(conn, CONNECTION_METHODS, 'conn', () => out.has(conn));
 		}
 		out.add(conn);
-		return conn;
-	} as Pool['acquire'];
+		return add(conn);
+	};
 	const release = pool.release;
 	pool.release = function(this: Pool, conn) {
 		out.delete(conn);
