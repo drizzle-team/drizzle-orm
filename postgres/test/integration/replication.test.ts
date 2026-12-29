@@ -2389,11 +2389,11 @@ describe('replication() reads the connection settings it shares with queries', (
 		const seen: string[] = [];
 		const plugin: Plugin = {
 			name: 'seen',
-			onConnect: ({ database }) => void seen.push(`connect ${database}`),
+			onConnect: ({ database, host }) => void seen.push(`connect ${database} ${host}`),
 			onQueryStart: ({ sql }) => void seen.push(`start ${sql}`),
 			onQueryEnd: (_, { sql }, m) => void seen.push(`end ${sql} rows=${m.rowCount}`),
 			onQueryError: (_, { sql }) => void seen.push(`error ${sql}`),
-			onDisconnect: ({ error }) => void seen.push(`disconnect ${error ? 'error' : 'clean'}`),
+			onDisconnect: ({ error, host }) => void seen.push(`disconnect ${error ? 'error' : 'clean'} ${host}`),
 		};
 		const repl = await replication({ ...TEST_CONFIG, transport, plugins: [plugin] } as ReplicationConfig);
 		await repl.identify();
@@ -2401,12 +2401,12 @@ describe('replication() reads the connection settings it shares with queries', (
 		repl.end();
 		expect(dialed).toHaveLength(1);
 		expect(seen).toEqual([
-			`connect ${TEST_DATABASE}`,
+			`connect ${TEST_DATABASE} ${dialed[0]!.split(':')[0]}`,
 			'start IDENTIFY_SYSTEM',
 			'end IDENTIFY_SYSTEM rows=1',
 			'start select nope',
 			'error select nope',
-			'disconnect clean',
+			`disconnect clean ${dialed[0]!.split(':')[0]}`,
 		]);
 	}, TEST_TIMEOUT);
 

@@ -12,6 +12,9 @@ import { runWireUnitTests } from '../common/unit/wire.ts';
 import { bunRunner } from '../helpers/bun-runner.ts';
 
 let dials = 0;
+// Whether each socket dialed was closed. As in workerd, a socket stays open until close(), and an aborted writer keeps
+// it open even through close().
+const sockets: { closed: boolean }[] = [];
 mock.module('cloudflare:sockets', () => ({
 	connect({ hostname, port }: { hostname: string; port: number }) {
 		dials++;
@@ -22,13 +25,27 @@ mock.module('cloudflare:sockets', () => ({
 		});
 		const closed = new Promise<void>((resolve) => tcp.once('close', () => resolve()));
 		opened.catch(() => {});
-		const { readable, writable } = Duplex.toWeb(tcp);
+		const state = { closed: false };
+		sockets.push(state);
+		let aborted = false;
+		const { readable } = Duplex.toWeb(tcp);
+		const writable = new WritableStream<Uint8Array>({
+			write: (chunk) => new Promise<void>((resolve, reject) => tcp.write(chunk, (e) => (e ? reject(e) : resolve()))),
+			close: () => new Promise<void>((resolve) => tcp.end(resolve)),
+			abort: () => {
+				aborted = true;
+			},
+		});
 		return {
 			readable,
 			writable,
 			opened,
 			closed,
-			close: async () => void tcp.destroy(),
+			close: async () => {
+				if (aborted) return;
+				state.closed = true;
+				tcp.destroy();
+			},
 			startTls: () => {
 				throw new Error('no TLS in this stand-in');
 			},
@@ -60,6 +77,42 @@ runWireUnitTests({
 						await pool.end();
 					}
 				});
+			});
+
+			// https://github.com/drizzle-team/drizzle-orm/issues/6729
+			test('pool.end() closes the sockets, and so does the server closing one', async () => {
+				await withMock(async (m) => {
+					const before = sockets.length;
+					const pool = cf.createPool(at(m, { max: 2 }) as never);
+					await Promise.all([pool.query('select 1'), pool.query('select 1')]);
+					await pool.end();
+					await new Promise((r) => setTimeout(r, 20));
+					expect(sockets.slice(before).map((s) => s.closed)).toEqual([true, true]);
+
+					const conn = await cf.connect(at(m) as never);
+					m.setMode('drop-mid-query');
+					await conn.query('select 1').catch(() => {});
+					await new Promise((r) => setTimeout(r, 20));
+					expect(sockets.at(-1)!.closed).toBe(true);
+					await conn.end();
+				});
+			});
+
+			test('a connect that fails before a clean end closes its socket', async () => {
+				const silent = net.createServer(() => {}); // takes the connection, never answers the startup
+				await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r));
+				try {
+					const before = sockets.length;
+					const port = (silent.address() as net.AddressInfo).port;
+					const e = await cf.connect({ host: '127.0.0.1', port, ssl: false, connectTimeout: 100 } as never).catch((
+						e: unknown,
+					) => e);
+					expect(e).toBeInstanceOf(Error);
+					await new Promise((r) => setTimeout(r, 20));
+					expect(sockets.slice(before).map((s) => s.closed)).toEqual([true]);
+				} finally {
+					silent.close();
+				}
 			});
 		});
 	},

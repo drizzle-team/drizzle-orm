@@ -20,7 +20,15 @@ import { parseErrorFields, PgError } from './errors.ts';
 import { isLazyQuery, LazyQuery } from './lazy-query.ts';
 import { installBuffer } from './mini-buffer.ts';
 import { parseCommandComplete, Parser, type RawMessage } from './protocol.ts';
-import { checkIsolation, checkStatement, declaredParamOids, queryArgs, resultMode, splitArgs } from './query-args.ts';
+import {
+	checkIsolation,
+	checkStatement,
+	declaredParamOids,
+	queryArgs,
+	resultMode,
+	splitArgs,
+	withTimeout,
+} from './query-args.ts';
 import type { ShapeMapper } from './shape.ts';
 import type { ParamType, ShapeSpec } from './spec.ts';
 import {
@@ -31,7 +39,6 @@ import {
 	ResultPlanner,
 	setStatements,
 	transactionKeyword,
-	withTimeout,
 } from './stateless.ts';
 import type {
 	BatchOptions,

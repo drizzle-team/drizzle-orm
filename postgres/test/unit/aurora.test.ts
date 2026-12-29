@@ -1083,3 +1083,23 @@ describe('transaction-control SQL guard: savepoints', () => {
 		}
 	});
 });
+
+describe('batch: timeout and signal', () => {
+	test('`timeout` aborts the request with QUERY_TIMEOUT, and `signal` with its reason, as a query', async () => {
+		const hanging = (async (_url: unknown, init?: RequestInit) =>
+			new Promise<Response>((_resolve, reject) => {
+				if (init?.signal?.aborted) return reject(init.signal.reason); // aborted while the request was signed
+				init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+			})) as unknown as typeof fetch;
+		const db = client(CFG(hanging));
+		const timedOut = await db.batch('insert into t values (:p1)', [[1]], { timeout: 10 }).catch((e: Error) => e);
+		expect((timedOut as { code?: string }).code).toBe('QUERY_TIMEOUT');
+		expect((timedOut as Error).message).toBe('query timed out after 10ms');
+		const ac = new AbortController();
+		const aborted = db.batch('insert into t values (:p1)', [[1]], { timeout: 10_000, signal: ac.signal }).catch((
+			e: Error,
+		) => e);
+		ac.abort(new Error('stop'));
+		expect(((await aborted) as Error).message).toBe('stop');
+	});
+});

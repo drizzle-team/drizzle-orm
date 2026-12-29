@@ -324,7 +324,9 @@ export type BatchRunOptions = BatchOptions & {
 	 *  whole milliseconds, `'us'` whole microseconds. A query that set its own unit keeps it. A batch that
 	 *  rejects has no results, so it reports no telemetry. Off by default, because collecting it allocates. */
 	metrics?: boolean | 'ms' | 'us';
-};
+} & CallCancel;
+
+export type CallCancel = Pick<QueryOptions, 'timeout' | 'signal' | 'cancel'>;
 
 /** The results of `pool.batch`, in input order. With `metrics` on, `metrics` holds the batch's telemetry. */
 export type BatchResult = QueryResult<unknown>[] & { metrics?: BatchMetrics };
@@ -464,6 +466,11 @@ export type CancelOptions<Config extends ConnectionTypeConfig = ConnectionTypeCo
 	}
 	: Pick<QueryOptions, 'timeout' | 'signal'>;
 
+/** Call options `O` with `timeout`, `signal` and `cancel` as a connection of this kind takes them for a query. */
+export type CallCancelOptions<Config extends ConnectionTypeConfig, O = CallCancel> = Config['pooled'] extends false
+	? O extends unknown ? Omit<O, keyof CallCancel> & QueryCancelOptions<Config> : never
+	: O;
+
 /** `timeout`, `signal` and `cancel` as a query of a connection of this kind accepts them: a connection from `connect()`
  *  cannot send a CancelRequest, so it takes `timeout` and `signal` only with `cancel: false`. */
 export type QueryCancelOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> = Config['pooled'] extends
@@ -572,20 +579,20 @@ export interface QueryOptions {
 	/** Attach the resolved decode plan to the result as `.debug` — statement name, jit/interpreted, the
 	 *  generated JIT mapper source, and the per-column text/binary format we picked. For inspection/tuning. */
 	debug?: boolean;
-	/** Cancel the query (out-of-band CancelRequest) after this many milliseconds. Needs a pooled
-	 *  connection: one from `connect()` rejects it with code `CANCEL_NEEDS_POOL`. If the query ends
-	 *  before the request arrives, the request can stop the next pipelined query. That query fails with
-	 *  57014 and `isLateCancel: true`. */
+	/** Cancel the query (out-of-band CancelRequest) after this many milliseconds. On a pool the time runs from the
+	 *  call, the wait for a connection included. Needs a pooled connection: one from `connect()` rejects it with code
+	 *  `CANCEL_NEEDS_POOL`. If the query ends before the request arrives, the request can stop the next pipelined
+	 *  query. That query fails with 57014 and `isLateCancel: true`. */
 	timeout?: number;
-	/** Cancel the query when this AbortSignal fires. Needs a pooled connection, and a late cancel can
-	 *  stop the next pipelined query, as described for `timeout`. */
+	/** Cancel the query when this AbortSignal fires; on a pool, a query still waiting for a connection leaves the wait.
+	 *  Needs a pooled connection, and a late cancel can stop the next pipelined query, as described for `timeout`. */
 	signal?: AbortSignal;
 	/** `false`: when `signal` or `timeout` fires, don't send a CancelRequest. A query not yet sent is removed and
 	 *  never runs; one already sent runs to the end on the server, and its result is dropped. The query then
 	 *  rejects with the abort reason at once. A CancelRequest stops whatever its backend runs, so `pool.query`
-	 *  gives a query that may send one a connection to itself; with `false` it can share a connection with other
-	 *  queries. Where the pool doesn't share connections, the query gets one to itself anyway, and is then
-	 *  canceled on the server as without this option. */
+	 *  gives a query that may send one a connection to itself, sent only after the queries it runs for other callers
+	 *  end; with `false` it can share a connection with other queries. Where the pool doesn't share connections, the
+	 *  query gets one to itself anyway, and is then canceled on the server as without this option. */
 	cancel?: boolean;
 	/** Repropagate error to preserve link to original call stack. The link goes through the caller's `await` on
 	 *  the statement's promise: `await execute(...)` keeps it, while awaiting a lazy `query(...)` runs the statement

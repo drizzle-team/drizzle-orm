@@ -102,25 +102,28 @@ export interface DrizzlePostgresClient extends Client.Base {
 	/** `pool.batch` in place of SqlClient.batch: runs Statements, `query` Effects and statements in object form as one
 	 *  transaction in one round trip, all or nothing. Gives each item's value in order (a Statement's rows, the others'
 	 *  results), and with `metrics` the batch's telemetry. Inside withTransaction it runs in a savepoint and takes no
-	 *  options. A failure's `reason.cause` is the driver's error, with `failedQueryIndex`. */
+	 *  options. An interrupt cancels it on the server, and it rolls back. A failure's `reason.cause` is the driver's
+	 *  error, with `failedQueryIndex`. */
 	readonly batch: {
 		<const Q extends ReadonlyArray<PostgresBatchItem>>(
 			items: Q,
-			options: BatchRunOptions & { metrics: true | 'ms' | 'us' },
+			options: EffectQueryOptions<BatchRunOptions> & { metrics: true | 'ms' | 'us' },
 		): Effect.Effect<ItemResults<Q> & { metrics: BatchMetrics }, SqlError>;
 		<const Q extends ReadonlyArray<PostgresBatchItem>>(
 			items: Q,
-			options?: BatchRunOptions,
+			options?: EffectQueryOptions<BatchRunOptions>,
 		): Effect.Effect<ItemResults<Q> & { metrics?: BatchMetrics }, SqlError>;
 	};
 	/** `pool.pipeline`: runs the items back to back on one connection in one round trip, each in its own autocommit.
 	 *  Gives one Result per item, in input order, its value as `batch` gives it: an item's error fails only its own.
-	 *  Inside withTransaction it dies, as a transaction's statements can't commit on their own. */
+	 *  Inside withTransaction it dies, as a transaction's statements can't commit on their own. It has a connection of
+	 *  its own: an interrupt cancels on the server the statement it runs, and the rest don't run. */
 	readonly pipeline: <const Q extends ReadonlyArray<PostgresBatchItem>>(
 		items: Q,
 	) => Effect.Effect<SettledResults<Q>, SqlError>;
 	/** `pool.parallel`: runs the items at once across pooled connections, each in its own autocommit. Gives one Result
-	 *  per item, as `pipeline` does. Inside withTransaction it dies, as a transaction has one connection. */
+	 *  per item, as `pipeline` does. Inside withTransaction it dies, as a transaction has one connection. An interrupt
+	 *  aborts each item as it aborts a statement. */
 	readonly parallel: <const Q extends ReadonlyArray<PostgresBatchItem>>(
 		items: Q,
 	) => Effect.Effect<SettledResults<Q>, SqlError>;
@@ -662,7 +665,7 @@ export const fromPool = Effect.fnUntraced(
 			return out;
 		};
 
-		const batch = (items: ReadonlyArray<PostgresBatchItem>, options?: BatchRunOptions) =>
+		const batch = (items: ReadonlyArray<PostgresBatchItem>, options?: EffectQueryOptions<BatchRunOptions>) =>
 			items.length === 0 && options === undefined
 				? Effect.succeed([])
 				: onItems(
@@ -672,9 +675,13 @@ export const fromPool = Effect.fnUntraced(
 					items,
 					itemsOf,
 					({ statements, values }) =>
+						// a batch has a connection of its own: an interrupt cancels it on the server
 						withTarget((target) =>
 							Effect.tryPromise({
-								try: () => target.batch(statements, options).then((results) => valuesWithMetrics(results, values)),
+								try: (signal) =>
+									target.batch(statements, { ...options, signal }).then((results) =>
+										valuesWithMetrics(results, values)
+									),
 								catch: (e) => toSqlError(e, 'batch', stateOf(target)),
 							})
 						),
@@ -684,7 +691,10 @@ export const fromPool = Effect.fnUntraced(
 			operation: 'pipeline' | 'parallel',
 			items: ReadonlyArray<PostgresBatchItem>,
 			message: string,
-			run: (statements: BatchStatement[]) => Promise<PromiseSettledResult<QueryResult<unknown>>[]>,
+			run: (
+				statements: BatchStatement[],
+				signal: AbortSignal,
+			) => Promise<PromiseSettledResult<QueryResult<unknown>>[]>,
 		) =>
 			outsideTransaction(client, message, () =>
 				items.length === 0
@@ -697,8 +707,8 @@ export const fromPool = Effect.fnUntraced(
 						itemsOf,
 						({ statements, values }) =>
 							Effect.tryPromise({
-								try: async () =>
-									(await run(statements)).map((r, i) =>
+								try: async (signal) =>
+									(await run(statements, signal)).map((r, i) =>
 										r.status === 'fulfilled'
 											? Result.succeed(values[i] === undefined ? r.value : values[i]!(r.value))
 											: Result.fail(toSqlError(r.reason, operation, POOLED))
@@ -712,14 +722,16 @@ export const fromPool = Effect.fnUntraced(
 				'pipeline',
 				items,
 				"`pipeline` is not available in transactions: it runs each query in its own autocommit, which a transaction can't do",
-				(statements) => pool.pipeline(statements),
+				// on a connection of its own, as a batch: an interrupt cancels it on the server
+				(statements, signal) => pool.pipeline(statements, { signal }),
 			);
 		const parallel = (items: ReadonlyArray<PostgresBatchItem>) =>
 			settled(
 				'parallel',
 				items,
 				'`parallel` is not available in transactions: it fans queries out across pooled connections, and a transaction has one connection',
-				(statements) => pool.parallel(statements),
+				// each query as `query` runs one: one that shares a pipelined connection runs on
+				(statements, signal) => pool.parallel(statements, pool.sharesQueries ? undefined : { signal }),
 			);
 
 		return Object.assign(client, {

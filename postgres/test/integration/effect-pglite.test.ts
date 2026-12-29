@@ -16,6 +16,8 @@ runEffectTests(await pgliteEffectDriver(), {
 		'transactions > DrizzlePostgresClient.withTransaction options > snapshot runs the transaction on an exported snapshot',
 		// PGlite runs its engine on this thread: a pg_sleep blocks the interrupt until the statement has ended
 		'interrupt > interrupting a statement > an interrupted statement in a transaction is canceled on the server',
+		'batch > batch > an interrupted batch is canceled on the server, and nothing commits',
+		'batch > pipeline > an interrupted pipeline is canceled on the server',
 		// PGlite's wire protocol has no COPY sub-protocol: a COPY loses protocol sync and ends that PGlite
 		'bulk > bulk writes > bulkInsert, bulkUpdate and copyMany write the expected rows',
 		'bulk > bulk writes > inside a transaction that rolls back, none of their rows remain',

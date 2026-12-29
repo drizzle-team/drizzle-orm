@@ -46,8 +46,8 @@ export class LazyQuery<R = QueryResult<unknown>, O extends object = QueryOptions
 		return (this.promise ??= conn.execute(this.sql, this.params, opts) as Promise<R>);
 	}
 
-	/** @internal Run on `client` with `defaults` under the query's own options: an HTTP client's `parallel`, whose
-	 *  request settings apply to each query that sets none. */
+	/** @internal Run on `client` with `defaults` under the query's own options: the `timeout` and `signal` of a
+	 *  `pipeline` or `parallel`, which apply to each query that sets none. */
 	runWith(client: QueryRunner<O>, defaults: Partial<O>): Promise<R> {
 		return (this.promise ??= client.execute(this.sql, this.params, { ...defaults, ...this.opts }) as Promise<R>);
 	}
@@ -85,14 +85,18 @@ export const isLazyQuery = (q: object): q is LazyQuery<any, any> =>
 	typeof (q as { runOn?: unknown }).runOn === 'function';
 
 /** @internal A batch element run on the batch's connection: a lazy query's own options, or an object's - which is its
- *  own options, its `sql` and `params` keys read by no option. */
+ *  own options, its `sql` and `params` keys read by no option - over the call's `defaults`. */
 export function runElement(
 	q: LazyQuery<unknown> | BatchStatementLike,
 	conn: QueryRunner<QueryOptions>,
 	metrics?: true | 'ms' | 'us',
+	defaults?: Partial<QueryOptions>,
 ): Promise<unknown> {
-	if (isLazyQuery(q)) return (q as LazyQuery<unknown>).runOn(conn, metrics);
-	const s = q as BatchStatementLike;
+	if (isLazyQuery(q)) {
+		const lazy = q as LazyQuery<unknown>;
+		return defaults ? lazy.runWith(conn, defaults) : lazy.runOn(conn, metrics);
+	}
+	const s = defaults ? { ...defaults, ...q as BatchStatementLike } : q as BatchStatementLike;
 	const opts = metrics && !s.metrics ? { ...s, metrics } : s;
 	return conn.execute(s.sql, s.params ?? [], opts as QueryOptions) as Promise<unknown>;
 }

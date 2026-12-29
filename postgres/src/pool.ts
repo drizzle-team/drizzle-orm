@@ -29,7 +29,7 @@ import type { TxFn } from './connection.ts';
 import { Cursor, type CursorOptions } from './cursor.ts';
 import { markConnectFailed } from './errors.ts';
 import { LazyQuery, runElement } from './lazy-query.ts';
-import { splitArgs } from './query-args.ts';
+import { abortReason, splitArgs, untilAborted, withTimeout } from './query-args.ts';
 import type {
 	AnyQueryOptions,
 	AnyQueryResult,
@@ -56,6 +56,7 @@ import type {
 	BatchResults,
 	BatchRunOptions,
 	BatchSettings,
+	CallCancel,
 	OnServer,
 	SettledResults,
 	TxSettings,
@@ -73,6 +74,8 @@ export type PoolKind = Pick<ConnectionTypeConfig, 'inProcess'>;
 interface Waiter {
 	resolve: (c: Connection) => void;
 	reject: (e: Error) => void;
+	/** Set when its acquire timed out or was aborted: it takes no connection */
+	timedOut?: boolean;
 }
 
 // A shared query that found no connection to run on: every one is checked out, or none is open yet.
@@ -81,10 +84,6 @@ interface SharedWaiter {
 	reject: (e: Error) => void;
 	retry: () => void; // start over, e.g. to wait for recovery once the breaker trips
 }
-
-// What an aborted query rejects with: the signal's reason, as a connection does
-const abortReason = (signal: AbortSignal): Error =>
-	(signal.reason as Error) ?? Object.assign(new Error('query aborted'), { name: 'AbortError' });
 
 // The txGuard marker. `active` is flipped off when the transaction settles, so work that was merely
 // STARTED inside the callback but runs after it (a detached task) is not falsely rejected — the ban is
@@ -297,14 +296,20 @@ export class Pool<Kind extends PoolKind = {}> {
 
 	/** Check out a connection for your own use: reuses an idle one, opens one while below `max`, else waits (up to
 	 *  `acquireTimeoutMillis`). Give it back with `release()`. `connect()` returns it with a `release` bound. */
-	async acquire(): Promise<Connection<Pooled>> {
+	acquire(): Promise<Connection<Pooled>> {
+		return this.take();
+	}
+
+	// Every pool op funnels through acquire(), so ONE check covers query/execute/batch/pipeline/
+	// cursor/connect/bulk*/copy* and nested transaction().
+	private checkUsable(): void {
 		if (this.closed) throw new Error('pool is closed');
-		// Every pool op funnels through acquire(), so ONE check covers query/execute/batch/pipeline/
-		// cursor/connect/bulk*/copy* and nested transaction().
 		if (this.als?.getStore()?.active) throw new Error(TX_GUARD_MSG);
 		if (this.broken) throw this.broken;
-		if (this.down && this.rcEnabled) await this.waitForRecovery();
-		// reuse a live idle connection (evict dead ones that died while idle)
+	}
+
+	// Check out a live idle connection, evicting dead ones that died while idle
+	private takeIdle(): Connection<Pooled> | null {
 		while (this.idle.length) {
 			const i = this.shareQueries ? this.checkoutIndex() : this.idle.length - 1;
 			if (i < 0) break; // every checked-in connection is busy with shared queries: open another
@@ -318,6 +323,15 @@ export class Pool<Kind extends PoolKind = {}> {
 			this.out.add(c);
 			return c;
 		}
+		return null;
+	}
+
+	// acquire(), leaving the wait for a connection to be released when `signal` aborts
+	private async take(signal?: AbortSignal): Promise<Connection<Pooled>> {
+		this.checkUsable();
+		if (this.down && this.rcEnabled) await this.waitForRecovery();
+		const idle = this.takeIdle();
+		if (idle) return idle;
 		if (this.all.size < this.max) {
 			try {
 				const c = await this.open();
@@ -327,10 +341,61 @@ export class Pool<Kind extends PoolKind = {}> {
 				if (!this.rcEnabled) throw e;
 				this.trip(e as Error);
 				if (this.broken) throw this.broken;
-				return this.acquire(); // breaker is now down -> wait for the single probe
+				return this.take(signal); // breaker is now down -> wait for the single probe
 			}
 		}
-		return this.waitForFree();
+		return this.waitForFree(signal);
+	}
+
+	// Run a call on a connection checked out for it. Its `timeout` runs from the call, the wait for a connection
+	// included, and its `signal` leaves the wait at once: a connection the wait still brings goes back. With `cancel`
+	// on, a connection that runs other callers' queries runs the call's only after them: its CancelRequest then stops
+	// none of theirs, and an abort before then leaves the call unsent.
+	private async callOn<T, O extends CallCancel>(
+		opts: O,
+		cancel: boolean,
+		run: (conn: Connection<Pooled>, opts: O) => Promise<T>,
+	): Promise<T> {
+		if (opts.timeout == null && opts.signal === undefined) {
+			const conn = await this.acquire(); // the txGuard check lives in acquire(), as for every pool op
+			try {
+				return await run(conn, opts);
+			} finally {
+				this.release(conn); // rolls back defensively if the connection somehow stayed in a transaction
+			}
+		}
+		this.checkUsable();
+		const idle = this.down && this.rcEnabled ? null : this.takeIdle();
+		if (idle !== null && idle._load === 0) {
+			try {
+				return await run(idle, opts);
+			} finally {
+				this.release(idle);
+			}
+		}
+		const { timeout, signal: callSignal, ...rest } = opts;
+		return withTimeout({ timeout, signal: callSignal }, async (signal) => {
+			const conn = idle ?? (await this.waitFor(signal!));
+			if (cancel) conn._afterCurrent(true);
+			try {
+				return await run(conn, { ...rest, signal } as O);
+			} finally {
+				if (cancel) conn._afterCurrent(false);
+				this.release(conn);
+			}
+		});
+	}
+
+	// acquire(), for a call that `signal` aborts: at max the wait leaves the queue, and an open or a wait for recovery
+	// is raced, the connection it brings going back
+	private async waitFor(signal: AbortSignal): Promise<Connection<Pooled>> {
+		if (signal.aborted) throw abortReason(signal);
+		if (!this.down && this.all.size >= this.max) return this.waitForFree(signal);
+		const pending = this.take(signal);
+		return untilAborted(signal, pending).catch((e: unknown) => {
+			if (signal.aborted) pending.then((c) => this.release(c), () => {});
+			throw e;
+		});
 	}
 
 	// Which checked-in connection an exclusive checkout takes: the newest with no shared queries on it.
@@ -352,36 +417,50 @@ export class Pool<Kind extends PoolKind = {}> {
 	}
 
 	// At max: park until someone releases. Bounded by acquireTimeoutMillis so exhaustion surfaces as a
-	// loud, self-describing error instead of an unbounded hang.
-	private waitForFree(): Promise<Connection<Pooled>> {
+	// loud, self-describing error instead of an unbounded hang. An abort of `signal` leaves the queue at once.
+	private waitForFree(signal?: AbortSignal): Promise<Connection<Pooled>> {
 		return new Promise<Connection<Pooled>>((resolve, reject) => {
-			if (this.acquireMs <= 0) {
+			if (signal?.aborted) return reject(abortReason(signal));
+			if (this.acquireMs <= 0 && signal === undefined) {
 				this.waiters.push({ resolve, reject });
 				return;
 			}
+			let to: ReturnType<typeof setTimeout> | undefined;
+			const done = () => {
+				if (to !== undefined) clearTimeout(to);
+				signal?.removeEventListener('abort', onAbort);
+			};
 			const w: Waiter = {
 				resolve: (c) => {
-					clearTimeout(to);
+					done();
 					resolve(c);
 				},
 				reject: (e) => {
-					clearTimeout(to);
+					done();
 					reject(e);
 				},
 			};
-			const to = setTimeout(() => {
+			const leave = (e: Error) => {
+				w.timedOut = true;
 				const i = this.waiters.indexOf(w);
 				if (i >= 0) this.waiters.splice(i, 1);
-				reject(
-					markConnectFailed(
-						new Error(
-							`@drizzle/postgres: pool acquire timed out after ${this.acquireMs}ms — all ${this.max} connection(s) are checked out.${this.stuckHint()}`,
+				done();
+				reject(e);
+			};
+			const onAbort = () => leave(abortReason(signal!));
+			if (this.acquireMs > 0) {
+				to = setTimeout(() =>
+					leave(
+						markConnectFailed(
+							new Error(
+								`@drizzle/postgres: pool acquire timed out after ${this.acquireMs}ms — all ${this.max} connection(s) are checked out.${this.stuckHint()}`,
+							),
 						),
-					),
-				);
-			}, this.acquireMs); // never let a pending acquire keep the process alive (pg-pool does the same); workerd's
-			// setTimeout returns a number with no unref
-			(to as { unref?: () => void }).unref?.();
+					), this.acquireMs); // never let a pending acquire keep the process alive (pg-pool does the same);
+				// workerd's setTimeout returns a number with no unref
+				(to as { unref?: () => void }).unref?.();
+			}
+			signal?.addEventListener('abort', onAbort, { once: true });
 			this.waiters.push(w);
 		});
 	}
@@ -594,12 +673,15 @@ export class Pool<Kind extends PoolKind = {}> {
 		if (this.sharedWaiters.length) this.flushShared(); // opens a connection for them when one is free
 		while (this.waiters.length && this.all.size < this.max) {
 			const w = this.waiters.shift()!;
+			// The waiter's acquire can time out or abort while the connection opens: the connection then goes to the
+			// next waiter or idles, and a failed open doesn't queue the waiter again
 			this.open().then((c) => {
+				if (w.timedOut) return this.checkin(c);
 				this.out.add(c);
 				w.resolve(c);
 			}).catch((e) => {
 				if (!this.rcEnabled) return w.reject(e as Error);
-				this.waiters.unshift(w);
+				if (!w.timedOut) this.waiters.unshift(w);
 				this.trip(e as Error);
 				if (this.broken) this.failWaiters(this.broken);
 			});
@@ -637,7 +719,10 @@ export class Pool<Kind extends PoolKind = {}> {
 				const { cancel: _, ...rest } = opts;
 				opts = rest;
 			}
-			return this.runExclusive(sql, params, opts, onConnection);
+			return this.callOn(opts, true, (conn, opts) => {
+				onConnection?.(conn);
+				return conn.execute(sql, params, opts);
+			});
 		}
 		const signal = opts.signal;
 		if (signal?.aborted) return Promise.reject(abortReason(signal));
@@ -657,21 +742,6 @@ export class Pool<Kind extends PoolKind = {}> {
 				signal,
 			);
 		});
-	}
-
-	private async runExclusive(
-		sql: string,
-		params: QueryParams,
-		opts: QueryOptions,
-		onConnection?: (c: Connection) => void,
-	): Promise<AnyQueryResult> {
-		const conn = await this.acquire();
-		try {
-			onConnection?.(conn);
-			return await conn.execute(sql, params, opts);
-		} finally {
-			this.release(conn);
-		}
 	}
 
 	// The least-loaded checked-in connection, evicting dead ones on the way. When every one is busy and
@@ -892,12 +962,12 @@ export class Pool<Kind extends PoolKind = {}> {
 
 	/** Run a set of lazy queries of `query()` and statements in object form (`{ sql, params, ...options }`, which cost
 	 *  no lazy query) as ONE ATOMIC transaction on a single connection, in ONE round trip:
-	 *  BEGIN, the queries and COMMIT are pipelined back-to-back in a single socket write — or the transaction
-	 *  rolls back and the call rejects if ANY fails (all-or-nothing). Results in input order. Reach for
+	 *  BEGIN, the queries and COMMIT are pipelined back-to-back in a single socket write, ended by one Sync — or the
+	 *  transaction rolls back and the call rejects if ANY fails (all-or-nothing). Results in input order. Reach for
 	 *  pipeline() when the queries are independent (no atomicity), or parallel() to fan out.
 	 *  Pipelines even with `pipeline: false` and behind a transaction pooler.
 	 *  `options` configure the transaction, as for `begin(options, fn)` (isolation, readOnly, deferrable,
-	 *  snapshot).
+	 *  snapshot); `timeout` and `signal` abort it, as a query's do (see CallCancel).
 	 *  A query's own error carries `failedQueryIndex` (its position in `queries`); an error from the snapshot
 	 *  import or COMMIT (e.g. a deferred constraint) belongs to no query and has none.
 	 *  With `metrics` on, the results carry the batch's telemetry as `results.metrics` (see BatchMetrics):
@@ -912,14 +982,9 @@ export class Pool<Kind extends PoolKind = {}> {
 		options?: BatchSettings<Kind>,
 	): Promise<BatchResults<Q> & { metrics?: BatchMetrics }>;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- `any`: no array relates to the overloads' mapped results
-	async batch(queries: readonly BatchQuery[], options?: BatchRunOptions): Promise<any> {
+	batch(queries: readonly BatchQuery[], options?: BatchRunOptions): Promise<any> {
 		const t0 = options?.metrics ? performance.now() : 0;
-		const conn = await this.acquire(); // the txGuard check lives in acquire(), as for every pool op
-		try {
-			return await conn._batch(queries, options, t0);
-		} finally {
-			this.release(conn); // rolls back defensively if the connection somehow stayed in a transaction
-		}
+		return this.callOn(options ?? {}, options?.cancel !== false, (conn, options) => conn._batch(queries, options, t0));
 	}
 
 	/** Pipeline a set of queries, as `batch()` takes them, on ONE connection with NO transaction: sent back-to-back (~1 round trip),
@@ -928,24 +993,29 @@ export class Pool<Kind extends PoolKind = {}> {
 	 *  `Promise.allSettled`-style entry per query, in input order — the same shape as `parallel()`.
 	 *  Pipelines even with `pipeline: false`, which only covers independent queries. Behind a transaction
 	 *  pooler it sends one query per round trip, since each is its own transaction. */
-	pipeline<const Q extends readonly BatchQuery[]>(queries: Q): Promise<SettledResults<Q>>;
-	async pipeline(queries: readonly BatchQuery[]): Promise<PromiseSettledResult<QueryResult<unknown>>[]> {
-		const conn = await this.acquire();
-		try {
-			return await conn.pipeline(queries);
-		} finally {
-			this.release(conn);
-		}
+	pipeline<const Q extends readonly BatchQuery[]>(queries: Q, options?: CallCancel): Promise<SettledResults<Q>>;
+	pipeline(
+		queries: readonly BatchQuery[],
+		options?: CallCancel,
+	): Promise<PromiseSettledResult<QueryResult<unknown>>[]> {
+		return this.callOn(options ?? {}, options?.cancel !== false, (conn, options) => conn.pipeline(queries, options));
 	}
 
 	/** Run a set of queries, as `batch()` takes them, concurrently, FANNED OUT across connections (parallel backends): each takes a
 	 *  free connection, or opens one while the pool is below max; once every connection is busy they
 	 *  pipeline on the least-loaded ones. No atomicity, and it NEVER rejects: it waits for every query to settle and
 	 *  resolves with one `Promise.allSettled`-style entry per query, in input order — `{ status: 'fulfilled',
-	 *  value }` for a result or `{ status: 'rejected', reason }` for that query's error. */
-	parallel<const Q extends readonly BatchQuery[]>(queries: Q): Promise<SettledResults<Q>>;
-	parallel(queries: readonly BatchQuery[]): Promise<PromiseSettledResult<QueryResult<unknown>>[]> {
-		return Promise.allSettled(queries.map((q) => runElement(q, this) as Promise<QueryResult<unknown>>)); // each takes a connection of its own
+	 *  value }` for a result or `{ status: 'rejected', reason }` for that query's error. `options` apply to each
+	 *  query that sets none: its `timeout` and `signal` abort it as its own would. */
+	parallel<const Q extends readonly BatchQuery[]>(queries: Q, options?: CallCancel): Promise<SettledResults<Q>>;
+	parallel(
+		queries: readonly BatchQuery[],
+		options?: CallCancel,
+	): Promise<PromiseSettledResult<QueryResult<unknown>>[]> {
+		// each takes a connection of its own
+		return Promise.allSettled(
+			queries.map((q) => runElement(q, this, undefined, options) as Promise<QueryResult<unknown>>),
+		);
 	}
 
 	/** Batch-insert via unnest on one checked-out connection — see Connection.bulkInsert. */

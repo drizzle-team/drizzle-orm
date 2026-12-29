@@ -86,10 +86,28 @@ const pool = createPool({ host: '127.0.0.1', port: 54329, user: 'postgres', pass
 await pool.query('select pg_sleep(10)', { timeout: 1000 }) // rejects with code QUERY_TIMEOUT
 ```
 
-A single connection from `connect()` cannot cancel. Its types do not accept `timeout` or `signal`, and
-a query that passes them anyway rejects before anything is sent, with code `CANCEL_NEEDS_POOL`. An early
-`break` out of `stream()` or `copyTo()` cancels the query on a pooled connection. On a single connection,
-and inside a transaction, the driver reads the rest of the result and drops it.
+With `cancel: false`, an abort sends no cancel: a query not yet sent never runs, and one already sent
+runs to the end on the server while the caller rejects at once.
+
+A single connection from `connect()` cannot cancel. Its types accept `timeout` and `signal` only with
+`cancel: false`, and a query that passes them anyway rejects before anything is sent, with code
+`CANCEL_NEEDS_POOL`. An early `break` out of `stream()` or `copyTo()` cancels the query on a pooled
+connection. On a single connection, and inside a transaction, the driver reads the rest of the result
+and drops it.
+
+Inside a transaction, a canceled query fails the transaction like any other error: the next statements
+fail with `25P02`, and COMMIT rolls back. To carry on after an abort, run the abortable work in
+`tx.transaction(...)` or `tx.batch(...)`: those run in a savepoint, so an abort rolls back only their work.
+
+```js
+await pool.transaction(async (tx) => {
+  await tx.query('insert into log values (1)')
+  try {
+    await tx.transaction((sp) => sp.query('select slow_report()', { signal }))
+  } catch {} // rolled back to the savepoint; the transaction goes on
+  await tx.query('insert into log values (2)')
+})
+```
 
 The HTTP clients (`/http`, `/neon-http`, `/aurora`) accept `timeout` and `signal` on every client. They
 stop the client from waiting for the response. The service decides whether the query stops.

@@ -86,6 +86,35 @@ function tests(suite: EffectSuite): void {
 				expect(await ids()).toEqual([]);
 			});
 
+			// A batch has a connection of its own, so an interrupt cancels it on the server, as @effect/sql-pg cancels
+			// its batch: nothing commits, and the connection goes back to the pool.
+			test('an interrupted batch is canceled on the server, and nothing commits', async () => {
+				const applicationName = `effect_batch_interrupt_${process.pid}`;
+				const { exit, interruptMs, canceled, next } = await runTest(
+					Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						const fiber = yield* Effect.forkChild(
+							client.batch([insertStatement(client, 1), client`select pg_sleep(10)`]),
+						);
+						yield* Effect.sleep('200 millis');
+						const t0 = Date.now();
+						const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)));
+						const interruptMs = Date.now() - t0;
+						const pool = testPool();
+						const canceled = yield* Effect.promise(() =>
+							untilCanceled(pool, applicationName).finally(() => pool.end())
+						);
+						return { exit, interruptMs, canceled, next: (yield* client.query('select 1')).rows };
+					}).pipe(Effect.timeout('5 seconds')),
+					{ maxConnections: 1, applicationName },
+				);
+				expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true);
+				expect(interruptMs).toBeLessThan(500);
+				expect(canceled).toBe(true);
+				expect(next).toEqual([[1]]);
+				expect(await ids()).toEqual([]);
+			}, 10000);
+
 			test('all statements commit together', async () => {
 				await runTest(Effect.gen(function*() {
 					const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
@@ -244,6 +273,30 @@ function tests(suite: EffectSuite): void {
 		describe('pipeline', () => {
 			const pidStatement = (client: DrizzlePostgresClient.DrizzlePostgresClient) =>
 				client<{ pid: number }>`select pg_backend_pid() as pid`;
+
+			test('an interrupted pipeline is canceled on the server', async () => {
+				const applicationName = `effect_pipeline_interrupt_${process.pid}`;
+				const { exit, interruptMs, canceled, next } = await runTest(
+					Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						const fiber = yield* Effect.forkChild(client.pipeline([client`select pg_sleep(10)`]));
+						yield* Effect.sleep('200 millis');
+						const t0 = Date.now();
+						const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)));
+						const interruptMs = Date.now() - t0;
+						const pool = testPool();
+						const canceled = yield* Effect.promise(() =>
+							untilCanceled(pool, applicationName).finally(() => pool.end())
+						);
+						return { exit, interruptMs, canceled, next: (yield* client.query('select 1')).rows };
+					}).pipe(Effect.timeout('5 seconds')),
+					{ maxConnections: 1, applicationName },
+				);
+				expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true);
+				expect(interruptMs).toBeLessThan(500);
+				expect(canceled).toBe(true);
+				expect(next).toEqual([[1]]);
+			}, 10000);
 
 			test('all statements run on one backend', async () => {
 				const results = await runTest(Effect.gen(function*() {

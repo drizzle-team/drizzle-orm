@@ -494,6 +494,56 @@ function reconnect(suite: WireSuite): void {
 			});
 		});
 
+		// https://github.com/drizzle-team/drizzle-orm/issues/6862
+		describe('pool: an acquire that times out while the pool opens its connection', () => {
+			// One connection, checked out; a second acquire waits for it. The connection dies, and the pool opens a slow
+			// one for the waiter, whose acquire times out first.
+			const losesItsOpen = async (m: MockPgServer, then: 'answer' | 'drop') => {
+				const pool = variant.createPool(
+					at(m, { max: 1, acquireTimeoutMillis: 100, reconnect: { baseMs: 20, maxMs: 40 } }),
+				);
+				const held = await pool.connect();
+				const queued = pool.connect().catch((e: Error) => e);
+				await tick(20);
+				m.delayStartup(300, then);
+				m.killActive();
+				await tick(30);
+				held.release(); // the dead connection leaves, and the pool opens one for the waiter
+				expect(((await queued) as Error).message).toMatch(/timed out/);
+				await tick(350); // the open ends, for a caller that gave up
+				m.delayStartup(0);
+				return pool;
+			};
+
+			test('the connection opened for it goes idle, and the pool keeps working', async () => {
+				await withMock(async (m) => {
+					const pool = await losesItsOpen(m, 'answer');
+					expect([pool.size, pool.idleCount]).toEqual([1, 1]);
+					for (let i = 0; i < 3; i++) {
+						const { client, release } = await pool.connect();
+						expect((await client.query('select 1')).rows.length).toBe(1);
+						release();
+					}
+					await pool.end();
+				});
+			});
+
+			test('an open that fails leaves no waiter behind, and the pool recovers', async () => {
+				await withMock(async (m) => {
+					const pool = await losesItsOpen(m, 'drop');
+					expect(pool.waiting).toBe(0);
+					await tick(150); // the probe reconnects
+					for (let i = 0; i < 3; i++) {
+						const { client, release } = await pool.connect();
+						expect((await client.query('select 1')).rows.length).toBe(1);
+						release();
+					}
+					expect([pool.size, pool.idleCount]).toEqual([1, 1]);
+					await pool.end();
+				});
+			});
+		});
+
 		describe('single connection: durable reconnect (opt-in)', () => {
 			test('reconnects after a drop and runs queries enqueued while down', async () => {
 				await withMock(async (m) => {
@@ -615,6 +665,133 @@ function reconnect(suite: WireSuite): void {
 					expect(seen.map((s) => s.attempt)).toEqual(seen.map((_, i) => i));
 					expect(seen.every((s) => s.error === seen[0]!.error)).toBe(true); // the drop that started the reconnect
 					await c.end();
+				});
+			});
+		});
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/6759
+		describe('the onConnect and onDisconnect hooks: once for each connection, a reconnect in between', () => {
+			type Hook = { hook: string; host: string | undefined; pid: number | undefined; error?: string | undefined };
+			const recorder = (seen: Hook[]) => [
+				{
+					name: 'recorder',
+					onConnect: ({ host, backendPid }: { host?: string | undefined; backendPid?: number | undefined }) =>
+						void seen.push({ hook: 'connect', host, pid: backendPid }),
+					onReconnect: ({ host, backendPid }: { host?: string | undefined; backendPid?: number | undefined }) =>
+						void seen.push({ hook: 'reconnect', host, pid: backendPid }),
+					onDisconnect: (
+						{ error, host, backendPid }: {
+							error?: Error | undefined;
+							host?: string | undefined;
+							backendPid?: number | undefined;
+						},
+					) => void seen.push({ hook: 'disconnect', host, pid: backendPid, error: error?.message }),
+				},
+				{
+					name: 'thrower',
+					onDisconnect: () => {
+						throw new Error('a plugin that throws breaks nothing');
+					},
+				},
+			];
+			const hooks = (seen: Hook[]) => seen.map((h) => h.hook);
+			// every hook names the host onConnect named
+			const sameHost = (seen: Hook[]) => {
+				expect(typeof seen[0]!.host).toBe('string');
+				expect(seen.every((h) => h.host === seen[0]!.host)).toBe(true);
+			};
+
+			test('a drop it reconnects after calls only onReconnect, and end() closes it with no error', async () => {
+				await withMock(async (m) => {
+					const seen: Hook[] = [];
+					const c = await variant.connect(at(m, { reconnect: { baseMs: 20, maxMs: 40 }, plugins: recorder(seen) }));
+					m.killActive();
+					await tick(150);
+					expect((await c.query('select 1')).rows.length).toBe(1);
+					await c.end();
+					await c.end();
+					expect(hooks(seen)).toEqual(['connect', 'reconnect', 'disconnect']);
+					const [connect, reconnect, disconnect] = seen;
+					expect(typeof connect!.pid).toBe('number');
+					expect(reconnect!.pid).toBe(connect!.pid); // the backend whose connection was lost
+					expect(typeof disconnect!.pid).toBe('number');
+					expect(disconnect!.pid).not.toBe(connect!.pid); // the backend it reconnected to
+					expect(disconnect!.error).toBeUndefined();
+					sameHost(seen);
+				});
+			});
+
+			test('a drop without reconnect closes it with its error, and end() after it adds nothing', async () => {
+				await withMock(async (m) => {
+					const seen: Hook[] = [];
+					const c = await variant.connect(at(m, { reconnect: false, plugins: recorder(seen) }));
+					m.killActive();
+					await tick(50);
+					expect(c.state).toBe('closed');
+					await c.end();
+					expect(hooks(seen)).toEqual(['connect', 'disconnect']);
+					expect(seen[1]!.error).toMatch(/./);
+					expect(seen[1]!.pid).toBe(seen[0]!.pid);
+					sameHost(seen);
+				});
+			});
+
+			test('a reconnect that gives up closes it with its error', async () => {
+				await withMock(async (m) => {
+					const seen: Hook[] = [];
+					const c = await variant.connect(at(m, {
+						reconnect: { baseMs: 10, maxMs: 20, maxRetries: 2 } as never,
+						plugins: recorder(seen),
+					}));
+					m.killActive();
+					m.setAvailable(false);
+					await tick(150);
+					expect(c.state).toBe('closed');
+					await c.end();
+					expect(hooks(seen)).toEqual(['connect', 'reconnect', 'reconnect', 'disconnect']);
+					expect(seen[3]!.error).toMatch(/^reconnect failed after 2 attempts: /);
+					// no attempt connected: every hook names the backend that was lost
+					expect(seen.every((h) => h.pid === seen[0]!.pid)).toBe(true);
+					sameHost(seen);
+				});
+			});
+
+			test('a connect that fails calls neither, and end() while it reconnects closes it with no error', async () => {
+				await withMock(async (m) => {
+					const seen: Hook[] = [];
+					m.setAvailable(false);
+					await expect(variant.connect(at(m, { reconnect: false, plugins: recorder(seen) }))).rejects.toThrow();
+					expect(seen).toEqual([]);
+					m.setAvailable(true);
+					const c = await variant.connect(at(m, { reconnect: { baseMs: 20, maxMs: 40 }, plugins: recorder(seen) }));
+					m.killActive();
+					m.setAvailable(false);
+					await tick(70); // reconnect attempts fail while the server is down
+					await c.end();
+					expect(hooks(seen).filter((h) => h !== 'reconnect')).toEqual(['connect', 'disconnect']);
+					expect(hooks(seen)).toContain('reconnect');
+					const disconnect = seen.at(-1)!;
+					expect(disconnect.error).toBeUndefined();
+					expect(disconnect.pid).toBe(seen[0]!.pid);
+					sameHost(seen);
+				});
+			});
+
+			test("a pool's connections each call them: closed on its idle timeout, and on pool.end()", async () => {
+				await withMock(async (m) => {
+					const seen: Hook[] = [];
+					const pool = variant.createPool(at(m, { max: 2, idleTimeoutMillis: 50, plugins: recorder(seen) }));
+					await pool.query('select 1');
+					await tick(150); // the idle connection closes
+					expect(hooks(seen)).toEqual(['connect', 'disconnect']);
+					await Promise.all([pool.connect(), pool.connect()]);
+					await pool.end();
+					expect(hooks(seen)).toEqual(['connect', 'disconnect', 'connect', 'connect', 'disconnect', 'disconnect']);
+					// each connection closes once, naming its own backend
+					const pids = (hook: string) => seen.filter((h) => h.hook === hook).map((h) => h.pid).sort();
+					expect(new Set(pids('connect')).size).toBe(3);
+					expect(pids('disconnect')).toEqual(pids('connect'));
+					sameHost(seen);
 				});
 			});
 		});
@@ -861,6 +1038,34 @@ function handshake(suite: WireSuite): void {
 				await expect(variant.connect(target(port))).rejects.toThrow(
 					'unsupported SASL mechanisms: SCRAM-SHA-1, OAUTHBEARER',
 				);
+			});
+		});
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/6729: an open socket keeps a Worker active
+		describe('a TLS upgrade that fails closes the socket', () => {
+			// fails, as Deno has no test timeout to end the wait
+			const closes = async (closed: Promise<void>) => {
+				let timer!: ReturnType<typeof setTimeout>;
+				const open = new Promise<never>((_, reject) => {
+					timer = setTimeout(() => reject(new Error('the socket stayed open')), 2000);
+				});
+				await Promise.race([closed, open]).finally(() => clearTimeout(timer));
+			};
+
+			test("the server refusing TLS ('N')", async () => {
+				const { port, closed } = await watched(Buffer.from('N'));
+				await expect(variant.connect(target(port, { ssl: true }))).rejects.toThrow(/TLS/);
+				await closes(closed);
+			});
+
+			test('the server never answering the SSLRequest, past connectTimeout', async () => {
+				let onClose!: () => void;
+				const closed = new Promise<void>((r) => (onClose = r));
+				// reading, it sees the client end
+				const port = await rawServer((s) => s.on('close', () => onClose()).resume());
+				const e = await variant.connect(target(port, { ssl: true, connectTimeout: 100 })).catch((e: Error) => e);
+				expect((e as Error).name).toBe('ConnectTimeoutError');
+				await closes(closed);
 			});
 		});
 

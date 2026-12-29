@@ -16,35 +16,60 @@ import { refuseChannelBinding } from './url.ts';
 import { duplexFromWeb, negotiateSslRequest, sendCancelRequest } from './webstream.ts';
 
 // A connected Deno.Conn, plaintext or upgraded to TLS. The query connection and the cancel connection
-// both open one, and both do the SSLRequest exchange first.
-async function openConnection(c: TransportTarget) {
+// both open one, and both do the SSLRequest exchange first. A failed step, or `signal` (the connection giving up on
+// the attempt), closes the conn.
+async function openConnection(c: TransportTarget, signal?: AbortSignal) {
 	if (typeof Deno === 'undefined' || !Deno) {
 		throw new Error(
 			'@drizzle-team/postgres/deno: the Deno global is not available (run under Deno, or use @drizzle-team/postgres/node)',
 		);
 	}
 	refuseSsl(c.ssl, '@drizzle-team/postgres/deno');
+	const conn = await (c.path
+		? Deno.connect({ transport: 'unix', path: c.path })
+		: Deno.connect({ hostname: c.address ?? c.host, port: c.port }));
+	const close = () => {
+		try {
+			conn.close();
+		} catch { /* already closed */ }
+	};
+	if (signal?.aborted) {
+		close();
+		throw signal.reason;
+	}
 	// unix socket (?host=/var/run/postgresql) — never TLS, same as the node transport
-	if (c.path) return Deno.connect({ transport: 'unix', path: c.path });
-	const conn = await Deno.connect({ hostname: c.address ?? c.host, port: c.port });
-	if (!c.ssl) return conn;
-	const sslObj = typeof c.ssl === 'object' ? (c.ssl as { ca?: unknown; servername?: string }) : undefined;
-	const caCerts = certList(sslObj?.ca);
-	// Deno verifies the certificate against this name; honor an explicit ssl.servername exactly as the
-	// node transport does (needed when dialing by IP a cert issued for a hostname).
-	const tlsHost = sslObj?.servername ?? c.host;
-	// Postgres has NO implicit TLS: Deno.connectTls would send a ClientHello where the server expects a
-	// startup packet. Do the SSLRequest dance first, then upgrade the SAME socket (as @drizzle-team/postgres/cf does).
-	await negotiateSslRequest(conn.readable, conn.writable);
-	return Deno.startTls(conn, caCerts ? { hostname: tlsHost, caCerts } : { hostname: tlsHost });
+	if (c.path || !c.ssl) return conn;
+	signal?.addEventListener('abort', close, { once: true });
+	try {
+		const sslObj = typeof c.ssl === 'object' ? (c.ssl as { ca?: unknown; servername?: string }) : undefined;
+		const caCerts = certList(sslObj?.ca);
+		// Deno verifies the certificate against this name; honor an explicit ssl.servername exactly as the
+		// node transport does (needed when dialing by IP a cert issued for a hostname).
+		const tlsHost = sslObj?.servername ?? c.host;
+		// Postgres has NO implicit TLS: Deno.connectTls would send a ClientHello where the server expects a
+		// startup packet. Do the SSLRequest dance first, then upgrade the SAME socket (as @drizzle-team/postgres/cf
+		// does).
+		await negotiateSslRequest(conn.readable, conn.writable);
+		return await Deno.startTls(conn, caCerts ? { hostname: tlsHost, caCerts } : { hostname: tlsHost });
+	} catch (e) {
+		close();
+		throw e;
+	} finally {
+		signal?.removeEventListener('abort', close);
+	}
 }
 
 /** Dials and cancels through Deno.connect. */
 export const denoTransport = {
 	// annotated: inferred, the declarations name the type by `import("stream")`, not `node:stream`
-	connect: async (c: TransportTarget): Promise<Duplex & { remoteAddress: string | undefined }> => {
-		const conn = await openConnection(c);
-		return Object.assign(duplexFromWeb(conn.readable, conn.writable), { remoteAddress: conn.remoteAddr.hostname });
+	connect: async (
+		c: TransportTarget,
+		signal?: AbortSignal,
+	): Promise<Duplex & { remoteAddress: string | undefined }> => {
+		const conn = await openConnection(c, signal);
+		return Object.assign(duplexFromWeb(conn.readable, conn.writable, () => conn.close()), {
+			remoteAddress: conn.remoteAddr.hostname,
+		});
 	},
 	cancel: async (c: TransportTarget, key: { pid: number; secret: number }, isQueryRunning: () => boolean) => {
 		const conn = await openConnection(c);

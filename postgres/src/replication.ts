@@ -614,7 +614,7 @@ export class ReplicationConnection {
 		this.disconnectFired = true;
 		for (const pl of this.cfg.plugins) {
 			try {
-				pl.onDisconnect?.({ error });
+				pl.onDisconnect?.({ error, host: this.cfg.host });
 			} catch { /* */ }
 		}
 	}

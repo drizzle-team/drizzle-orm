@@ -293,6 +293,28 @@ export async function transactionSettings() {
 	});
 }
 
+export async function callCancel() {
+	const { signal } = new AbortController();
+	// `timeout`, `signal` and `cancel` as a query takes them, in a transaction too
+	await pool.batch([pool.query('select 1')], { signal, timeout: 100, isolation: 'serializable' });
+	await pool.pipeline([pool.query('select 1')], { signal, cancel: false });
+	await pool.parallel([pool.query('select 1')], { timeout: 100 });
+	await conn.batch([conn.query('select 1')], { signal });
+	await conn.pipeline([conn.query('select 1')], { timeout: 100 });
+	// a connection from connect() can't send a CancelRequest: only with `cancel: false`
+	await single.batch([single.query('select 1')], { signal, cancel: false });
+	await single.pipeline([single.query('select 1')], { timeout: 100, cancel: false });
+	// @ts-expect-error - it needs `cancel: false`
+	await single.batch([single.query('select 1')], { signal });
+	// @ts-expect-error - in a pipeline too
+	await single.pipeline([single.query('select 1')], { timeout: 100 });
+	await pool.transaction(async (tx) => {
+		await tx.batch([tx.query('select 1')], { signal, timeout: 100 });
+		// @ts-expect-error - still no settings in a transaction
+		await tx.batch([tx.query('select 1')], { signal, readOnly: true });
+	});
+}
+
 export async function transactionConnection() {
 	await pool.transaction(async (tx) => {
 		// named by the alias; a pool's transaction gives the default config

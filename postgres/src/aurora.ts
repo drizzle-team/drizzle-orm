@@ -50,11 +50,12 @@ import {
 	resultMode,
 	splitArgs,
 	transactionModes,
+	withTimeout,
 } from './query-args.ts';
 import type { ShapeMapper } from './shape.ts';
 import { type AwsCredentials, signRequest } from './sigv4.ts';
 import type { ParamType, ShapeSpec } from './spec.ts';
-import { endpointServer, ResultPlanner, transactionKeyword, withTimeout } from './stateless.ts';
+import { endpointServer, ResultPlanner, transactionKeyword } from './stateless.ts';
 import type {
 	DecodeConfig,
 	HttpAnyOptions,
@@ -420,11 +421,12 @@ export class AuroraClient {
 	}
 
 	/** Bulk-execute ONE statement over many parameter sets (BatchExecuteStatement). For INSERT/UPDATE/DELETE —
-	 *  it returns no result rows. Each set is a params array (raw values and/or `bind()`), like `query`. */
+	 *  it returns no result rows. Each set is a params array (raw values and/or `bind()`), like `query`. `timeout`
+	 *  and `signal` abort the request, as a query's do. */
 	async batch(
 		sql: string,
 		paramSets: unknown[][],
-		opts: { signal?: AbortSignal } = {},
+		opts: Pick<AuroraQueryOptions, 'timeout' | 'signal'> = {},
 	): Promise<{ updateResults: Array<{ generatedFields: unknown[] }> }> {
 		const sets = paramSets.map(queryArgs);
 		checkStatement(sql, sets.reduce((n, set) => Math.max(n, set.length), 0));
@@ -440,7 +442,7 @@ export class AuroraClient {
 			parameterSets: sets.map((set) => toParameters(set)),
 			...(this.txId ? { transactionId: this.txId } : {}),
 		};
-		return this.failsLevel(this.call('BatchExecute', body, opts.signal));
+		return this.failsLevel(withTimeout(opts, (signal) => this.call('BatchExecute', body, signal)));
 	}
 
 	/** Run `fn` inside a Data API transaction (BeginTransaction → threaded transactionId → Commit, or

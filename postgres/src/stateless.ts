@@ -116,35 +116,6 @@ export function transactionKeyword(sql: string): string | undefined {
 	return m ? m[1]!.toUpperCase() : undefined;
 }
 
-/** Runs a request (`run`: the fetch and the reading of its body) under a per-query `timeout` combined with the
- *  caller's `signal`. The expiry aborts with the wire driver's error, tagged QUERY_TIMEOUT, so callers can tell it from
- *  their own abort. Once the request settles, the timer is cleared and the listener on the caller's signal removed, as
- *  the wire driver does: a pending timer keeps the process alive until it fires, and a listener left on a long-lived
- *  signal keeps every request's controller with it. Not AbortSignal.any (Node 20.3+; the package supports Node 18),
- *  nor AbortSignal.timeout (its DOMException TimeoutError isn't the wire driver's error). */
-export async function withTimeout<T>(
-	o: { timeout?: number; signal?: AbortSignal },
-	run: (signal: AbortSignal | undefined) => Promise<T>,
-): Promise<T> {
-	if (o.timeout == null) return run(o.signal);
-	const ac = new AbortController();
-	const sig = o.signal;
-	const onAbort = () => ac.abort(sig!.reason);
-	if (sig?.aborted) ac.abort(sig.reason);
-	else sig?.addEventListener('abort', onAbort, { once: true });
-	const timeout = o.timeout;
-	const timer = setTimeout(
-		() => ac.abort(Object.assign(new Error(`query timed out after ${timeout}ms`), { code: 'QUERY_TIMEOUT' })),
-		timeout,
-	);
-	try {
-		return await run(ac.signal);
-	} finally {
-		clearTimeout(timer);
-		sig?.removeEventListener('abort', onAbort);
-	}
-}
-
 /** A result's row mapper (null in buffer/raw mode) and column names */
 export interface ResultPlan {
 	mapper: RowMapper | null;

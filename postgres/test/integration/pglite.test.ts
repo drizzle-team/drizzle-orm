@@ -61,6 +61,13 @@ runCommonTests(await pgliteTestDriver(), {
 		'cancellation > per-query timeout and signal (pool.query) > a timeout next to a signal of the caller’s rejects with QUERY_TIMEOUT, at once',
 		'cancellation > per-query timeout and signal (pool.query) > the caller’s abort rejects with the caller’s reason, a timeout set or not',
 		"wire > mode:'wire' > connection-level failures still REJECT: timeout; shape and binary don't apply, the frames stay text",
+		'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > one Sync per batch > `signal` aborts a running batch: it rejects at once, the server cancels it, and nothing commits',
+		'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > one Sync per batch > `signal` aborts a batch in a transaction: it rolls back to its savepoint, and the transaction goes on',
+		'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > `timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them > a batch `timeout` rejects with QUERY_TIMEOUT at once, the server cancels it, and nothing commits',
+		'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > `timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them > a batch `signal` with `cancel: false` rejects at once and sends no CancelRequest: what was sent commits',
+		'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > `timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them > a pipeline `signal` rejects at once, and the server cancels the query it runs',
+		'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > `timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them > parallel gives `timeout` and `signal` to each query that sets none, which settles on its own',
+		"query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > `timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them > a connection running other callers' queries runs an abortable call after them: aborted before, it never runs",
 		// one session per PGlite: a pool has one connection, and a second connection is a separate database (no second
 		// backend to see, lock, kill or race)
 		'concurrency-chaos > pool parallelism, contention & fairness > max>=4: four pg_sleep(0.3) overlap on separate backends (~0.3s, not ~1.2s)',

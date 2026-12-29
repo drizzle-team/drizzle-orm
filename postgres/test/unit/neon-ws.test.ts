@@ -81,5 +81,7 @@ runWireUnitTests({
 	skipTests: [
 		// the entry has no replication(): a replication connection needs a transport of its own
 		'handshake > replication connection',
+		// the WebSocket carries TLS: there is no SSLRequest to fail
+		'handshake > a TLS upgrade that fails closes the socket',
 	],
 });

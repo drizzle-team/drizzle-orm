@@ -2059,6 +2059,45 @@ function tests(suite: Suite): void {
 				expect((ok.rows[0] as unknown[])[0]).toBe(1);
 				await c.end();
 			}, 10000);
+
+			test('a canceled query fails its transaction; in a nested transaction it rolls back only that', async () => {
+				const pool = testPool({ max: 1 });
+				const abortIn = (ms: number) => {
+					const ac = new AbortController();
+					setTimeout(() => ac.abort(new Error('stop')), ms);
+					return ac.signal;
+				};
+				const slowInsert = 'insert into tx_abort select 1 from pg_sleep(5)';
+				const committed = async () =>
+					(await pool.query('select n from tx_abort order by n', [], { mode: 'object' })).rows;
+				try {
+					await pool.query('create table if not exists tx_abort (n int)');
+					await pool.query('truncate tx_abort');
+					const failed = await caught(() =>
+						pool.transaction(async (tx) => {
+							await tx.query('insert into tx_abort values (0)');
+							expect(((await caught(() => tx.query(slowInsert, [], { signal: abortIn(100) }))) as Error).message)
+								.toBe('stop');
+							expect(((await caught(() => tx.query('select 1'))) as PgError).code).toBe('25P02');
+						})
+					);
+					expect(failed).toBeInstanceOf(Error);
+					expect(await committed()).toEqual([]);
+
+					await pool.transaction(async (tx) => {
+						await tx.query('insert into tx_abort values (0)');
+						const nested = await caught(() =>
+							tx.transaction((sp) => sp.query(slowInsert, [], { signal: abortIn(100) }))
+						);
+						expect((nested as Error).message).toBe('stop');
+						await tx.query('insert into tx_abort values (2)');
+					});
+					expect(await committed()).toEqual([{ n: 0 }, { n: 2 }]);
+				} finally {
+					await pool.query('drop table if exists tx_abort');
+					await pool.end();
+				}
+			}, 10000);
 		});
 	});
 
@@ -11471,7 +11510,7 @@ function tests(suite: Suite): void {
 	suite.describe('query/pool-batch', () => {
 		// Domain: "pool lazy query API" — pool.query() is a lazy thenable, pool.execute() is eager, and
 		// pool.batch() runs a set pipelined (one connection) or concurrently (fan-out). Read-only SELECTs.
-		const { caught, describe, expect, test, testPool, withConn } = suite;
+		const { caught, describe, expect, test, testConnect, testPool, withConn } = suite;
 
 		const cell = (r: { rows: unknown[] }, k: string) => (r.rows[0] as Record<string, unknown>)[k];
 
@@ -11910,15 +11949,382 @@ function tests(suite: Suite): void {
 					expect(conn.stats.maxInflight).toBeGreaterThanOrEqual(5); // all five were in flight together
 					expect(conn.inTransaction).toBe(false); // COMMIT went out with the set — nothing left open
 
-					// the failing shape is still a single write: the aborted tx turns the trailing COMMIT into a ROLLBACK
+					// failing, the server skips the rest up to the batch's one Sync, COMMIT included: a ROLLBACK follows
+					// it
 					const before = conn.stats.writes;
 					const e = await caught(() => pool.batch([pool.query('select 1'), pool.query('select 1/0')]));
 					expect((e as PgError).code).toBe('22012');
-					expect(conn.stats.writes).toBe(before + 1);
+					expect(conn.stats.writes).toBe(before + 2);
 					expect(conn.inTransaction).toBe(false);
 				} finally {
 					await pool.end();
 				}
+			});
+
+			// https://github.com/drizzle-team/drizzle-orm/issues/6828
+			describe('one Sync per batch', () => {
+				// The frontend messages `c` writes while `fn` runs, by type
+				const sent = async <T>(c: Connection, fn: () => Promise<T>) => {
+					const sock = (c as unknown as { socket: { write: (b: Buffer) => boolean } }).socket;
+					const write = sock.write;
+					const types: string[] = [];
+					sock.write = ((b: Buffer) => {
+						for (let off = 0; off + 5 <= b.length; off += b.readInt32BE(off + 1) + 1) {
+							types.push(String.fromCharCode(b[off]!));
+						}
+						return write.call(sock, b);
+					}) as typeof sock.write;
+					try {
+						return { result: await fn(), types };
+					} finally {
+						sock.write = write;
+					}
+				};
+				const syncs = (types: string[]) => types.filter((t) => t === 'S').length;
+
+				test('BEGIN, the queries and COMMIT share one Sync, at the end', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						const conn = await pool.acquire();
+						await conn.query('select 1');
+						pool.release(conn);
+						const { result, types } = await sent(conn, () =>
+							pool.batch([
+								pool.query('select $1::int as n', [1], { mode: 'object' }),
+								{ sql: 'select $1::int as n', params: [2], mode: 'object' },
+								pool.query('select 3 as n', [], { mode: 'object', name: 'one_sync_named' }),
+							], { isolation: 'serializable' }));
+						expect(result.map((r) => cell(r, 'n'))).toEqual([1, 2, 3]);
+						expect(syncs(types)).toBe(1);
+						expect(types.at(-1)).toBe('S');
+						expect(conn.inTransaction).toBe(false);
+					} finally {
+						await pool.end();
+					}
+				});
+
+				test('a failure rolls the batch back and fails it with its own error, and the connection goes on', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create temp table one_sync_fail (n int)');
+						const e = await caught(() =>
+							pool.batch([
+								pool.query('insert into one_sync_fail values (1)'),
+								pool.query('select 1/0'),
+								pool.query('insert into one_sync_fail values (2)'),
+							])
+						);
+						expect((e as PgError).code).toBe('22012');
+						expect((e as PgError).failedQueryIndex).toBe(1);
+						expect((await pool.query('select count(*)::int as n from one_sync_fail', [], { mode: 'object' })).rows)
+							.toEqual([{ n: 0 }]);
+						// a statement that fails at its Parse, and an empty one, which ends without a CommandComplete
+						const parse = await caught(() => pool.batch([pool.query(''), pool.query('selec 1')]));
+						expect((parse as PgError).code).toBe('42601');
+						const rs = await pool.batch([pool.query(''), pool.query('select 1 as n', [], { mode: 'object' })]);
+						expect(rs[0]!.command).toBeNull();
+						expect(cell(rs[1]!, 'n')).toBe(1);
+					} finally {
+						await pool.end();
+					}
+				});
+
+				test('a query queued behind a failing batch runs after its ROLLBACK, outside the transaction', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						const c = await pool.acquire();
+						const batch = caught(() => c.batch([c.query('select 1/0')], { isolation: 'serializable' }));
+						const after = c.execute("select current_setting('transaction_isolation') as iso", [], { mode: 'object' });
+						expect(((await batch) as PgError).code).toBe('22012');
+						expect((await after).rows).toEqual([{ iso: 'read committed' }]);
+						expect(c.inTransaction).toBe(false);
+						pool.release(c);
+					} finally {
+						await pool.end();
+					}
+				});
+
+				test('in a transaction, SAVEPOINT, the queries and RELEASE share one Sync, and a failure rolls back the batch alone', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.transaction(async (tx) => {
+							await tx.query('create temp table one_sync_sp (n int)');
+							const { types } = await sent(
+								tx,
+								() => tx.batch([tx.query('insert into one_sync_sp values (1)'), tx.query('select 2')]),
+							);
+							expect(syncs(types)).toBe(1);
+							const e = await caught(() =>
+								tx.batch([tx.query('insert into one_sync_sp values (3)'), tx.query('select 1/0')])
+							);
+							expect((e as PgError).code).toBe('22012');
+							expect((await tx.query('select n from one_sync_sp', [], { mode: 'object' })).rows).toEqual([{ n: 1 }]);
+						});
+					} finally {
+						await pool.end();
+					}
+				});
+
+				test('`signal` aborts a running batch: it rejects at once, the server cancels it, and nothing commits', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create table if not exists one_sync_abort (n int)');
+						await pool.query('truncate one_sync_abort');
+						const ac = new AbortController();
+						const started = performance.now();
+						const batch = caught(() =>
+							pool.batch([
+								pool.query('insert into one_sync_abort values (1)'),
+								pool.query('select pg_sleep(10)'),
+							], { signal: ac.signal })
+						);
+						setTimeout(() => ac.abort(new Error('stop')), 100);
+						expect(((await batch) as Error).message).toBe('stop');
+						expect(performance.now() - started).toBeLessThan(2000);
+						expect((await pool.query('select count(*)::int as n from one_sync_abort', [], { mode: 'object' })).rows)
+							.toEqual([{ n: 0 }]);
+						// aborted before it starts, it sends nothing
+						const aborted = AbortSignal.abort(new Error('early'));
+						expect(((await caught(() => pool.batch([pool.query('select 1')], { signal: aborted }))) as Error).message)
+							.toBe('early');
+					} finally {
+						await pool.query('drop table if exists one_sync_abort');
+						await pool.end();
+					}
+				});
+
+				test('`signal` aborts a batch in a transaction: it rolls back to its savepoint, and the transaction goes on', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						const rows = await pool.transaction(async (tx) => {
+							await tx.query('create temp table one_sync_abort_tx (n int)');
+							await tx.query('insert into one_sync_abort_tx values (0)');
+							const ac = new AbortController();
+							const batch = caught(() =>
+								tx.batch([tx.query('insert into one_sync_abort_tx values (1)'), tx.query('select pg_sleep(10)')], {
+									signal: ac.signal,
+								})
+							);
+							setTimeout(() => ac.abort(new Error('stop')), 100);
+							expect(((await batch) as Error).message).toBe('stop');
+							// aborted before it starts, its savepoint never reaches the server
+							const early = await caught(() =>
+								tx.batch([tx.query('select 1')], { signal: AbortSignal.abort(new Error('early')) })
+							);
+							expect((early as Error).message).toBe('early');
+							return (await tx.query('select n from one_sync_abort_tx', [], { mode: 'object' })).rows;
+						});
+						expect(rows).toEqual([{ n: 0 }]);
+					} finally {
+						await pool.end();
+					}
+				});
+			});
+
+			describe('`timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them', () => {
+				const count = async (pool: ReturnType<typeof testPool>, table: string) =>
+					(await pool.query(`select count(*)::int as n from ${table}`, [], { mode: 'object' })).rows;
+
+				test('a batch `timeout` rejects with QUERY_TIMEOUT at once, the server cancels it, and nothing commits', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create table if not exists call_abort_timeout (n int)');
+						await pool.query('truncate call_abort_timeout');
+						const started = performance.now();
+						const e = await caught(() =>
+							pool.batch([pool.query('insert into call_abort_timeout values (1)'), pool.query('select pg_sleep(10)')], {
+								timeout: 100,
+							})
+						);
+						expect((e as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						expect((e as Error).message).toBe('query timed out after 100ms');
+						// the one connection is free again: the server canceled the sleep
+						expect(await count(pool, 'call_abort_timeout')).toEqual([{ n: 0 }]);
+						expect(performance.now() - started).toBeLessThan(2000);
+					} finally {
+						await pool.query('drop table if exists call_abort_timeout');
+						await pool.end();
+					}
+				});
+
+				test('a batch `signal` with `cancel: false` rejects at once and sends no CancelRequest: what was sent commits', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create table if not exists call_abort_nocancel (n int)');
+						await pool.query('truncate call_abort_nocancel');
+						const ac = new AbortController();
+						const started = performance.now();
+						const batch = caught(() =>
+							pool.batch(
+								[pool.query('insert into call_abort_nocancel values (1)'), pool.query('select pg_sleep(0.5)')],
+								{
+									signal: ac.signal,
+									cancel: false,
+								},
+							)
+						);
+						setTimeout(() => ac.abort(new Error('stop')), 50);
+						expect(((await batch) as Error).message).toBe('stop');
+						expect(performance.now() - started).toBeLessThan(400);
+						// the batch was on the wire, COMMIT included: it runs to the end
+						expect(await count(pool, 'call_abort_nocancel')).toEqual([{ n: 1 }]);
+						expect(performance.now() - started).toBeGreaterThanOrEqual(450);
+					} finally {
+						await pool.query('drop table if exists call_abort_nocancel');
+						await pool.end();
+					}
+				});
+
+				test('a connection from connect() takes `timeout` and `signal` on batch and pipeline only with `cancel: false`', async () => {
+					const c = await testConnect();
+					try {
+						const signal = new AbortController().signal;
+						const batch = await caught(() => c.batch([c.query('select 1')], { signal } as never));
+						expect((batch as { code?: string }).code).toBe('CANCEL_NEEDS_POOL');
+						const pipeline = await caught(() => c.pipeline([c.query('select 1')], { timeout: 1000 } as never));
+						expect((pipeline as { code?: string }).code).toBe('CANCEL_NEEDS_POOL');
+						expect(await c.batch([c.query('select 1 as n', [], { mode: 'object' })], { signal, cancel: false }))
+							.toMatchObject([{ rows: [{ n: 1 }] }]);
+						const [r] = await c.pipeline([c.query('select 1 as n', [], { mode: 'object' })], {
+							timeout: 1000,
+							cancel: false,
+						});
+						expect(r).toMatchObject({ status: 'fulfilled', value: { rows: [{ n: 1 }] } });
+					} finally {
+						await c.end();
+					}
+				});
+
+				test('a pipeline `signal` rejects at once, and the server cancels the query it runs', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create table if not exists call_abort_pipeline (n int)');
+						await pool.query('truncate call_abort_pipeline');
+						const ac = new AbortController();
+						const started = performance.now();
+						const lazy = pool.query('insert into call_abort_pipeline values (2)');
+						const piped = caught(() =>
+							pool.pipeline([
+								pool.query('insert into call_abort_pipeline values (1)'),
+								pool.query('select pg_sleep(10)'),
+								lazy,
+							], { signal: ac.signal })
+						);
+						setTimeout(() => ac.abort(new Error('stop')), 100);
+						expect(((await piped) as Error).message).toBe('stop');
+						expect(((await caught(() => lazy)) as Error).message).toBe('stop');
+						// each query is its own: the sleep was canceled, and the inserts sent with it ran
+						expect(await count(pool, 'call_abort_pipeline')).toEqual([{ n: 2 }]);
+						expect(performance.now() - started).toBeLessThan(2000);
+						const timedOut = await caught(() => pool.pipeline([pool.query('select pg_sleep(10)')], { timeout: 100 }));
+						expect((timedOut as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						expect(performance.now() - started).toBeLessThan(4000);
+						const early = await caught(() =>
+							pool.pipeline([pool.query('select 1')], { signal: AbortSignal.abort(new Error('early')) })
+						);
+						expect((early as Error).message).toBe('early');
+					} finally {
+						await pool.query('drop table if exists call_abort_pipeline');
+						await pool.end();
+					}
+				});
+
+				test('parallel gives `timeout` and `signal` to each query that sets none, which settles on its own', async () => {
+					const pool = testPool({ max: 3 });
+					try {
+						const started = performance.now();
+						const [slow, own, fast] = await pool.parallel([
+							pool.query('select pg_sleep(10)'),
+							pool.query('select pg_sleep(0.3) as n', [], { mode: 'object', timeout: 5000 }),
+							{ sql: 'select 1 as n', mode: 'object' },
+						], { timeout: 100 });
+						expect(slow).toMatchObject({ status: 'rejected', reason: { code: 'QUERY_TIMEOUT' } });
+						expect(own).toMatchObject({ status: 'fulfilled' }); // its own timeout wins
+						expect(fast).toMatchObject({ status: 'fulfilled', value: { rows: [{ n: 1 }] } });
+						expect(performance.now() - started).toBeLessThan(2000);
+						const ac = new AbortController();
+						const run = pool.parallel([pool.query('select pg_sleep(10)'), pool.query('select pg_sleep(10)')], {
+							signal: ac.signal,
+						});
+						setTimeout(() => ac.abort(new Error('stop')), 50);
+						expect((await run).map((r) => r.status === 'rejected' && (r.reason as Error).message)).toEqual([
+							'stop',
+							'stop',
+						]);
+						expect(performance.now() - started).toBeLessThan(4000);
+					} finally {
+						await pool.end();
+					}
+				});
+
+				test('the wait for a connection counts toward `timeout`, and `signal` leaves it: nothing aborted runs', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create table if not exists call_abort_wait (n int)');
+						await pool.query('truncate call_abort_wait');
+						const held = await pool.connect();
+						const started = performance.now();
+						const query = await caught(() =>
+							pool.query('insert into call_abort_wait values (1)', [], { timeout: 100 })
+						);
+						expect((query as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						expect((query as Error).message).toBe('query timed out after 100ms');
+						const insert = pool.query('insert into call_abort_wait values (2)');
+						const batch = await caught(() => pool.batch([insert], { timeout: 100 }));
+						expect((batch as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						const ac = new AbortController();
+						const piped = caught(() =>
+							pool.pipeline([pool.query('insert into call_abort_wait values (3)')], { signal: ac.signal })
+						);
+						setTimeout(() => ac.abort(new Error('stop')), 50);
+						expect(((await piped) as Error).message).toBe('stop');
+						expect(performance.now() - started).toBeLessThan(1500);
+						expect(pool.waiting).toBe(0);
+						held.release();
+						expect(await count(pool, 'call_abort_wait')).toEqual([{ n: 0 }]);
+					} finally {
+						await pool.query('drop table if exists call_abort_wait');
+						await pool.end();
+					}
+				});
+
+				test("a connection running other callers' queries runs an abortable call after them: aborted before, it never runs", async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create table if not exists call_abort_behind (n int)');
+						await pool.query('truncate call_abort_behind');
+						// another caller's query holds the one connection
+						const other = pool.query('select pg_sleep(0.6) as n', [], { mode: 'object' });
+						void other.then(() => {}, () => {});
+						await new Promise((r) => setTimeout(r, 50));
+						const query = await caught(() =>
+							pool.query('insert into call_abort_behind values (1)', [], { timeout: 100 })
+						);
+						expect((query as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						const ac = new AbortController();
+						const batch = caught(() =>
+							pool.batch([pool.query('insert into call_abort_behind values (2)')], { signal: ac.signal })
+						);
+						const piped = caught(() =>
+							pool.pipeline([pool.query('insert into call_abort_behind values (3)')], { signal: ac.signal })
+						);
+						setTimeout(() => ac.abort(new Error('stop')), 50);
+						expect(((await batch) as Error).message).toBe('stop');
+						expect(((await piped) as Error).message).toBe('stop');
+						// no CancelRequest reached the other caller's query
+						expect(await other).toMatchObject({ rows: [{ n: '' }] });
+						expect(await count(pool, 'call_abort_behind')).toEqual([{ n: 0 }]);
+						// once it reaches the server, its timeout cancels only its own query
+						const started = performance.now();
+						const mine = await caught(() => pool.query('select pg_sleep(10)', [], { timeout: 200 }));
+						expect((mine as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						expect(performance.now() - started).toBeLessThan(2000);
+						expect(await count(pool, 'call_abort_behind')).toEqual([{ n: 0 }]);
+					} finally {
+						await pool.query('drop table if exists call_abort_behind');
+						await pool.end();
+					}
+				});
 			});
 
 			test('batch metrics: one round trip, every query measured, and what the server parsed or reused', async () => {

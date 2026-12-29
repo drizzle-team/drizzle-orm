@@ -17,49 +17,63 @@ import { duplexFromWeb, negotiateSslRequest, sendCancelRequest } from './webstre
 export { negotiateSslRequest };
 
 // A connected socket, plaintext or upgraded to TLS. The query connection and the cancel connection
-// both open one, and both do the SSLRequest exchange first.
-async function openSocket(c: TransportTarget) {
+// both open one, and both do the SSLRequest exchange first. A failed step, or `signal` (the connection giving up on
+// the attempt), closes the socket: an open one keeps the Worker or Durable Object active.
+async function openSocket(c: TransportTarget, signal?: AbortSignal) {
 	refuseTarget(c);
+	if (signal?.aborted) throw signal.reason;
 	const tls = !!c.ssl;
-	const socket = cfConnect({ hostname: c.host, port: c.port }, {
+	let socket = cfConnect({ hostname: c.host, port: c.port }, {
 		secureTransport: tls ? 'starttls' : 'off',
 		allowHalfOpen: false,
 	});
-	await socket.opened; // TCP established (plaintext either way; TLS is negotiated below on request)
-	if (!tls) return socket;
-	await negotiateSslRequest(socket.readable, socket.writable);
-	// NB cloudflare:sockets verifies the server cert whenever TLS is on, so sslmode=require
-	// (encrypt-without-verify elsewhere) effectively behaves like verify-full here. No
-	// expectedServerHostname: workerd rejects the option; SNI defaults to the connect() hostname.
-	const secure = socket.startTls();
-	// workerd reports a handshake failure (an untrusted certificate, for example) in one of two ways,
-	// depending on its version: `opened` rejects with a generic "internal error", or `closed` settles
-	// while `opened` stays pending forever. Race them, and name the TLS step in both cases.
-	const handshakeFailed = (e: unknown): never => {
-		throw new Error(`@drizzle-team/postgres/cf: TLS handshake failed during startTls — ${(e as Error)?.message ?? e}`, {
-			cause: e,
-		});
-	};
-	await Promise.race([
-		secure.opened.catch(handshakeFailed),
-		secure.closed.then(
-			() => {
-				throw new Error(
-					'@drizzle-team/postgres/cf: TLS handshake failed — connection closed during startTls (untrusted certificate?)',
-				);
-			},
-			handshakeFailed,
-		),
-	]);
-	return secure;
+	const close = () => void socket.close().catch(() => {/* already closed */});
+	signal?.addEventListener('abort', close, { once: true });
+	try {
+		await socket.opened; // TCP established (plaintext either way; TLS is negotiated below on request)
+		if (!tls) return socket;
+		await negotiateSslRequest(socket.readable, socket.writable);
+		// NB cloudflare:sockets verifies the server cert whenever TLS is on, so sslmode=require
+		// (encrypt-without-verify elsewhere) effectively behaves like verify-full here. No
+		// expectedServerHostname: workerd rejects the option; SNI defaults to the connect() hostname.
+		const secure = socket = socket.startTls();
+		// workerd reports a handshake failure (an untrusted certificate, for example) in one of two ways,
+		// depending on its version: `opened` rejects with a generic "internal error", or `closed` settles
+		// while `opened` stays pending forever. Race them, and name the TLS step in both cases.
+		const handshakeFailed = (e: unknown): never => {
+			throw new Error(
+				`@drizzle-team/postgres/cf: TLS handshake failed during startTls — ${(e as Error)?.message ?? e}`,
+				{
+					cause: e,
+				},
+			);
+		};
+		await Promise.race([
+			secure.opened.catch(handshakeFailed),
+			secure.closed.then(
+				() => {
+					throw new Error(
+						'@drizzle-team/postgres/cf: TLS handshake failed — connection closed during startTls (untrusted certificate?)',
+					);
+				},
+				handshakeFailed,
+			),
+		]);
+		return secure;
+	} catch (e) {
+		close();
+		throw e;
+	} finally {
+		signal?.removeEventListener('abort', close);
+	}
 }
 
 /** Dials and cancels through cloudflare:sockets. */
 export const cfTransport = {
 	// annotated: inferred, the declarations name the type by `import("stream")`, not `node:stream`
-	connect: async (c: TransportTarget): Promise<Duplex> => {
-		const socket = await openSocket(c);
-		return duplexFromWeb(socket.readable, socket.writable);
+	connect: async (c: TransportTarget, signal?: AbortSignal): Promise<Duplex> => {
+		const socket = await openSocket(c, signal);
+		return duplexFromWeb(socket.readable, socket.writable, () => socket.close());
 	},
 	cancel: async (c: TransportTarget, key: { pid: number; secret: number }, isQueryRunning: () => boolean) => {
 		const socket = await openSocket(c);
