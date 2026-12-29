@@ -1,0 +1,56 @@
+{
+  "version": "2",
+  "dialect": "mssql",
+  "id": "26cb688b-46c1-49a8-9d85-3378fb834e08",
+  "prevIds": [
+    "ad7a531e-752c-45fc-9d8b-fb27e515567a"
+  ],
+  "ddl": [
+    {
+      "schema": "dbo",
+      "name": "users",
+      "entityType": "tables"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "id",
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "name",
+      "type": "text",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "email",
+      "type": "text",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "users_pkey",
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "entityType": "pks"
+    }
+  ],
+  "renames": []
+}

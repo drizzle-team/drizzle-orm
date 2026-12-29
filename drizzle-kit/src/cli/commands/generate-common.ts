@@ -3,11 +3,8 @@ import fs from 'fs';
 import { render } from 'hanji';
 import path, { join } from 'path';
 import type { CockroachSnapshot } from '../../dialects/cockroach/snapshot';
-import type { MssqlSnapshot } from '../../dialects/mssql/snapshot';
-import type { MysqlSnapshot } from '../../dialects/mysql/snapshot';
 import type { PostgresSnapshot } from '../../dialects/postgres/snapshot';
 import type { SingleStoreSnapshot } from '../../dialects/singlestore/snapshot';
-import type { SqliteSnapshot } from '../../dialects/sqlite/snapshot';
 import type { DeltaSnapshot } from '../../migrations/delta-format';
 import { BREAKPOINT } from '../../utils';
 import { prepareMigrationMetadata } from '../../utils/words';
@@ -17,10 +14,7 @@ import { humanLog } from '../views';
 
 type WriteResultConfigBase = {
 	snapshot:
-		| SqliteSnapshot
 		| PostgresSnapshot
-		| MysqlSnapshot
-		| MssqlSnapshot
 		| CockroachSnapshot
 		| SingleStoreSnapshot
 		| DeltaSnapshot<unknown, string, string>;

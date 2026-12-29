@@ -10,16 +10,13 @@ import { dialects } from '../utils/schemaValidator';
 import '../@types/utils';
 import type { MigrationConfig, MigratorInitFailResponse } from 'drizzle-orm/migrator';
 import { type CheckWarning, schemaWarnings } from '../migrations/check-schema';
-import { deltaFormatDialects, deltaFormats, usesDeltaFormat } from '../migrations/registry';
+import { deltaFormats, listDeltaFormatDialects, usesDeltaFormat } from '../migrations/registry';
 import { assertUnreachable } from '../utils';
 import { assertV3OutFolder, prepareFilenames } from '../utils/utils-node';
-import { assertConflictOptions, checkDeltaMigrations, checkHandler } from './commands/check';
+import { assertFixConflictsSupported, checkDeltaMigrations, checkHandler } from './commands/check';
 import type { Setup } from './commands/studio';
 import { upToDeltaFormat } from './commands/up-delta';
-import { upMssqlHandler } from './commands/up-mssql';
-import { upMysqlHandler } from './commands/up-mysql';
 import { upSinglestoreHandler } from './commands/up-singlestore';
-import { upSqliteHandler } from './commands/up-sqlite';
 import {
 	type CheckConfig,
 	prepareCheckParams,
@@ -87,7 +84,7 @@ export const prepareGenerate = async (opts: GenerateOptionsInput) => {
 	const from = assertCollisions(
 		'generate',
 		opts,
-		['name', 'custom', 'ignoreConflicts', 'fixConflicts', 'explain', 'output', 'hints', 'hintsFile'],
+		['name', 'custom', 'fixConflicts', 'explain', 'output', 'hints', 'hintsFile'],
 		['driver', 'breakpoints', 'schema', 'out', 'dialect'],
 	);
 	if (opts.explain && opts.custom) {
@@ -110,33 +107,17 @@ export const runGenerate = async (
 	assertV3OutFolder(config.out);
 
 	const dialect = config.dialect;
-	assertConflictOptions('generate', dialect, config);
+	assertFixConflictsSupported(dialect, config.fixConflicts);
 
 	if (usesDeltaFormat(dialect)) {
 		const { generateMigration } = await import('./commands/generate-delta');
 		return await generateMigration(config as Parameters<typeof generateMigration>[0], deltaFormats[dialect]);
 	}
 
-	const checkResult = await checkHandler(
-		config.out,
-		dialect,
-		config.ignoreConflicts,
-	);
+	await checkHandler(config.out, dialect);
 
-	if (dialect === 'mysql') {
-		const { handle } = await import('./commands/generate-mysql');
-		return await handle(config, checkResult);
-	} else if (dialect === 'sqlite') {
-		const { handle } = await import('./commands/generate-sqlite');
-		return await handle(config as Parameters<typeof handle>[0], checkResult);
-	} else if (dialect === 'turso') {
-		const { handle } = await import('./commands/generate-libsql');
-		return await handle(config as Parameters<typeof handle>[0], checkResult);
-	} else if (dialect === 'singlestore') {
+	if (dialect === 'singlestore') {
 		const { handle } = await import('./commands/generate-singlestore');
-		return await handle(config);
-	} else if (dialect === 'mssql') {
-		const { handle } = await import('./commands/generate-mssql');
 		return await handle(config);
 	} else if (dialect === 'duckdb') {
 		throw new UnsupportedCommandCliError(
@@ -337,9 +318,6 @@ const optionDriver = string()
 	.enum(...drivers)
 	.desc('Database driver');
 
-const optionIgnoreConflicts = boolean('ignore-conflicts').desc(
-	`Skip the conflict checks (not for ${deltaFormatDialects.join(' or ')})`,
-);
 const optionHints = string().desc('Inline JSON array of hints');
 const optionHintsFile = string('hints-file').desc('Path to a JSON file containing a hints array');
 const optionOutput = string('output').enum('text', 'json').desc('Output format').default('text');
@@ -355,10 +333,9 @@ export const generateOptions = {
 	custom: boolean()
 		.desc('Prepare empty migration file for custom SQL')
 		.default(false),
-	ignoreConflicts: optionIgnoreConflicts,
 	fixConflicts: boolean('fix-conflicts').desc(
 		`Delete the conflicting migrations and their children, then generate one new migration (${
-			deltaFormatDialects.join(' and ')
+			listDeltaFormatDialects('and')
 		})`,
 	),
 	explain: boolean()
@@ -385,16 +362,12 @@ export const migrate = command({
 	name: 'migrate',
 	options: {
 		config: optionConfig,
-		ignoreConflicts: optionIgnoreConflicts,
 		status: boolean('status').desc('Show applied and pending migrations without running them (postgresql only)'),
 	},
 	transform: async (opts) => {
 		const migrateConf = await prepareMigrateConfig(opts.config);
 		return {
 			...migrateConf,
-			...(opts.ignoreConflicts !== undefined && {
-				ignoreConflicts: opts.ignoreConflicts,
-			}),
 			...(opts.status && { status: opts.status }),
 		};
 	},
@@ -402,7 +375,7 @@ export const migrate = command({
 		await assertOrmCoreVersion();
 		await assertPackages('drizzle-orm');
 		assertV3OutFolder(opts.out);
-		const { dialect, schema, table, out, credentials, ignoreConflicts, status } = opts;
+		const { dialect, schema, table, out, credentials, status } = opts;
 
 		if (status && dialect !== 'postgresql') {
 			throw new UnsupportedCommandCliError('migrate', '--status is supported only for postgresql.', {
@@ -411,11 +384,10 @@ export const migrate = command({
 			});
 		}
 
-		assertConflictOptions('migrate', dialect, { ignoreConflicts });
 		// A status only reads, so it also works on a folder with conflicts
 		if (!status) {
 			if (usesDeltaFormat(dialect)) checkDeltaMigrations(out, deltaFormats[dialect]);
-			else await checkHandler(out, dialect, ignoreConflicts);
+			else await checkHandler(out, dialect);
 		}
 
 		if (dialect === 'postgresql') {
@@ -595,7 +567,6 @@ export const checkOptions = {
 	dialect: optionDialect,
 	out: optionOut,
 	schema: string().desc('Path to a schema file or folder'),
-	ignoreConflicts: optionIgnoreConflicts,
 	output: optionOutput,
 } as const satisfies Record<string, GenericBuilderInternals>;
 
@@ -606,12 +577,11 @@ export const prepareCheck = async (opts: CheckOptionsInput) => {
 	const from = assertCollisions(
 		'check',
 		opts,
-		['ignoreConflicts', 'output'],
+		['output'],
 		['dialect', 'out', 'schema'],
 	);
 	const config: CheckConfig & { output: 'text' | 'json' } = {
 		...(await prepareCheckParams(opts, from)),
-		ignoreConflicts: opts.ignoreConflicts,
 		output,
 	};
 	return config;
@@ -622,8 +592,7 @@ export const runCheck = async (
 ) => {
 	await assertOrmCoreVersion();
 	assertV3OutFolder(config.out);
-	const { out, dialect, schema, ignoreConflicts } = config;
-	assertConflictOptions('check', dialect, { ignoreConflicts });
+	const { out, dialect, schema } = config;
 	let warnings: CheckWarning[] = [];
 	if (usesDeltaFormat(dialect)) {
 		const format = deltaFormats[dialect];
@@ -635,7 +604,7 @@ export const runCheck = async (
 			warnings = await schemaWarnings(stored, format, prepareFilenames(schema));
 		}
 	} else {
-		await checkHandler(out, dialect, ignoreConflicts);
+		await checkHandler(out, dialect);
 	}
 	return { status: 'ok' as const, dialect, ...(warnings.length > 0 && { warnings }) };
 };
@@ -680,14 +649,8 @@ export const runUp = async (
 	let upgraded: string[];
 	if (usesDeltaFormat(dialect)) {
 		upgraded = await upToDeltaFormat(out, deltaFormats[dialect]);
-	} else if (dialect === 'mysql') {
-		upgraded = upMysqlHandler(out);
-	} else if (dialect === 'sqlite' || dialect === 'turso') {
-		upgraded = upSqliteHandler(out);
 	} else if (dialect === 'singlestore') {
 		upgraded = upSinglestoreHandler(out);
-	} else if (dialect === 'mssql') {
-		upgraded = upMssqlHandler(out);
 	} else if (dialect === 'duckdb') {
 		throw new UnsupportedCommandDialectCliError('up', 'duckdb');
 	} else {
@@ -1247,20 +1210,8 @@ export const runExport = async (
 	if (usesDeltaFormat(dialect)) {
 		const { handleExport } = await import('./commands/generate-delta');
 		({ statements, warnings } = await handleExport(config, deltaFormats[dialect]));
-	} else if (dialect === 'mysql') {
-		const { handleExport } = await import('./commands/generate-mysql');
-		({ statements, warnings } = await handleExport(config));
-	} else if (dialect === 'sqlite') {
-		const { handleExport } = await import('./commands/generate-sqlite');
-		({ statements, warnings } = await handleExport(config));
-	} else if (dialect === 'turso') {
-		const { handleExport } = await import('./commands/generate-libsql');
-		({ statements, warnings } = await handleExport(config));
 	} else if (dialect === 'singlestore') {
 		const { handleExport } = await import('./commands/generate-singlestore');
-		({ statements, warnings } = await handleExport(config));
-	} else if (dialect === 'mssql') {
-		const { handleExport } = await import('./commands/generate-mssql');
 		({ statements, warnings } = await handleExport(config));
 	} else if (dialect === 'duckdb') {
 		throw new UnsupportedCommandDialectCliError('export', 'duckdb');

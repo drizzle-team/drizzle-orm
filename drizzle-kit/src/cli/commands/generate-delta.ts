@@ -6,7 +6,6 @@ import { randomUUID } from 'crypto';
 import { NO_TRANSACTION_DIRECTIVE } from 'drizzle-orm/migrator.utils';
 import type { Footprint } from '../../commutativity/engine';
 import type { Delta } from '../../dialects/dialect';
-import type { SchemaSource } from '../../dialects/postgres/drizzle';
 import { baseSnapshot, type DeltaFormat, diffSnapshot } from '../../migrations/delta-format';
 import { combinedState, leafFolders, type State, withoutMigrations } from '../../migrations/history';
 import { originUUID } from '../../utils';
@@ -14,7 +13,8 @@ import { mockResolver } from '../../utils/mocks';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
 import { concurrentlyResolver, resolverOf } from '../prompts';
-import { explain, explainJsonOutput, humanLog } from '../views';
+import { withStyle } from '../validations/outputs';
+import { explain, explainJsonOutput, humanLog, warning } from '../views';
 import { checkDeltaMigrations } from './check';
 import { applyConflictFix, describeAppliedFix, describeConflictFix } from './fix-conflicts';
 import { writeResult } from './generate-common';
@@ -24,7 +24,7 @@ import type { ExportConfig, GenerateConfig } from './utils';
 // with `fixConflicts` it deletes the conflicting migrations and generates from the rest. It exits when the schema
 // has errors.
 export const generateMigration = async <TState extends State>(
-	config: GenerateConfig<SchemaSource>,
+	config: GenerateConfig,
 	format: DeltaFormat<TState>,
 ) => {
 	const { out: outFolder } = config;
@@ -41,6 +41,8 @@ export const generateMigration = async <TState extends State>(
 	}
 	const prevIds = kept.leafIds;
 	const parentFolders = leafFolders(kept);
+	// The bundle file of the expo and durable-sqlite drivers imports the SQL of every migration.
+	const snapshots = kept.files.map((it) => it.path);
 
 	// Builds the snapshot of the new migration. `deltas` turn `ddlPrev` into `state`, and `footprints` follow
 	// the order of the SQL.
@@ -71,8 +73,10 @@ export const generateMigration = async <TState extends State>(
 				name: config.name,
 				breakpoints: config.breakpoints,
 				dialect: format.dialect,
+				bundle: config.bundle,
+				driver: config.driver,
 				type: 'custom',
-				snapshots: [],
+				snapshots,
 				parentFolders,
 			}),
 			...deleteConflictingMigrations(),
@@ -81,28 +85,44 @@ export const generateMigration = async <TState extends State>(
 
 	// `diff` changes `ddlPrev` and `ddlCur`. `snapshotOf` stores the changed `ddlCur`, because its auto-named
 	// constraints then have the names that the SQL leaves in the database.
-	const { sqlStatements, groupedStatements, statements, deltas, noTransaction } = await format.diff(
-		ddlPrev,
-		ddlCur,
-		resolverOf(config.hints),
-		{ metadata, concurrentlyResolver: concurrentlyResolver(config.hints) },
-	);
+	const { sqlStatements, groupedStatements, statements, deltas, noTransaction, warnings: diffWarnings } = await format
+		.diff(
+			ddlPrev,
+			ddlCur,
+			resolverOf(config.hints, format.defaultSchema),
+			{ metadata, concurrentlyResolver: concurrentlyResolver(config.hints) },
+		);
 
 	if (config.hints.hasMissingHints()) {
 		return config.hints.toResponse();
+	}
+
+	const statementErrors = format.statementErrors?.(statements, ddlCur) ?? [];
+	if (statementErrors.length > 0) {
+		throw new CommandOutputCliError(
+			'generate',
+			statementErrors.map((it) => withStyle.errorWarning(it)).join('\n\n'),
+			{ stage: 'suggestions', dialect: format.dialect },
+		);
+	}
+
+	if (!json) {
+		for (const it of diffWarnings ?? []) warning(it);
 	}
 
 	if (!config.explain) {
 		return {
 			...writeResult({
 				snapshot: snapshotOf(ddlCur, deltas, format.footprintsOf(groupedStatements)),
+				bundle: config.bundle,
+				driver: config.driver,
 				sqlStatements,
 				noTransactionDirective: noTransaction ? NO_TRANSACTION_DIRECTIVE : undefined,
 				outFolder,
 				name: config.name,
 				breakpoints: config.breakpoints,
 				dialect: format.dialect,
-				snapshots: [],
+				snapshots,
 				parentFolders,
 			}),
 			...deleteConflictingMigrations(),

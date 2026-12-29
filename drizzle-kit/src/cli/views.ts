@@ -105,7 +105,9 @@ export const sqliteSchemaError = (error: SqliteSchemaError): string => {
 	}
 
 	if (error.type === 'conflict_index') {
-		return `'${error.name}' index name is a duplicate`;
+		const [first, second] = error.tables;
+		const where = first === second ? `twice on table '${first}'` : `on tables '${first}' and '${second}'`;
+		return `Two indexes have the name '${error.name}', ${where}. SQLite needs a unique name for each index in the database. Rename one of the indexes.`;
 	}
 
 	if (error.type === 'conflict_pk') {

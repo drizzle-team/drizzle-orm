@@ -1,5 +1,6 @@
 import type { Simplify } from '../../utils';
 import type { CheckConstraint, Column, DiffEntities, ForeignKey, Index, PrimaryKey, TableFull, View } from './ddl';
+import type { ViewDependencies } from './grammar';
 
 export interface CreateTable {
 	type: 'create_table';
@@ -89,12 +90,16 @@ export interface DropConstraint {
 	table: string;
 	constraint: string;
 	dropAutoIndex: boolean;
+	kind: 'fk' | 'check';
+	// The columns of the foreign key, or the columns that the check expression names.
+	columns: string[];
 }
 
 export interface CreateView {
 	type: 'create_view';
 	view: View;
 	replace: boolean;
+	dependencies: ViewDependencies;
 }
 
 export interface DropView {
@@ -112,11 +117,13 @@ export interface AlterView {
 	type: 'alter_view';
 	diff: DiffEntities['views'];
 	view: View;
+	dependencies: ViewDependencies;
 }
 
 export interface CreateCheck {
 	type: 'create_check';
 	check: CheckConstraint;
+	columns: string[];
 }
 
 export type JsonStatement =

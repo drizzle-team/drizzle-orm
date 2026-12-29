@@ -539,10 +539,10 @@ export const fromDatabase = async (
 
 	// pg_get_viewdef costs CockroachDB ~15 ms per view, so only for the views, and only when there are any.
 	const viewDefinitionsQuery = viewsIds.length === 0
-		? Promise.resolve<{ oid: number; definition: string | null }[]>([])
+		? Promise.resolve<{ oid: number; definition: string | null; database: string }[]>([])
 		: db
-			.query<{ oid: number; definition: string | null }>(
-				`SELECT oid, pg_catalog.pg_get_viewdef(oid, true) AS "definition" FROM pg_catalog.pg_class WHERE oid IN (${
+			.query<{ oid: number; definition: string | null; database: string }>(
+				`SELECT oid, pg_catalog.pg_get_viewdef(oid, true) AS "definition", current_database() AS "database" FROM pg_catalog.pg_class WHERE oid IN (${
 					viewsIds.join(',')
 				});`,
 			)
@@ -802,6 +802,10 @@ export const fromDatabase = async (
 
 	type DBColumn = (typeof columnsList)[number];
 
+	const columnTypeFor = (dataType: string) =>
+		dataType.replace(/\bcharacter\b/, 'char').replace(/\bfloat8\b/, 'float').replace(/\bfloat4\b/, 'real')
+			.replaceAll('[]', '');
+
 	for (const column of columnsList.filter((x) => x.kind === 'r' && !x.isHidden)) {
 		const table = tablesById.get(column.tableId)!;
 		const extraColumnConfig = extraColumnDataTypesByColumn.get(
@@ -817,12 +821,7 @@ export const fromDatabase = async (
 
 		let columnTypeMapped;
 
-		columnTypeMapped = enumType
-			? enumType.name
-			: extraColumnConfig.data_type.replace(/\bcharacter\b/, 'char').replace(/\bfloat8\b/, 'float').replace(
-				/\bfloat4\b/,
-				'real',
-			).replaceAll('[]', '');
+		columnTypeMapped = enumType ? enumType.name : columnTypeFor(extraColumnConfig.data_type);
 		const columnDimensions = Number(column.dimensions);
 
 		columnTypeMapped = trimChar(columnTypeMapped, '"');
@@ -1160,20 +1159,12 @@ export const fromDatabase = async (
 			? groupedArrEnums[it.typeId]
 			: null;
 
-		let columnTypeMapped = enumType ? enumType.name : it.type.replace('[]', '');
+		const extraColumnConfig = extraColumnDataTypesByColumn.get(JSON.stringify([view.schema, view.name, it.name]))!;
+		let columnTypeMapped = enumType ? enumType.name : columnTypeFor(extraColumnConfig.data_type);
 		columnTypeMapped = trimChar(columnTypeMapped, '"');
 		for (let i = 0; i < Number(it.dimensions); i++) {
 			columnTypeMapped += '[]';
 		}
-
-		columnTypeMapped = columnTypeMapped
-			.replace(/\bcharacter varying\b/, 'varchar')
-			.replace(/ without time zone\b/, '')
-			// .replace("timestamp without time zone", "timestamp")
-			.replace(/\bcharacter\b/, 'char')
-			.replace(/\binteger\b/, 'int4')
-			.replace(/\bbigint\b/, 'int8')
-			.replace(/\bsmallint\b/, 'int2');
 
 		viewColumns.push({
 			schema: view.schema,
@@ -1187,7 +1178,8 @@ export const fromDatabase = async (
 	}
 
 	for (const view of viewsList) {
-		const definition = parseViewDefinition(viewDefinitionsList.find((it) => it.oid === view.oid)?.definition);
+		const viewDefinition = viewDefinitionsList.find((it) => it.oid === view.oid);
+		const definition = parseViewDefinition(viewDefinition?.definition, viewDefinition?.database ?? '');
 
 		views.push({
 			entityType: 'views',

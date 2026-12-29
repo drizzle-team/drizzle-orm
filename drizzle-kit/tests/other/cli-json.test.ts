@@ -319,10 +319,12 @@ test('generate writeResult emits json payload when a migration is written in jso
 });
 
 test('generate sqlite custom emits json payload in json mode', async () => {
-	const generateSqlite = await import('../../src/cli/commands/generate-sqlite');
+	const { generateMigration } = await import('../../src/cli/commands/generate-delta');
+	const { sqliteFormat } = await import('../../src/dialects/sqlite/format');
 	const tempDir = mkdtempSync(join(tmpdir(), 'drizzle-kit-custom-json-'));
 	const env = await runWithCliContext({ output: 'json', interactive: false }, () =>
-		generateSqlite.handle({
+		generateMigration({
+			dialect: 'sqlite',
 			out: tempDir,
 			filenames: ['schema.ts'],
 			schemaSource: SqliteSchemaSource.fromSchema(
@@ -332,7 +334,8 @@ test('generate sqlite custom emits json payload in json mode', async () => {
 			custom: true,
 			name: 'test',
 			breakpoints: false,
-		} as never));
+			hints: new HintsHandler(),
+		} as never, sqliteFormat));
 
 	expect(env).toStrictEqual({
 		status: 'ok',
@@ -1128,8 +1131,8 @@ describe('check --output', () => {
 		};
 	};
 
-	const runCheck = async (out: string, opts: { ignoreConflicts?: boolean } = {}): Promise<CheckEnvelope> =>
-		(await sdkCheck({ dialect: 'postgresql', out, ...opts })) as unknown as CheckEnvelope;
+	const runCheck = async (out: string): Promise<CheckEnvelope> =>
+		(await sdkCheck({ dialect: 'postgresql', out })) as unknown as CheckEnvelope;
 
 	test('valid journal emits an ok envelope', async () => {
 		const result = await runCheck(await stageValid());
@@ -1250,19 +1253,6 @@ describe('check --output', () => {
 				expect(branch.target.schema).toBe('public');
 			}
 		}
-	});
-
-	test('postgresql rejects ignore-conflicts', async () => {
-		const result = await runCheck(await stageConflict(), { ignoreConflicts: true });
-		expect(result).toStrictEqual({
-			status: 'error',
-			error: {
-				code: 'unsupported_command_dialect_error',
-				command: 'check',
-				dialect: 'postgresql',
-				option: 'ignore-conflicts',
-			},
-		});
 	});
 });
 

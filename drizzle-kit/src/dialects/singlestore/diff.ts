@@ -1,28 +1,25 @@
+import type { RenameResolverOf } from '../../migrations/convert';
 import { mockResolver } from '../../utils/mocks';
-import type { Resolver } from '../common';
-import type { Column, MysqlDDL, Table, View } from '../mysql/ddl';
+import type { Delta } from '../dialect';
+import type { MysqlDDL } from '../mysql/ddl';
 import { ddlDiff as mysqlDdlDiff } from '../mysql/diff';
 import type { JsonStatement } from '../mysql/statements';
 
-export const ddlDiffDry = async (from: MysqlDDL, to: MysqlDDL) => {
-	const s = new Set<string>();
-	return ddlDiff(from, to, mockResolver(s), mockResolver(s), mockResolver(s), 'default');
-};
+export const ddlDiffDry = async (from: MysqlDDL, to: MysqlDDL) =>
+	ddlDiff(from, to, () => mockResolver(new Set()), 'default');
 
 export const ddlDiff = async (
 	ddl1: MysqlDDL,
 	ddl2: MysqlDDL,
-	tablesResolver: Resolver<Table>,
-	columnsResolver: Resolver<Column>,
-	viewsResolver: Resolver<View>,
+	resolverOf: RenameResolverOf,
 	mode: 'default' | 'push',
 ): Promise<{
 	statements: JsonStatement[];
 	sqlStatements: string[];
 	groupedStatements: { jsonStatement: JsonStatement; sqlStatements: string[] }[];
-	renames: string[];
+	deltas: Delta[];
 }> => {
-	const res = await mysqlDdlDiff(ddl1, ddl2, tablesResolver, columnsResolver, viewsResolver, mode);
+	const res = await mysqlDdlDiff(ddl1, ddl2, resolverOf, mode);
 
 	const statements: JsonStatement[] = [];
 	const sqlStatements: string[] = [];
@@ -46,6 +43,6 @@ export const ddlDiff = async (
 		statements,
 		sqlStatements,
 		groupedStatements: res.groupedStatements,
-		renames: res.renames,
+		deltas: res.deltas,
 	};
 };

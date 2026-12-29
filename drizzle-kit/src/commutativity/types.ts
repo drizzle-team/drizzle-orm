@@ -30,15 +30,4 @@ export type UnifiedBranchConflict = {
 export type NonCommutativityReport = {
 	conflicts: UnifiedBranchConflict[];
 	leafNodes: string[];
-	commutativeBranches?: {
-		parentId: string;
-		parentPath?: string;
-		parentSnapshot: unknown;
-		statements: unknown[];
-		leafs: {
-			id: string;
-			path: string;
-			statements: unknown[];
-		}[];
-	}[];
 };

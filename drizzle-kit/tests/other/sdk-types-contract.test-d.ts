@@ -11,6 +11,12 @@ import type {
 	UpOptions,
 } from '../../src/cli/contract';
 import type { Hint } from '../../src/cli/hints';
+import type { MssqlDeltaSnapshot, MssqlSchemaState } from '../../src/dialects/mssql/snapshot';
+import type { MysqlDeltaSnapshot, MysqlSchemaState } from '../../src/dialects/mysql/snapshot';
+import type { PostgresSchemaState, PostgresSnapshot } from '../../src/dialects/postgres/snapshot';
+import type * as postgresApi from '../../src/ext/api-postgres';
+import type * as mssqlApi from '../../src/payload/mssql';
+import type * as mysqlApi from '../../src/payload/mysql';
 
 type IsKeyOf<K extends PropertyKey, T> = K extends keyof T ? true : false;
 
@@ -73,4 +79,71 @@ test('defineConfig rejects dbCredentials.client combined with url', () => {
 		// @ts-expect-error
 		dbCredentials: { client: pool, url: 'postgres://localhost:5432/db' },
 	});
+});
+
+test('the mysql programmatic API works with schema states, as the postgres API does', () => {
+	expectTypeOf<ReturnType<typeof mysqlApi.generateDrizzleJson>>().toEqualTypeOf<Promise<MysqlSchemaState>>();
+	expectTypeOf<Parameters<typeof mysqlApi.generateDrizzleJson>>().toEqualTypeOf<
+		[imports: Record<string, unknown>, prevId?: string]
+	>();
+
+	expectTypeOf<ReturnType<typeof mysqlApi.generateMigration>>().toEqualTypeOf<
+		Promise<{ sqlStatements: string[]; snapshot: MysqlDeltaSnapshot; hints: Hint[] }>
+	>();
+	expectTypeOf<Parameters<typeof mysqlApi.generateMigration>>().toEqualTypeOf<
+		[
+			prev: MysqlSchemaState | Record<string, any> | null | undefined,
+			cur: MysqlSchemaState | Record<string, any>,
+			options?: { hints?: Hint[]; interactive?: boolean },
+		]
+	>();
+
+	expectTypeOf<ReturnType<typeof mysqlApi.reconstruct>>().toEqualTypeOf<Promise<MysqlSchemaState>>();
+	expectTypeOf<Parameters<typeof mysqlApi.reconstruct>>().toEqualTypeOf<Parameters<typeof postgresApi.reconstruct>>();
+
+	expectTypeOf<ReturnType<typeof mysqlApi.up>>().toEqualTypeOf<
+		Promise<{ snapshots: Record<string, MysqlDeltaSnapshot>; hints: string[] }>
+	>();
+	expectTypeOf<Parameters<typeof mysqlApi.up>>().toEqualTypeOf<Parameters<typeof postgresApi.up>>();
+
+	expectTypeOf<ReturnType<typeof postgresApi.reconstruct>>().toEqualTypeOf<Promise<PostgresSchemaState>>();
+	expectTypeOf<ReturnType<typeof postgresApi.up>>().toEqualTypeOf<
+		Promise<{ snapshots: Record<string, PostgresSnapshot>; hints: string[] }>
+	>();
+});
+
+test('a mysql schema state and snapshot have the fields of their postgres twins', () => {
+	expectTypeOf<keyof MysqlSchemaState>().toEqualTypeOf<keyof PostgresSchemaState>();
+	expectTypeOf<keyof MysqlDeltaSnapshot>().toEqualTypeOf<keyof PostgresSnapshot>();
+});
+
+test('the mssql programmatic API works with schema states, as the postgres API does', () => {
+	expectTypeOf<ReturnType<typeof mssqlApi.generateDrizzleJson>>().toEqualTypeOf<Promise<MssqlSchemaState>>();
+	expectTypeOf<Parameters<typeof mssqlApi.generateDrizzleJson>>().toEqualTypeOf<
+		[imports: Record<string, unknown>, prevId?: string, schemaFilters?: string[]]
+	>();
+
+	expectTypeOf<ReturnType<typeof mssqlApi.generateMigration>>().toEqualTypeOf<
+		Promise<{ sqlStatements: string[]; snapshot: MssqlDeltaSnapshot; hints: Hint[] }>
+	>();
+	expectTypeOf<Parameters<typeof mssqlApi.generateMigration>>().toEqualTypeOf<
+		[
+			prev: MssqlSchemaState | Record<string, any> | null | undefined,
+			cur: MssqlSchemaState | Record<string, any>,
+			options?: { hints?: Hint[]; interactive?: boolean },
+		]
+	>();
+
+	expectTypeOf<ReturnType<typeof mssqlApi.reconstruct>>().toEqualTypeOf<Promise<MssqlSchemaState>>();
+	expectTypeOf<Parameters<typeof mssqlApi.reconstruct>>().toEqualTypeOf<Parameters<typeof postgresApi.reconstruct>>();
+
+	expectTypeOf<ReturnType<typeof mssqlApi.up>>().toEqualTypeOf<
+		Promise<{ snapshots: Record<string, MssqlDeltaSnapshot>; hints: string[] }>
+	>();
+	expectTypeOf<Parameters<typeof mssqlApi.up>>().toEqualTypeOf<Parameters<typeof postgresApi.up>>();
+});
+
+test('an mssql schema state and snapshot have the fields of their postgres twins', () => {
+	expectTypeOf<keyof MssqlSchemaState>().toEqualTypeOf<keyof PostgresSchemaState>();
+	expectTypeOf<keyof MssqlDeltaSnapshot>().toEqualTypeOf<keyof PostgresSnapshot>();
 });

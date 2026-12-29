@@ -1,77 +1,13 @@
-import { humanLog, mssqlSchemaError } from '../../cli/views';
-import { findLeafSnapshotIds } from '../../utils/utils-node';
-import type { SchemaMetadata } from '../utils';
-import type { MssqlDDL } from './ddl';
-import { createDDL, interimToDDL } from './ddl';
-import { fromDrizzleSchema, prepareFromSchemaFiles } from './drizzle';
-import type { MssqlSnapshot } from './snapshot';
-import { drySnapshot, snapshotValidator } from './snapshot';
+import { interimToDDL } from './ddl';
+import { fromDrizzleSchema, type prepareFromSchemaFiles } from './drizzle';
 
-export const prepareSnapshot = async (
-	snapshots: string[],
-	filenames: string[],
-): Promise<{
-	ddlPrev: MssqlDDL;
-	ddlCur: MssqlDDL;
-	metadata: SchemaMetadata;
-	snapshot: MssqlSnapshot;
-	snapshotPrev: MssqlSnapshot;
-	custom: MssqlSnapshot;
-}> => {
-	const { readFileSync } = await import('fs');
-	const { randomUUID } = await import('crypto');
-	const prevSnapshot = snapshots.length === 0
-		? drySnapshot
-		: snapshotValidator.strict(
-			JSON.parse(readFileSync(snapshots[snapshots.length - 1]).toString()),
-		);
-
-	const ddlPrev = createDDL();
-	for (const entry of prevSnapshot.ddl) {
-		ddlPrev.entities.push(entry);
-	}
-
-	const res = await prepareFromSchemaFiles(filenames);
-
-	// DO we wanna respect entity filter here?
-	const { schema, metadata, errors } = fromDrizzleSchema(res, () => true);
-
+// Converts an mssql schema to its state. generate, export and check all call it, so they agree on what the schema
+// is. `stage` names the step that failed, and `ddl` is null when the schema step failed.
+export const stateOfSchema = (prepared: Awaited<ReturnType<typeof prepareFromSchemaFiles>>) => {
+	const { schema, metadata, errors } = fromDrizzleSchema(prepared, () => true);
 	if (errors.length > 0) {
-		humanLog(errors.map((it) => mssqlSchemaError(it)).join('\n'));
-		process.exit(1);
+		return { stage: 'schema', ddl: null, metadata, errors, warnings: [] as string[] };
 	}
-
-	const { ddl: ddlCur, errors: errors2 } = interimToDDL(schema);
-
-	if (errors2.length > 0) {
-		humanLog(errors2.map((it) => mssqlSchemaError(it)).join('\n'));
-		process.exit(1);
-	}
-
-	const id = randomUUID();
-	const prevIds = snapshots.length === 0 ? [prevSnapshot.id] : findLeafSnapshotIds(snapshots);
-
-	const snapshot = {
-		version: '2',
-		dialect: 'mssql',
-		id,
-		prevIds,
-		ddl: ddlCur.entities.list(),
-		renames: [],
-	} satisfies MssqlSnapshot;
-
-	const {
-		id: _ignoredId,
-		prevIds: _ignoredPrevIds,
-		...prevRest
-	} = prevSnapshot;
-
-	// that's for custom migrations, when we need new IDs, but old snapshot
-	const custom: MssqlSnapshot = {
-		id,
-		prevIds,
-		...prevRest,
-	};
-
-	return { ddlPrev, ddlCur, metadata, snapshot, snapshotPrev: prevSnapshot, custom };
+	const { ddl, errors: ddlErrors } = interimToDDL(schema);
+	return { stage: 'ddl', ddl, metadata, errors: ddlErrors, warnings: [] as string[] };
 };
