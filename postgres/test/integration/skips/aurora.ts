@@ -415,4 +415,7 @@ export const skipTests: string[] = [
 	'property-fuzz > value round-trips: INSERT $1 -> SELECT (through tables of their own) > float8: exact round-trip incl. NaN/±Inf; -0 collapses to 0 via text',
 	'query/query-shape-compat > shape numeric (exact string) > an integer or float column gives the database text of the value',
 	'query/query-shape-compat > shape bool > a numeric column reads as Boolean(number)',
+	// the Data API's batch is one statement over parameter sets, and the client has no parallel or wire connection
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > one Sync per batch',
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > `timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them',
 ];

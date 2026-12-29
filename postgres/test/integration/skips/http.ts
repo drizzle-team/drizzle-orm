@@ -379,4 +379,19 @@ export const skipTests: string[] = [
 	// HTTP carries text only: there is no binary result format
 	'query/shape-binary > { binary: true } forces the binary wire format for every column > decodes binary-supported types, exposes raw bytes in buffer mode, errors on unsupported types',
 	'query/shape-binary > { binary: true } forces the binary wire format for every column > every binary-decodable type decodes as text does, on a first run and on a reused named statement',
+	// no wire connection: a request has no Sync, sessions (temp tables), acquire/connect/transaction, or a
+	// CancelRequest - an abort only stops the client waiting
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > one Sync per batch > BEGIN, the queries and COMMIT share one Sync, at the end',
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > one Sync per batch > a failure rolls the batch back and fails it with its own error, and the connection goes on',
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > one Sync per batch > a query queued behind a failing batch runs after its ROLLBACK, outside the transaction',
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > one Sync per batch > in a transaction, SAVEPOINT, the queries and RELEASE share one Sync, and a failure rolls back the batch alone',
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > one Sync per batch > `signal` aborts a batch in a transaction: it rolls back to its savepoint, and the transaction goes on',
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > `timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them > a batch `signal` with `cancel: false` rejects at once and sends no CancelRequest: what was sent commits',
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > `timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them > a connection from connect() takes `timeout` and `signal` on batch and pipeline only with `cancel: false`',
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > `timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them > a pipeline `signal` rejects at once, and the server cancels the query it runs',
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > `timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them > the wait for a connection counts toward `timeout`, and `signal` leaves it: nothing aborted runs',
+	"query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > `timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them > a connection running other callers' queries runs an abortable call after them: aborted before, it never runs",
+	// the gateway runs an aborted request's statement to the end, so the table stays locked past the test's timeout
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > one Sync per batch > `signal` aborts a running batch: it rejects at once, the server cancels it, and nothing commits',
+	'query/pool-batch > pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out) > `timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them > a batch `timeout` rejects with QUERY_TIMEOUT at once, the server cancels it, and nothing commits',
 ];
