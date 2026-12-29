@@ -96,13 +96,16 @@ function tests(suite: StatelessSuite): void {
 		const { expect, test, variant } = suite;
 		const counting = async () => {
 			const sent = { n: 0 };
+			let onSend!: () => void;
+			const called = new Promise<void>((r) => (onSend = r));
 			const db = await variant.client(
 				(async () => {
 					sent.n++;
+					onSend();
 					return variant.rows([{ name: 'a', oid: 23 }], [['1']]);
 				}) as unknown as typeof fetch,
 			);
-			return { db, sent };
+			return { db, sent, called };
 		};
 
 		test('query() sends nothing until it is awaited, and awaited twice it sends once', async () => {
@@ -118,9 +121,10 @@ function tests(suite: StatelessSuite): void {
 		});
 
 		test('execute() sends at once', async () => {
-			const { db, sent } = await counting();
+			const { db, sent, called } = await counting();
 			const p = db.execute('select 1 as a');
-			await new Promise((r) => setTimeout(r, 0));
+			// not awaiting `p`: aurora signs the request (async WebCrypto) before it sends it
+			await called;
 			expect(sent.n).toBe(1);
 			expect((await p).rows).toEqual([[1]]);
 		});
