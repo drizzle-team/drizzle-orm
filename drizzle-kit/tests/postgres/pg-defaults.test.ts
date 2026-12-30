@@ -6,6 +6,7 @@ import {
 	boolean,
 	char,
 	cidr,
+	customType,
 	date,
 	doublePrecision,
 	geometry,
@@ -20,6 +21,7 @@ import {
 	macaddr8,
 	numeric,
 	pgEnum,
+	pgTable,
 	point,
 	real,
 	serial,
@@ -35,7 +37,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import { DB } from 'src/utils';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
-import { diffDefault, preparePostgisTestDatabase, prepareTestDatabase, TestDatabase } from './mocks';
+import { diffDefault, preparePostgisTestDatabase, prepareTestDatabase, push, TestDatabase } from './mocks';
 
 // @vitest-environment-options {"max-concurrency":1}
 
@@ -1014,6 +1016,26 @@ test('date + date arrays', async () => {
 
 	expect.soft(res6).toStrictEqual([]);
 	expect.soft(res60).toStrictEqual([]);
+});
+
+test('sql default keeps a cast inside the expression', async () => {
+	const res1 = await diffDefault(
+		_,
+		timestamp().default(sql`now() + '1 day'::interval`),
+		`now() + '1 day'::interval`,
+	);
+	const res2 = await diffDefault(_, integer().default(sql`10::integer - 3`), `10::integer - 3`);
+
+	expect.soft(res1).toStrictEqual([]);
+	expect.soft(res2).toStrictEqual([]);
+});
+
+test('custom type with a space before its length has a quoted default', async () => {
+	const bits = customType<{ data: string }>({ dataType: () => 'bit (3)' });
+	const init = { table: pgTable('table', { column: bits().default('101') }) };
+
+	const { sqlStatements } = await push({ db: _.db, to: init, ignoreSubsequent: true });
+	expect(sqlStatements).toStrictEqual([`CREATE TABLE "table" (\n\t"column" bit (3) DEFAULT '101'\n);\n`]);
 });
 
 test('interval + interval arrays', async () => {
