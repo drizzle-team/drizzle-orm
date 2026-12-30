@@ -37,6 +37,36 @@ describe('@drizzle-team/postgres/cf STARTTLS negotiation', () => {
 		(s.writable as WritableStream).getWriter().releaseLock();
 	});
 
+	test('posts the reply read before the SSLRequest write', async () => {
+		const events: string[] = [];
+		const readable = new ReadableStream<Uint8Array>({
+			pull(c) {
+				events.push('read');
+				c.enqueue(new Uint8Array([0x53]));
+			},
+		}, { highWaterMark: 0 });
+		const writable = new WritableStream<Uint8Array>({
+			write() {
+				events.push('write');
+			},
+		});
+		await negotiateSslRequest(readable, writable);
+		expect(events).toEqual(['read', 'write']);
+	});
+
+	test('a failed SSLRequest write rejects, with no unhandled rejection from the pending read', async () => {
+		const readable = new ReadableStream<Uint8Array>({ pull() {/* the server never replies */} }, {
+			highWaterMark: 0,
+		});
+		const writable = new WritableStream<Uint8Array>({
+			write() {
+				throw new Error('write failed');
+			},
+		});
+		await expect(negotiateSslRequest(readable, writable)).rejects.toThrow('write failed');
+		readable.getReader().releaseLock(); // the reader lock is released
+	});
+
 	test("'N' refusal, non-Postgres replies, trailing bytes, and EOF all fail closed", async () => {
 		const attempt = (...replies: Uint8Array[]) => {
 			const s = fakeSocket(...replies);

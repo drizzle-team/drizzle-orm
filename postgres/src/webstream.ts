@@ -20,8 +20,10 @@ export async function negotiateSslRequest(readable: unknown, writable: unknown):
 	const reader = (readable as { getReader(): ByteReader }).getReader();
 	const writer = (writable as { getWriter(): ByteWriter }).getWriter();
 	try {
-		await writer.write(W.sslRequest());
-		const { value, done } = await reader.read();
+		// the read is posted before the write: on deployed Workers, a reply buffered before `read()` makes the
+		// first write after `startTls()` fail with "Network connection lost." (cloudflare/workerd#8882)
+		const reply = reader.read();
+		const [{ value, done }] = await Promise.all([reply, writer.write(W.sslRequest())]);
 		if (done || !value || value.byteLength === 0) {
 			throw new Error('@drizzle-team/postgres/cf: connection closed during the SSLRequest exchange');
 		}
