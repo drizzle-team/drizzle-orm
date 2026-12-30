@@ -2394,6 +2394,23 @@ test('create 2 dependent materialized views', async () => {
 	expect(pst2).toStrictEqual([]);
 });
 
+test('a view that names another view in plain sql text is created after it', async () => {
+	const table1 = pgTable('table1', { col1: integer() });
+	const first = pgView('a_dependent', { col1: integer() }).as(sql`select col1 from "b_base"`);
+	const second = pgView('b_base').as((qb) => qb.select().from(table1));
+
+	const schema = { table1, first, second };
+	const { sqlStatements: st } = await diff({}, schema, []);
+	const { sqlStatements: pst } = await push({ db, to: schema });
+	const expectedSt = [
+		'CREATE TABLE "table1" (\n\t"col1" integer\n);\n',
+		'CREATE VIEW "b_base" AS (select "col1" from "table1");',
+		'CREATE VIEW "a_dependent" AS (select col1 from "b_base");',
+	];
+	expect(st).toStrictEqual(expectedSt);
+	expect(pst).toStrictEqual(expectedSt);
+});
+
 test('create 2 dependent views', async () => {
 	const table1 = pgTable('table1', {
 		col1: integer(),
@@ -2647,9 +2664,7 @@ test.skipIf(postponed)(
 	},
 );
 
-// TODO enhancement: views are dropped in declaration order, DROP VIEW "v1" fails since "v2" depends on it
-// since metadata uses everyting from fromDrizzleSchema(), there is no info about dropped and their deps
-test.skipIf(postponed)('topological sort test. drop 2 dependent views', async () => {
+test('topological sort test. drop 2 dependent views', async () => {
 	const t = pgTable('t', { id: integer() });
 
 	const v1 = pgView('v1').as((qb) => qb.select().from(t));
