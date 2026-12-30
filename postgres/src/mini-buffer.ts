@@ -22,7 +22,7 @@ function fromBase64(s: string): Uint8Array {
 	return out;
 }
 const isLatin1 = (encoding: string): boolean => encoding === 'latin1' || encoding === 'binary' || encoding === 'ascii';
-const dec = new TextDecoder(); // utf8
+const dec = new TextDecoder('utf-8', { ignoreBOM: true }); // keeps a leading BOM, as Buffer does
 const HEX: string[] = [];
 for (let i = 0; i < 256; i++) HEX.push(i.toString(16).padStart(2, '0'));
 

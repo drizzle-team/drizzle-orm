@@ -87,6 +87,12 @@ describe('MiniBuffer misc', () => {
 		expect(mb.toString('hex')).toBe(nat.toString('hex'));
 		expect(mb.toString('latin1')).toBe(nat.toString('latin1'));
 	});
+	test('utf8 keeps a leading BOM, as Buffer does', () => {
+		const mb = MiniBuffer.from('\uFEFFtext');
+		expect(mb.toString()).toBe('\uFEFFtext');
+		expect(mb.toString('utf8', 0, 6)).toBe('\uFEFFtex');
+		expect(mb.utf8Slice(0, mb.length)).toBe('\uFEFFtext');
+	});
 	test('copy / concat / isBuffer / byteLength / indexOf / subarray', () => {
 		const a = MiniBuffer.from([1, 2, 3, 4]);
 		const target = MiniBuffer.alloc(4);

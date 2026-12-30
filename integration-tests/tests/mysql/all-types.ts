@@ -96,6 +96,8 @@ export const makeAllTypesColumns = () =>
 		smallint: smallint('smallint').notNull(),
 		real: real('real').notNull(),
 		text: text('text').notNull(),
+		textbom: text('textbom').notNull(),
+		textutf8: text('textutf8').notNull(),
 		tinytext: tinytext('tinytext').notNull(),
 		mediumtext: mediumtext('mediumtext').notNull(),
 		longtext: longtext('longtext').notNull(),
@@ -159,6 +161,8 @@ export type AllTypes = {
 	smallint: number;
 	real: number;
 	text: string;
+	textbom: string;
+	textutf8: string;
 	tinytext: string;
 	mediumtext: string;
 	longtext: string;
@@ -200,6 +204,8 @@ export const allTypesData: AllTypes = {
 	float: 1.048596,
 	real: 1.048596,
 	text: 'C4-',
+	textbom: '\uFEFFTEXT STRING',
+	textutf8: 'Zürich — 東京 🎉, inner \uFEFF BOM',
 	tinytext: 'tiny text',
 	mediumtext: 'medium text',
 	longtext: 'long text',
