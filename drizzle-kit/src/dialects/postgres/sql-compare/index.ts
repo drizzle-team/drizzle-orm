@@ -2,9 +2,11 @@ import {
 	type AstDefinition,
 	type AstNode,
 	nodeFrom,
+	parse,
 	parseAst,
 	type ParsedAst,
 	rewrite,
+	type SchemaDescription,
 	type TypeName,
 	utils,
 } from 'open-grammar/postgres/query';
@@ -20,14 +22,16 @@ import {
 import { canonicalLiteral } from './literals';
 import { lastPartOf } from './names';
 import { type ColumnTypes, isSameType, parseTypeName } from './types';
+import { resolveViewQuery } from './view-query';
 
-// Postgres does not keep the text of an expression. It writes a new text from the stored tree, and this
-// text has another form than the schema. The function here compares the two texts by meaning, in these steps:
+// Postgres does not keep the text of an expression or a view. It writes a new text from the stored tree, and this
+// text has another form than the schema. The functions here compare the two texts by meaning, in these steps:
 // 1. Parse both texts.
-// 2. Rewrite both trees to one form (`expression-rules.ts`).
-// 3. Compare the trees without their positions (`equality.ts`) and allow the differences that Postgres makes and a
+// 2. For the query of a view, resolve the names (`view-query.ts`).
+// 3. Rewrite both trees to one form (`expression-rules.ts`).
+// 4. Compare the trees without their positions (`equality.ts`) and allow the differences that Postgres makes and a
 //    rewrite cannot remove (`allowances.ts`).
-// Two texts that a person wrote need no rewrite, so the strict comparison omits step 2 and allows no difference.
+// Two texts that a person wrote need no rewrite, so the strict comparison omits steps 2 and 3 and allows no difference.
 
 /** A text that the parser cannot read. */
 export interface SqlParseError {
@@ -53,6 +57,15 @@ export interface SameAstOptions {
 	readonly table?: string;
 	/** The new names of renamed columns of the table, by old name. Postgres renames a column in the expressions that use it. */
 	readonly renamedColumns?: Readonly<Record<string, string>>;
+	/** Gets each of the two texts that does not parse. */
+	readonly onParseError?: (error: SqlParseError) => void;
+}
+
+export interface SameQueryOptions {
+	/** True if a person wrote both queries, so that each difference between the trees counts, also a cast or an alias. */
+	readonly isStrict?: boolean;
+	/** The tables of the database with their columns in order. It gives the columns of `*` and the table of a column without a qualifier. */
+	readonly schema?: SchemaDescription;
 	/** Gets each of the two texts that does not parse. */
 	readonly onParseError?: (error: SqlParseError) => void;
 }
@@ -164,4 +177,35 @@ export function isSameAst(
 		return type === null ? tree : withValueOfOwner(tree, type, columnTypes);
 	};
 	return isSameTree(treeOf(leftAst), treeOf(rightAst), allowedDifferences(columnTypes));
+}
+
+/**
+ * True if the two queries mean the same, for example the query of a view as the schema has it and as `pg_get_viewdef`
+ * gives it. The result is null if the function cannot compare the queries: a text has a syntax error or is not one
+ * query, the schema description does not explain a name, or `resolveViewQuery` does not support the query. With
+ * `isStrict`, only a text with a syntax error or a text that is not one query gives null.
+ *
+ * @example
+ * isSameQuery('select * from users', 'SELECT id, name FROM users', { schema }); // true
+ * isSameQuery('select id from users where id > 1', 'SELECT id FROM users WHERE id > 2'); // false
+ * isSameQuery('select * from users', 'SELECT id FROM users'); // null
+ * isSameQuery('select 1 as x', "select '1' as x", { isStrict: true }); // false
+ */
+export function isSameQuery(left: string, right: string, options: SameQueryOptions = {}): boolean | null {
+	/** The tree of a query in the form for the comparison, or null if the function cannot build this form. */
+	const columnTypes = new Map<string, TypeName | null>();
+	const treeOf = (source: string): AstNode | null => {
+		const statement = readAst(source, parse, options.onParseError);
+		if (!statement || statement.kind === 'createView' || statement.kind === 'createMaterializedView') {
+			return null;
+		}
+		if (options.isStrict) return statement;
+		const query = resolveViewQuery(statement, options.schema, columnTypes);
+		if (query === null) return null;
+		return comparableTree(query, { table: undefined, columnTypes, renamedColumns: new Map() });
+	};
+	const leftTree = treeOf(left);
+	const rightTree = treeOf(right);
+	if (leftTree === null || rightTree === null) return null;
+	return isSameTree(leftTree, rightTree, options.isStrict ? undefined : allowedDifferences(columnTypes));
 }

@@ -2,7 +2,7 @@ import { ast, parseAst, type TypeName } from 'open-grammar/postgres/query';
 import { isSameTree } from './equality';
 import { withoutCatalogSchema } from './names';
 
-/** The types of the columns by column name. The type is null if it is not known. */
+/** The types of the columns by column name, or by `relation.column` for a query. The type is null if it is not known. */
 export type ColumnTypes = ReadonlyMap<string, TypeName | null>;
 
 /** The string types that `isSameType` counts as one type. */
