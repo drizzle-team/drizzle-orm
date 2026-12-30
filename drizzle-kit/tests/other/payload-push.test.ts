@@ -2,14 +2,15 @@ import { borrowPGlite, returnPGlite } from '@drizzle/test-utils/pglite';
 import { createClient } from '@libsql/client';
 import type { Database } from 'better-sqlite3';
 import BetterSqlite3 from 'better-sqlite3';
+import { sql } from 'drizzle-orm';
 import { drizzle as sqliteDrizzle } from 'drizzle-orm/better-sqlite3';
 import { drizzle as libsqlDrizzle } from 'drizzle-orm/libsql';
-import { integer, pgTable } from 'drizzle-orm/pg-core';
+import { check, integer, pgTable } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { integer as sqliteInteger, sqliteTable, text as sqliteText } from 'drizzle-orm/sqlite-core';
 import { pushSchema as pgPush } from 'src/ext/api-postgres';
 import { pushSchema as sqlitePush } from 'src/payload/sqlite';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 
 // This file must not import `tests/sqlite/mocks`. That module loads `zx/globals`, and `pushSchema` must work in a
 // process that does not have those globals.
@@ -168,5 +169,36 @@ test('postgres push that drops a non-empty table asks for a data loss confirmati
 	await apply();
 
 	expect((await client.query(`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`)).rows).toEqual([]);
+	await returnPGlite(client);
+});
+
+test('postgres push returns a text that does not parse in `parseWarnings` and prints nothing', async () => {
+	const client = await borrowPGlite();
+	await client.exec('CREATE TABLE "a" ("id" integer CONSTRAINT "id_check" CHECK ("id" > 1));');
+	const db = drizzle({ client });
+	const schema = (condition: string) => ({
+		a: pgTable('a', { id: integer('id') }, () => [check('id_check', sql.raw(condition))]),
+	});
+	const log = vi.spyOn(console, 'log');
+
+	const { sqlStatements, warnings, parseWarnings } = await pgPush(schema('(id > 2'), db);
+
+	expect(sqlStatements).toStrictEqual([
+		'ALTER TABLE "a" DROP CONSTRAINT "id_check", ADD CONSTRAINT "id_check" CHECK ((id > 2);',
+	]);
+	expect(warnings).toStrictEqual([]);
+	expect(parseWarnings).toStrictEqual([{
+		entityType: 'checks',
+		schema: 'public',
+		table: 'a',
+		name: 'id_check',
+		field: 'value',
+		text: '(id > 2',
+		message: 'syntax error at end of input',
+		offset: 7,
+	}]);
+	expect((await pgPush(schema('id > 1'), db)).parseWarnings).toStrictEqual([]);
+	expect(log).not.toHaveBeenCalled();
+	log.mockRestore();
 	await returnPGlite(client);
 });

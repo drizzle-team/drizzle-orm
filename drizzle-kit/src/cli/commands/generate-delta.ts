@@ -85,13 +85,20 @@ export const generateMigration = async <TState extends State>(
 
 	// `diff` changes `ddlPrev` and `ddlCur`. `snapshotOf` stores the changed `ddlCur`, because its auto-named
 	// constraints then have the names that the SQL leaves in the database.
-	const { sqlStatements, groupedStatements, statements, deltas, noTransaction, warnings: diffWarnings } = await format
-		.diff(
-			ddlPrev,
-			ddlCur,
-			resolverOf(config.hints, format.defaultSchema),
-			{ metadata, concurrentlyResolver: concurrentlyResolver(config.hints) },
-		);
+	const {
+		sqlStatements,
+		groupedStatements,
+		statements,
+		deltas,
+		noTransaction,
+		warnings: diffWarnings,
+		parseWarnings = [],
+	} = await format.diff(
+		ddlPrev,
+		ddlCur,
+		resolverOf(config.hints, format.defaultSchema),
+		{ metadata, concurrentlyResolver: concurrentlyResolver(config.hints) },
+	);
 
 	if (config.hints.hasMissingHints()) {
 		return config.hints.toResponse();
@@ -109,6 +116,7 @@ export const generateMigration = async <TState extends State>(
 	if (!json) {
 		for (const it of diffWarnings ?? []) warning(it);
 	}
+	const parseWarningsField = parseWarnings.length > 0 && { parseWarnings };
 
 	if (!config.explain) {
 		return {
@@ -125,15 +133,16 @@ export const generateMigration = async <TState extends State>(
 				snapshots,
 				parentFolders,
 			}),
+			...parseWarningsField,
 			...deleteConflictingMigrations(),
 		};
 	}
 
 	if (json) {
 		if (sqlStatements.length === 0) {
-			return { status: 'no_changes' as const, dialect: format.dialect, ...(fix && { fix }) };
+			return { status: 'no_changes' as const, dialect: format.dialect, ...parseWarningsField, ...(fix && { fix }) };
 		}
-		return { ...explainJsonOutput(format.dialect, statements, []), ...(fix && { fix }) };
+		return { ...explainJsonOutput(format.dialect, statements, []), ...parseWarningsField, ...(fix && { fix }) };
 	}
 
 	const explainMessage = explain(format.snapshotDialect, groupedStatements, []);

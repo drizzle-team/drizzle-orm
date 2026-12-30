@@ -1053,19 +1053,16 @@ test('interval + interval arrays', async () => {
 	);
 
 	expect.soft(res1).toStrictEqual([]);
-	// it's ok, that's due to '1 day 3 second' vs '1 day 00:00:03'
-	expect.soft(res10.length).toBe(1);
+	expect.soft(res10).toStrictEqual([]);
 	expect.soft(res2).toStrictEqual([]);
 	expect.soft(res20).toStrictEqual([]);
 	expect.soft(res3).toStrictEqual([]);
 
-	// it's ok, that's due to '1 day 3 second' vs '1 day 00:00:03'
-	expect.soft(res30.length).toBe(1);
+	expect.soft(res30).toStrictEqual([]);
 	expect.soft(res4).toStrictEqual([]);
 	expect.soft(res40).toStrictEqual([]);
 	expect.soft(res5).toStrictEqual([]);
-	// it's ok, that's due to '1 day 3 second' vs '1 day 00:00:03'
-	expect.soft(res50.length).toBe(1);
+	expect.soft(res50).toStrictEqual([]);
 });
 
 test('point + point arrays', async () => {

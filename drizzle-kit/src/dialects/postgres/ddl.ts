@@ -36,10 +36,10 @@ export const createDDL = () => {
 			typeSchema: 'string?',
 			notNull: 'boolean',
 			dimensions: 'number',
-			default: 'string?',
+			default: 'expression?',
 			generated: {
 				type: ['stored'],
-				as: 'string',
+				as: 'expression',
 			},
 			identity: {
 				name: 'string',
@@ -59,7 +59,8 @@ export const createDDL = () => {
 			nameExplicit: 'boolean',
 			columns: [
 				{
-					value: 'string',
+					// The name of a column, or an expression if `isExpression` is true.
+					value: 'expression',
 					isExpression: 'boolean',
 					asc: 'boolean',
 					nullsFirst: 'boolean',
@@ -70,7 +71,7 @@ export const createDDL = () => {
 				},
 			],
 			isUnique: 'boolean',
-			where: 'string?',
+			where: 'expression?',
 			with: 'string',
 			method: 'string',
 		},
@@ -105,7 +106,7 @@ export const createDDL = () => {
 			schema: 'string',
 			table: 'string',
 			name: 'string',
-			value: 'string',
+			value: 'expression',
 		},
 		sequences: {
 			schema: 'string',
@@ -145,8 +146,8 @@ export const createDDL = () => {
 			as: ['PERMISSIVE', 'RESTRICTIVE'],
 			for: ['ALL', 'SELECT', 'INSERT', 'UPDATE', 'DELETE'],
 			roles: 'string[]', // TO { role_name | PUBLIC | CURRENT_ROLE | SESSION_USER }
-			using: 'string?',
-			withCheck: 'string?',
+			using: 'expression?',
+			withCheck: 'expression?',
 		},
 		views: {
 			schema: 'string',

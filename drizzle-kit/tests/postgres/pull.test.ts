@@ -454,6 +454,19 @@ test('generated column: link to another jsonb column', async () => {
 // https://github.com/drizzle-team/drizzle-orm/issues/4730
 // https://github.com/drizzle-team/drizzle-orm/issues/4760
 // https://github.com/drizzle-team/drizzle-orm/issues/4916
+// Postgres prints the fraction .260 as .26, and the pulled file has a Date, which prints all three digits.
+test('introspect a default with a time zone whose milliseconds end in zero', async () => {
+	await db.query(`CREATE TABLE "t" (
+		"single" timestamptz DEFAULT '2026-01-01 10:00:00.260+00',
+		"list" timestamptz[] DEFAULT '{"2026-01-01 10:00:00.260+00"}'
+	);`);
+
+	const { pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'timestamptz-milliseconds');
+
+	expect(pushSqlStatements).toStrictEqual([]);
+	expect(generateSqlStatements).toStrictEqual([]);
+});
+
 test('introspect all column types', async () => {
 	const myEnum = pgEnum('my_enum', ['a', 'b', 'c']);
 	const schema = {

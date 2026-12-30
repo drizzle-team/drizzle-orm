@@ -77,7 +77,8 @@ import { EntitiesFilter, EntitiesFilterConfig } from 'src/cli/validations/common
 import { findConflict } from 'src/commutativity/engine';
 import { extractPostgresExisting } from 'src/dialects/drizzle';
 import { footprintsOf } from 'src/dialects/postgres/commutativity';
-import { upToV8 } from 'src/dialects/postgres/versions';
+import type { PostgresBaseSnapshot } from 'src/dialects/postgres/snapshot';
+import { upToV11, upToV8 } from 'src/dialects/postgres/versions';
 import { prepareEntityFilter } from 'src/dialects/pull-utils';
 import { diff as legacyDiff } from 'src/legacy/postgres-v7/pgDiff';
 import { serializePg } from 'src/legacy/postgres-v7/serializer';
@@ -197,7 +198,7 @@ export const diff = async (
 	const renames = new Set(renamesArr);
 
 	const parent = ddl1.clone();
-	const { sqlStatements, statements, groupedStatements, deltas, noTransaction } = await ddlDiff(
+	const { sqlStatements, statements, groupedStatements, deltas, noTransaction, warnings } = await ddlDiff(
 		ddl1,
 		ddl2,
 		() => mockResolver(renames),
@@ -209,7 +210,7 @@ export const diff = async (
 	expectDeltasRebuildState(parent, deltas, ddl2);
 	const footprints = footprintsOf(groupedStatements);
 	expectValidFootprints(footprints);
-	return { sqlStatements, statements, footprints, groupedStatements, deltas, next: ddl2, noTransaction };
+	return { sqlStatements, statements, footprints, groupedStatements, deltas, next: ddl2, noTransaction, warnings };
 };
 
 // init schema flush to db -> introspect db to ddl -> compare ddl with destination schema
@@ -276,7 +277,7 @@ export const push = async (config: {
 
 	const renames = new Set(config.renames ?? []);
 	const parent = ddl1.clone();
-	const { sqlStatements, statements, groupedStatements, deltas } = await ddlDiff(
+	const { sqlStatements, statements, groupedStatements, deltas, warnings } = await ddlDiff(
 		ddl1,
 		ddl2,
 		() => mockResolver(renames),
@@ -295,7 +296,7 @@ export const push = async (config: {
 	if (config.explain) {
 		const explainMessage = explain('postgres', groupedStatements, []);
 		console.log(explainMessage);
-		return { sqlStatements, statements, hints };
+		return { sqlStatements, statements, hints, warnings };
 	}
 
 	for (const sql of sqlStatements) {
@@ -330,7 +331,7 @@ export const push = async (config: {
 		}
 	}
 
-	return { sqlStatements, statements, hints };
+	return { sqlStatements, statements, hints, warnings };
 };
 
 // init schema to db -> pull from db to file -> ddl from files -> compare ddl from db with ddl from file
@@ -615,8 +616,12 @@ export const diffSnapshotV7 = async (db: DB, schema: PostgresSchema, schemaOld: 
 		await db.query(st);
 	}
 
-	const { snapshot, hints } = upToV8(res);
-	const ddl = fromEntities(snapshot.ddl);
+	const { snapshot } = upToV8(res);
+	const { id, prevIds, ddl: rows } = snapshot;
+	const [latest] = upToV11([
+		{ type: 'base', version: '10', dialect: 'postgres', id, prevIds, ddl: rows, footprints: [] },
+	]) as PostgresBaseSnapshot[];
+	const ddl = fromEntities(latest.ddl);
 
 	const { sqlStatements: st, next } = await diff(ddl, schema, []);
 	const { sqlStatements: pst } = await push({ db, to: schema });

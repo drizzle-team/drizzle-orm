@@ -66,6 +66,7 @@ import {
 	Line,
 	maxRangeForIdentityBasedOn,
 	minRangeForIdentityBasedOn,
+	parseIndexColumn,
 	Point,
 	splitSqlType,
 	stringFromIdentityProperty,
@@ -538,13 +539,13 @@ export const fromDrizzleSchema = (
 
 				let indexColumns = columns.map((it) => {
 					if (is(it, SQL)) {
-						return {
+						return parseIndexColumn({
 							value: dialect.sqlToQuery(it, 'indexes').sql,
 							isExpression: true,
 							asc: true,
 							nullsFirst: false,
 							opclass: null,
-						} satisfies Index['columns'][number];
+						}, 'default');
 					} else {
 						it = it as IndexedColumn;
 

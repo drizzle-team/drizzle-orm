@@ -2371,8 +2371,7 @@ test('generated + fk', async (t) => {
 		'ALTER TABLE "table_with_gen" ADD CONSTRAINT "table_with_gen_bool_key" UNIQUE("bool");',
 		'ALTER TABLE "table" ADD CONSTRAINT "table_bool_table_with_gen_bool_fkey" FOREIGN KEY ("bool") REFERENCES "table_with_gen"("bool");',
 	]);
-	// push is not triggered on generated change
-	expect(pst).toStrictEqual([]);
+	expect(pst).toStrictEqual(st);
 });
 test('generated + unique', async (t) => {
 	const table1 = pgTable(
@@ -2413,11 +2412,8 @@ test('generated + unique', async (t) => {
 
 	expect(st).toStrictEqual([
 		`ALTER TABLE \"table\" RENAME COLUMN \"column2\" TO \"column3\";`,
-		`ALTER TABLE \"table\" DROP COLUMN \"bool\";`,
-		`ALTER TABLE \"table\" ADD COLUMN \"bool\" boolean GENERATED ALWAYS AS ((((\"table\".\"column1\" is null)) and ((\"table\".\"column3\" is null)))) STORED NOT NULL;`,
-		'ALTER TABLE "table" ADD CONSTRAINT "table_bool_key" UNIQUE("bool");',
 	]);
-	// push is not triggered on generated change
+	// Postgres renames the column in the generated expression too, so the column is not created again.
 	expect(pst).toStrictEqual([
 		`ALTER TABLE \"table\" RENAME COLUMN \"column2\" TO \"column3\";`,
 	]);
@@ -2461,10 +2457,8 @@ test('generated + pk', async (t) => {
 
 	expect(st).toStrictEqual([
 		`ALTER TABLE \"table\" RENAME COLUMN \"column2\" TO \"column3\";`,
-		`ALTER TABLE \"table\" DROP COLUMN \"bool\";`,
-		`ALTER TABLE \"table\" ADD COLUMN \"bool\" boolean PRIMARY KEY GENERATED ALWAYS AS ((((\"table\".\"column1\" is null)) and ((\"table\".\"column3\" is null)))) STORED NOT NULL;`,
 	]);
-	// push is not triggered on generated change
+	// Postgres renames the column in the generated expression too, so the column is not created again.
 	expect(pst).toStrictEqual([
 		`ALTER TABLE \"table\" RENAME COLUMN \"column2\" TO \"column3\";`,
 	]);
@@ -2656,7 +2650,7 @@ test('issue No4704. Composite index with sort outputs', async () => {
 	const { sqlStatements: pst1 } = await push({ db, to: schema1 });
 	const expectedSt1 = [
 		'CREATE TABLE "table" (\n\t"col1" integer,\n\t"col2" integer,\n\t"col3" integer\n);\n',
-		'CREATE INDEX "table_composite_idx" ON "table" ("col1","col2","col3" desc);',
+		'CREATE INDEX "table_composite_idx" ON "table" ("col1","col2","col3" DESC);',
 	];
 	expect(st1).toStrictEqual(expectedSt1);
 	expect(pst1).toStrictEqual(expectedSt1);

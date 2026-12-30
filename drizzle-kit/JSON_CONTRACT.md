@@ -72,7 +72,8 @@ type SchemaState = {
 A schema state is not a snapshot. It has no `type` field, and a migrations folder never holds one. It is plain JSON, so a tool can save it with `JSON.stringify` and pass the parsed file back later. `Entity` is described in [Postgres snapshot format 11](#postgres-snapshot-format-11).
 
 - `generateDrizzleJson(imports, prevId?, schemaFilters?)` returns the state of the schema in `imports`. `prevId` becomes the only entry of `prevIds`. Without `prevId`, or with an empty string, `prevIds` holds only the origin id `00000000-0000-0000-0000-000000000000`.
-- `generateMigration(prev, cur, options?)` returns `{ sqlStatements, snapshot, hints }`. `sqlStatements` turn `prev` into `cur`. Each argument is a schema state, or a full state in format 5, 6, 7 or 8, which it converts in memory, and `prev` can be omitted for the first migration. It computes the SQL only from the rows of each state, so the two states do not have to name each other. It throws on a diff snapshot, because a diff snapshot holds only the changes of one migration. `snapshot` is the snapshot that the migrations folder stores for the migration: a base snapshot with an empty `footprints` list when `prev` is omitted or has the origin id, otherwise a diff snapshot. The parents of the diff snapshot are the `leafIds` of `prev`, or only the `id` of `prev` if it has no `leafIds`. With several leaves, the diff snapshot is a merge snapshot. If `sqlStatements` is empty, store no migration, unless the user writes its SQL by hand. `cur` is required. To drop every entity, pass the result of `generateDrizzleJson({})`. `hints` lists the hints that the run applied. `options` takes `hints`, `interactive` (prompt as the CLI does when stdin is a terminal) and `createSchemaIfNotExists`.
+- `generateMigration(prev, cur, options?)` returns `{ sqlStatements, snapshot, hints, parseWarnings }`. `sqlStatements` turn `prev` into `cur`. Each argument is a schema state, or a full state in format 5, 6, 7 or 8, which it converts in memory, and `prev` can be omitted for the first migration. It computes the SQL only from the rows of each state, so the two states do not have to name each other. It throws on a diff snapshot, because a diff snapshot holds only the changes of one migration. `snapshot` is the snapshot that the migrations folder stores for the migration: a base snapshot with an empty `footprints` list when `prev` is omitted or has the origin id, otherwise a diff snapshot. The parents of the diff snapshot are the `leafIds` of `prev`, or only the `id` of `prev` if it has no `leafIds`. With several leaves, the diff snapshot is a merge snapshot. If `sqlStatements` is empty, store no migration, unless the user writes its SQL by hand. `cur` is required. To drop every entity, pass the result of `generateDrizzleJson({})`. `hints` lists the hints that the run applied. `parseWarnings` lists the SQL texts that the parser cannot read, in the form that [`parseWarnings`](#parsewarnings) describes. It is `[]` when every text parses. `options` takes `hints`, `interactive` (prompt as the CLI does when stdin is a terminal) and `createSchemaIfNotExists`.
+- `pushSchema(imports, db, entitiesConfig?, migrationsConfig?, options?)` returns `{ sqlStatements, warnings, hints, parseWarnings, apply }`. `warnings` lists the data loss checks. `parseWarnings` is the same list as in `generateMigration`.
 - `up(files)` converts a migrations folder to base and diff snapshots of the latest format and returns `{ snapshots, hints }`. `files` maps each migration folder name to the parsed JSON of its `snapshot.json`. A full state of any format gets the snapshot of the folder before it as its parent. A base snapshot that `up(files)` creates has an empty `footprints` list. A converted folder comes back unchanged.
 - `reconstruct(files, id?)` reconstructs a state from the snapshot files of a folder. `files` maps each migration folder name to the parsed JSON of its `snapshot.json`. With `id`, it returns the schema state of that snapshot, without a conflict check and without `leafIds`. Without `id`, it returns the state that the next migration starts from, with `leafIds`. This is the state of the only leaf, or the combined state of several leaves. The `id` and the `prevIds` of a combined state come from the leaf with the newest folder name. If the branches of the leaves conflict, it throws the [`check` conflicts](#check-conflicts) error. This error has no `fix`, and its message says how to fix the conflicts by hand. For an old format or a broken history, it throws the same errors as the CLI.
 
@@ -403,6 +404,33 @@ Examples:
   }
 }
 ```
+
+## `parseWarnings`
+
+For postgresql, the `ok` and `no_changes` responses of `generate` and `push` have `parseWarnings` when the diff meets an SQL text that the parser cannot read. The field is absent when every text parses. The diff compares such a text as plain text, so `push` can repeat the same statement on every run.
+
+```json
+{
+  "status": "no_changes",
+  "dialect": "postgresql",
+  "parseWarnings": [
+    {
+      "entityType": "checks",
+      "schema": "public",
+      "table": "users",
+      "name": "age_check",
+      "field": "value",
+      "text": "(age > 1",
+      "message": "syntax error at end of input",
+      "offset": 8
+    }
+  ]
+}
+```
+
+- `entityType` is `columns`, `indexes`, `checks` or `policies`.
+- `field` is the field of the entity that has the text.
+- `offset` is the position in `text` where the error starts, or `null` if the parser does not give it.
 
 ## `--explain` in JSON mode
 

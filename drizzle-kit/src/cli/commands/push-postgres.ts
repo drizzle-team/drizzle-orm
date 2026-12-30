@@ -5,6 +5,7 @@ import { interimToDDL } from '../../dialects/postgres/ddl';
 import { ddlDiff } from '../../dialects/postgres/diff';
 import { fromDrizzleSchema } from '../../dialects/postgres/drizzle';
 import type { SchemaSource } from '../../dialects/postgres/drizzle';
+import { sqlParseWarning } from '../../dialects/postgres/parse-warnings';
 import { unsupportedProcedureKey } from '../../dialects/postgres/procedures/model';
 import type { JsonStatement } from '../../dialects/postgres/statements';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
@@ -16,6 +17,7 @@ import type { HintsHandler } from '../hints';
 import { concurrentlyResolver, resolverOf } from '../prompts';
 import { Select } from '../selector-ui';
 import type { EntitiesFilterConfig } from '../validations/common';
+import { withStyle } from '../validations/outputs';
 import type { PostgresCredentials } from '../validations/postgres';
 import {
 	EmptyProgressView,
@@ -104,7 +106,7 @@ export const handle = async (
 	}
 
 	// const blanks = new Set<string>();
-	const { sqlStatements, statements: jsonStatements, groupedStatements } = await ddlDiff(
+	const { sqlStatements, statements: jsonStatements, groupedStatements, warnings: parseWarnings } = await ddlDiff(
 		ddl1,
 		ddl2,
 		resolverOf(hints),
@@ -119,11 +121,16 @@ export const handle = async (
 		return hints.toResponse();
 	}
 
+	if (parseWarnings.length > 0) {
+		humanLog(parseWarnings.map((it) => withStyle.errorWarning(sqlParseWarning(it))).join('\n\n'));
+	}
+	const parseWarningsField = parseWarnings.length > 0 && { parseWarnings };
+
 	if (sqlStatements.length === 0) {
 		if (!json) {
 			render(`[${chalk.blue('i')}] No changes detected`);
 		}
-		return { status: 'no_changes' as const, dialect: 'postgresql' };
+		return { status: 'no_changes' as const, dialect: 'postgresql', ...parseWarningsField };
 	}
 
 	const dataLossHints = await suggestions(db, jsonStatements, hints);
@@ -134,13 +141,13 @@ export const handle = async (
 
 	if (explain) {
 		if (json) {
-			return explainJsonOutput('postgresql', jsonStatements, dataLossHints);
+			return { ...explainJsonOutput('postgresql', jsonStatements, dataLossHints), ...parseWarningsField };
 		}
 		const explainMessage = explainView('postgres', groupedStatements, dataLossHints);
 		if (explainMessage) {
 			humanLog(explainMessage);
 		}
-		return { status: 'ok' as const, dialect: 'postgresql' };
+		return { status: 'ok' as const, dialect: 'postgresql', ...parseWarningsField };
 	}
 
 	if (!force && !json && isInteractive() && dataLossHints.length > 0) {
@@ -163,7 +170,7 @@ export const handle = async (
 	if (!json) {
 		render(`[${chalk.green('\u2713')}] Changes applied`);
 	}
-	return { status: 'ok' as const, dialect: 'postgresql' };
+	return { status: 'ok' as const, dialect: 'postgresql', ...parseWarningsField };
 };
 
 const quote = (name: string) => `"${name}"`;
