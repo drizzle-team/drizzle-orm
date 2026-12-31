@@ -459,7 +459,7 @@ function tests(suite: Suite): void {
 					})).rejects.toThrow('roll back');
 					await expect(late).rejects.toThrow(ended);
 					// `tx` kept past its callback, while another transaction holds the connection
-					let kept: { query(sql: string): PromiseLike<unknown>; stream(sql: string): unknown } | undefined;
+					let kept: { query(sql: string): PromiseLike<unknown> } | undefined;
 					await pool.transaction(async (tx) => {
 						kept = tx;
 					});
@@ -467,7 +467,7 @@ function tests(suite: Suite): void {
 						await expect(Promise.resolve(kept!.query(`insert into ${t} values (2)`))).rejects.toThrow(ended);
 						await tx.query(`insert into ${t} values (3)`);
 					});
-					// a lazy query built in the callback and run after it, a stream and a nested transaction's `tx`
+					// a lazy query built in the callback and run after it, and a nested transaction's `tx`
 					let lazy: PromiseLike<unknown> | undefined;
 					await pool.transaction(async (tx) => {
 						lazy = tx.query(`insert into ${t} values (4)`);
@@ -479,10 +479,22 @@ function tests(suite: Suite): void {
 						await tx.query(`insert into ${t} values (6)`);
 					});
 					await expect(Promise.resolve(lazy)).rejects.toThrow(ended);
-					expect(() => kept!.stream('select 1')).toThrow(ended);
 					expect((await pool.query(`select id from ${t} order by id`)).rows as unknown).toEqual([[3], [6]]);
 				} finally {
 					await pool.query(`drop table if exists ${t}`);
+					await pool.end();
+				}
+			});
+
+			test('`tx` streams throw once its callback has settled', async () => {
+				const pool = testPool({ max: 1 });
+				try {
+					let kept: { stream(sql: string): unknown } | undefined;
+					await pool.transaction(async (tx) => {
+						kept = tx;
+					});
+					expect(() => kept!.stream('select 1')).toThrow(/the transaction has ended/);
+				} finally {
 					await pool.end();
 				}
 			});

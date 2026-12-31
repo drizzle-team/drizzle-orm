@@ -7,6 +7,7 @@ export const skipTests: string[] = [
 	'binary-params > pipelined named-statement burst (42P05 regression) > pool.batch with a shared named statement (the real-world shape that used to die)',
 	'basics > connection > connects, authenticates and reports server params',
 	'basics > statements',
+	'basics > transactions > `tx` streams throw once its callback has settled',
 	'basics > pool > query, parallel fan-out, and transaction; end() closes every connection',
 	'abort-shared',
 	'auth > chaos — own backend killed mid-session rejects in-flight, never hangs > pg_terminate_backend on a victim settles its next query as an error',

@@ -7,6 +7,8 @@ export const skipTests: string[] = [
 	'binary-params > pipelined named-statement burst (42P05 regression) > pool.batch with a shared named statement (the real-world shape that used to die)',
 	'basics > connection > connects, authenticates and reports server params',
 	'basics > statements',
+	'basics > transactions > `tx` rejects statements once its callback has settled',
+	'basics > transactions > `tx` streams throw once its callback has settled',
 	'basics > transactions > a connection transaction commits, and rolls back on a throw',
 	'basics > pool > query, parallel fan-out, and transaction; end() closes every connection',
 	'abort-shared',

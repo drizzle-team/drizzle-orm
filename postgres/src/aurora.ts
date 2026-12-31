@@ -185,11 +185,18 @@ export class AuroraClient {
 	private readonly results: ResultPlanner<DataApiColumn>; // column plans + row mappers, owned by this client
 	private txId?: string; // set on a transaction-scoped clone
 	// The transaction's savepoint counter, shared by its levels, so each savepoint has a name of its own
-	private txShared?: { sp: number };
+	private txShared?: { sp: number; ended: boolean };
 	// This level of the transaction (the transaction itself, or a nested begin()'s savepoint): its nested begin() calls
 	// queue on `tail`, one at a time, as on a wire connection (see TransactionLevel in connection.ts), and `failed`
 	// records a statement of the level that the server rejected, which aborts the transaction (or the savepoint).
 	private txLevel?: { tail: Promise<unknown> | undefined; failed: boolean };
+	// Set on the client a callback gets, once the callback has settled: its statements reject from then on, as they
+	// would run outside the transaction (with no transactionId) or in the level above
+	private txEnded?: { ended: boolean };
+	// Set once the transaction has ended: the statements of every level reject
+	private get hasTxEnded(): boolean {
+		return this.txEnded?.ended === true || this.txShared?.ended === true;
+	}
 
 	/** For API symmetry with the wire driver — a Data API client is always "ready" (no socket). */
 	get state(): 'ready' {
@@ -385,6 +392,7 @@ export class AuroraClient {
 		params?: readonly unknown[] | AuroraQueryOptions,
 		opts?: AuroraQueryOptions,
 	): Promise<QueryResult<never>> {
+		if (this.hasTxEnded) throw txEndedError();
 		[params, opts] = splitArgs(params, opts);
 		params = queryArgs(params);
 		checkStatement(sql, params.length);
@@ -428,6 +436,7 @@ export class AuroraClient {
 		paramSets: unknown[][],
 		opts: Pick<AuroraQueryOptions, 'timeout' | 'signal'> = {},
 	): Promise<{ updateResults: Array<{ generatedFields: unknown[] }> }> {
+		if (this.hasTxEnded) throw txEndedError();
 		const sets = paramSets.map(queryArgs);
 		checkStatement(sql, sets.reduce((n, set) => Math.max(n, set.length), 0));
 		const tx = transactionKeyword(sql);
@@ -460,6 +469,7 @@ export class AuroraClient {
 	}
 
 	private runTx<T>(options: TxOptions | undefined, fn: AuroraTxFn<T>): Promise<T> {
+		if (this.hasTxEnded) return Promise.reject(txEndedError());
 		if (!this.txId) return this.runOuterTx(options, fn);
 		if (hasSettings(options)) {
 			return Promise.reject(
@@ -478,25 +488,38 @@ export class AuroraClient {
 	}
 
 	// A savepoint, its callback given a level of its own: the client its nested begin() calls queue on. The savepoint's
-	// own statements go through that client too, so a failed RELEASE doesn't mark the level above as failed.
+	// own statements go through a client of that level too, so a failed RELEASE doesn't mark the level above as failed.
 	private async runSavepoint<T>(fn: AuroraTxFn<T>): Promise<T> {
 		const sp = `postgres_sp_${++this.txShared!.sp}`;
+		const level = { tail: undefined, failed: false };
+		const own: AuroraClient = Object.create(this);
+		own.txLevel = level;
 		const inner: AuroraClient = Object.create(this);
-		inner.txLevel = { tail: undefined, failed: false };
-		await inner.execute(`savepoint ${sp}`);
+		inner.txLevel = level;
+		inner.txEnded = { ended: false };
+		await own.execute(`savepoint ${sp}`);
 		try {
-			const r = await fn(inner);
-			await inner.execute(`release savepoint ${sp}`);
+			const r = await inner.runCallback(fn);
+			await own.execute(`release savepoint ${sp}`);
 			return r;
 		} catch (e) {
 			try {
-				await inner.execute(`rollback to savepoint ${sp}`);
-				await inner.execute(`release savepoint ${sp}`);
+				await own.execute(`rollback to savepoint ${sp}`);
+				await own.execute(`release savepoint ${sp}`);
 			} catch (failedRollback) {
 				// `e` stays the error thrown; the failed rollback goes with it (see `rollbackError`)
 				markRollbackFailed(e, failedRollback);
 			}
 			throw e;
+		}
+	}
+
+	// Runs a transaction's or savepoint's callback on this client, whose statements reject once it has settled
+	private async runCallback<T>(fn: AuroraTxFn<T>): Promise<T> {
+		try {
+			return await fn(this);
+		} finally {
+			this.txEnded!.ended = true;
 		}
 	}
 
@@ -508,7 +531,7 @@ export class AuroraClient {
 			if (typeof options === 'object' && options.snapshot != null) {
 				await tx.execute(setTransactionSnapshotSql(options.snapshot));
 			}
-			const r = await fn(tx);
+			const r = await tx.runCallback(fn);
 			await tx.commitTransaction();
 			return r;
 		} catch (e) {
@@ -532,8 +555,9 @@ export class AuroraClient {
 		const { transactionId } = await this.call<{ transactionId: string }>('BeginTransaction', this.target);
 		const tx: AuroraClient = Object.create(this);
 		tx.txId = transactionId;
-		tx.txShared = { sp: 0 };
+		tx.txShared = { sp: 0, ended: false };
 		tx.txLevel = { tail: undefined, failed: false };
+		tx.txEnded = { ended: false };
 		return tx;
 	}
 
@@ -558,6 +582,7 @@ export class AuroraClient {
 	private async endTransaction(op: 'CommitTransaction' | 'RollbackTransaction'): Promise<void> {
 		const transactionId = this.txId;
 		if (!transactionId) throw new Error(`@drizzle-team/postgres/aurora: ${op} on a client that is in no transaction`);
+		this.txShared!.ended = true;
 		await this.call(op, { resourceArn: this.resourceArn, secretArn: this.secretArn, transactionId });
 		this.txId = undefined;
 	}
@@ -567,6 +592,9 @@ export class AuroraClient {
 }
 
 addBrand(AuroraClient, 'AuroraClient');
+
+const txEndedError = (): Error =>
+	new Error('@drizzle-team/postgres/aurora: the transaction has ended: `tx` runs no more statements');
 
 function envCredentials(): AwsCredentials | undefined {
 	const p = typeof process !== 'undefined' ? process.env : undefined;
