@@ -1,44 +1,20 @@
 import chalk from 'chalk';
 import { readFileSync } from 'fs';
-import { getCommutativityDialect } from '../../commutativity';
-import type { ParsedSnapshotInput, SnapshotHeader } from '../../commutativity/engine';
+import { detectBranchConflicts } from '../../commutativity/engine';
 import type { MigrationNode, NonCommutativityReport, UnifiedBranchConflict } from '../../commutativity/types';
-import { readFolder } from '../../dialects/postgres/folder';
-import type { PostgresSnapshot } from '../../dialects/postgres/snapshot';
+import type { DeltaFormat } from '../../migrations/delta-format';
+import { readMigrations } from '../../migrations/history';
+import type { MigrationSnapshot } from '../../migrations/reconstruct';
+import { usesDeltaFormat } from '../../migrations/registry';
 import type { Dialect } from '../../utils/schemaValidator';
-import { assertSnapshotStatus, prepareOutFolder, validatorForDialect } from '../../utils/utils-node';
+import {
+	assertSnapshotStatus,
+	type FullStateDialect,
+	prepareOutFolder,
+	validatorForDialect,
+} from '../../utils/utils-node';
 import { CheckCliError, UnsupportedCommandCliError } from '../errors';
-import { humanLog } from '../views';
-import { type ConflictFix, describeConflictFix, planConflictFix } from './fix-conflicts';
-
-export type CheckHandlerResult = {
-	statements: unknown[];
-	parentSnapshot: unknown | null;
-	parentId?: string;
-	leafIds?: string[];
-	nonCommutativityMessage?: string;
-};
-
-const emptyResult = (nonCommutativityMessage?: string): CheckHandlerResult => ({
-	statements: [],
-	parentSnapshot: null,
-	nonCommutativityMessage,
-});
-
-const selectOpenCommutativeBranch = (report: NonCommutativityReport) => {
-	const branches = report.commutativeBranches ?? [];
-	if (branches.length === 0) return null;
-
-	const leafSet = new Set(report.leafNodes);
-	return (
-		branches.find(
-			(branch) =>
-				branch.leafs.length > 1
-				&& branch.leafs.length === leafSet.size
-				&& branch.leafs.every((leaf) => leafSet.has(leaf.id)),
-		) ?? null
-	);
-};
+import { type ConflictFix, describeConflictFix, type FixableSnapshot, planConflictFix } from './fix-conflicts';
 
 const countLeafs = (conflicts: UnifiedBranchConflict[]): number => {
 	const ids = new Set<string>();
@@ -138,93 +114,39 @@ export const generateReportDirectory = (
 	return lines.join('\n');
 };
 
-export const assertConflictOptions = (
-	command: string,
-	dialect: Dialect,
-	options: { ignoreConflicts?: boolean; fixConflicts?: boolean },
-) => {
-	if (dialect === 'postgresql' && options.ignoreConflicts) {
+export const assertFixConflictsSupported = (dialect: Dialect, fixConflicts: boolean | undefined) => {
+	if (!usesDeltaFormat(dialect) && fixConflicts) {
 		throw new UnsupportedCommandCliError(
-			command,
-			'--ignore-conflicts is not supported for postgresql. '
-				+ 'To delete the conflicting migrations and generate one new migration, run:\n'
-				+ '  drizzle-kit generate --fix-conflicts',
-			{ dialect, option: 'ignore-conflicts' },
-		);
-	}
-	if (dialect !== 'postgresql' && options.fixConflicts) {
-		throw new UnsupportedCommandCliError(
-			command,
-			`--fix-conflicts is supported only for postgresql. For ${dialect}, resolve the conflicts by hand, `
-				+ 'or run generate with --ignore-conflicts to write the merge anyway.',
+			'generate',
+			`--fix-conflicts is not supported for ${dialect}, because drizzle-kit does not check ${dialect} migrations for `
+				+ 'conflicts. Run generate without --fix-conflicts.',
 			{ dialect, option: 'fix-conflicts' },
 		);
 	}
 };
 
-const readSnapshots = (out: string, dialect: Dialect): ParsedSnapshotInput[] => {
-	if (dialect === 'postgresql') return readFolder(out).files;
-
+// Checks the snapshots of a dialect that stores the full state in every snapshot. Such a dialect has no
+// conflict check, so the handler only validates the files.
+export const checkHandler = async (out: string, dialect: FullStateDialect) => {
 	const { snapshots } = prepareOutFolder(out);
 	const validator = validatorForDialect(dialect);
-	return snapshots.map((path) => {
+	for (const path of snapshots) {
 		let raw: unknown = null;
 		try {
 			raw = JSON.parse(readFileSync(path).toString());
 		} catch {}
 		assertSnapshotStatus(path, typeof raw === 'object' && raw !== null ? validator(raw).status : 'malformed');
-		return { path, snapshot: raw as SnapshotHeader };
-	});
+	}
 };
 
-export const checkHandler = async (
-	out: string,
-	dialect: Dialect,
-	ignoreConflicts?: boolean,
-	shouldExitOnConflict = true,
-): Promise<CheckHandlerResult> => {
-	const { report, fix } = await checkSnapshots(readSnapshots(out, dialect), dialect);
-	if (report.conflicts.length > 0 && !ignoreConflicts) {
-		if (shouldExitOnConflict) throw conflictError(report, fix);
-		const nonCommutativityMessage = generateReportDirectory(report);
-		humanLog(nonCommutativityMessage);
-		return emptyResult(nonCommutativityMessage);
-	}
-
-	const selectedBranch = selectOpenCommutativeBranch(report);
-	if (selectedBranch) {
-		return {
-			statements: selectedBranch.statements,
-			parentSnapshot: selectedBranch.parentSnapshot,
-			parentId: selectedBranch.parentId,
-			leafIds: selectedBranch.leafs.map((leaf) => leaf.id),
-		};
-	}
-
-	if (ignoreConflicts && report.leafNodes.length > 1) {
-		return {
-			statements: [],
-			parentSnapshot: null,
-			leafIds: [...report.leafNodes].sort((left, right) => left.localeCompare(right)),
-		};
-	}
-
-	return emptyResult();
-};
-
-// The result of `checkSnapshots`. `fix` is set only for postgresql, and only when `report` has conflicts.
-export type SnapshotCheck = { report: NonCommutativityReport; fix?: ConflictFix };
-
-// Checks the branches of a migrations folder for conflicts, and plans a fix for postgresql. `inputs` are the
-// valid snapshots of the folder, in folder-name order.
-export const checkSnapshots = async (inputs: ParsedSnapshotInput[], dialect: Dialect): Promise<SnapshotCheck> => {
-	const commutativity = getCommutativityDialect(dialect);
-	if (!commutativity) return { report: { conflicts: [], leafNodes: [] } };
-
-	const report = await commutativity.detectNonCommutative(inputs);
-	if (dialect !== 'postgresql' || report.conflicts.length === 0) return { report };
-	// The cast of `inputs` is safe, because the postgres validator accepted each input.
-	return { report, fix: await planConflictFix(inputs as ParsedSnapshotInput<PostgresSnapshot>[], report) };
+// Reads a delta-format folder and checks its branches. It throws on a conflict, unless `canFixConflicts` is set.
+// Then `fix` lists the migrations that the fix deletes.
+export const checkDeltaMigrations = (out: string, format: DeltaFormat, canFixConflicts?: boolean) => {
+	const stored = readMigrations<MigrationSnapshot & FixableSnapshot>(out, format);
+	const report = detectBranchConflicts(stored.files);
+	const fix = report.conflicts.length > 0 ? planConflictFix(stored.files, report) : undefined;
+	if (fix && !canFixConflicts) throw conflictError(report, fix);
+	return { stored, report, fix };
 };
 
 export const conflictError = (report: NonCommutativityReport, fix?: ConflictFix) => {

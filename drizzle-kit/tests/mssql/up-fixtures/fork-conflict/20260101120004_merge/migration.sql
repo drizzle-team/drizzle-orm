@@ -1,0 +1,1 @@
+ALTER TABLE [likes] ALTER COLUMN [value] int;

@@ -205,6 +205,10 @@ export interface ShapePlan {
 	 *  declared ones, else its columns reconciled with them (shape-compat.ts). Keyed by the fields array, which
 	 *  fieldsFor shares between results of one layout. */
 	byFields?: WeakMap<readonly Field[], ReconciledPlan>;
+	/** The same, keyed by the real OIDs joined: for transports whose column list is new on every response. */
+	byOids?: Map<string, ReconciledPlan>;
+	/** The column names, built once by RowMappers.names */
+	names?: string[];
 }
 type ReconciledPlan = Pick<ShapePlan, 'cols' | 'object' | 'array'>;
 
@@ -248,62 +252,6 @@ export class SeenBytes<V> {
 	}
 }
 addBrand(SeenBytes, 'SeenBytes');
-
-// Builds one result's rows as synthetic wire DataRow bodies (int16 count + per-cell int32 length + bytes),
-// written one after another into a few large chunks. A row is a view into its chunk, and a chunk is never
-// written again once a row has been handed out, so a decoder may keep the bytes it was given. That is
-// why this is not one scratch buffer reused per row. One instance per result. For the transports whose
-// response is not the wire protocol (/neon-http, /aurora): the wire ones get these bytes from the server.
-export class RowArena {
-	private buf = Buffer.allocUnsafe(2048);
-	private pos = 0;
-	private start = 0;
-	private nextSize = 8192;
-
-	// Room for `n` more bytes of the current row. A full chunk is left to the rows already in it: the
-	// row being built moves to the start of a new one.
-	private ensure(n: number): void {
-		if (this.pos + n <= this.buf.length) return;
-		const used = this.pos - this.start;
-		const nb = Buffer.allocUnsafe(Math.max(this.nextSize, used + n));
-		if (this.nextSize < 262144) this.nextSize *= 2;
-		this.buf.copy(nb, 0, this.start, this.pos);
-		this.buf = nb;
-		this.start = 0;
-		this.pos = used;
-	}
-	begin(): void {
-		this.start = this.pos;
-		this.ensure(2);
-		this.pos += 2;
-	}
-	push(s: string | null): void {
-		if (s === null) {
-			this.ensure(4);
-			this.buf.writeInt32BE(-1, this.pos);
-			this.pos += 4;
-			return;
-		}
-		// a short string reserves its worst case (3 bytes per UTF-16 unit); a long one is measured
-		this.ensure(4 + (s.length <= 256 ? s.length * 3 : Buffer.byteLength(s, 'utf8')));
-		const n = this.buf.write(s, this.pos + 4, 'utf8');
-		this.buf.writeInt32BE(n, this.pos);
-		this.pos += 4 + n;
-	}
-	/** A cell whose bytes already are its PG text: `src[start…end)`. */
-	pushSlice(src: Buffer, start: number, end: number): void {
-		const n = end - start;
-		this.ensure(4 + n);
-		this.buf.writeInt32BE(n, this.pos);
-		src.copy(this.buf, this.pos + 4, start, end);
-		this.pos += 4 + n;
-	}
-	end(ncols: number): Buffer {
-		this.buf.writeInt16BE(ncols, this.start);
-		return this.buf.subarray(this.start, this.pos);
-	}
-}
-addBrand(RowArena, 'RowArena');
 
 /** Row mappers for one client: a standalone Connection, a Pool (shared by its connections), or an HTTP
  *  client. Never process-wide: two clients may point at different databases, where the same type (an
@@ -400,6 +348,46 @@ export class RowMappers {
 		const plan: ReconciledPlan = cols === p.cols ? p : { cols: resolve(cols) };
 		p.byFields.set(fields, plan);
 		return plan;
+	}
+
+	/** {@link reconciled} for a transport whose column descriptions are new on every response (HTTP JSON), read
+	 *  through `oidOf`. An OID of 0 is a type the transport could not name: the declared one stands. Keyed by the
+	 *  real OIDs, built only when one differs from the declared type. */
+	reconciledBy<F>(
+		p: ShapePlan,
+		fields: readonly F[],
+		oidOf: (f: F) => number,
+		resolve: (cols: CodegenCol[]) => CodegenCol[],
+	): ReconciledPlan {
+		const cols = p.cols;
+		const n = Math.min(cols.length, fields.length);
+		let i = 0;
+		for (; i < n; i++) {
+			const o = oidOf(fields[i]!);
+			if (o !== 0 && o !== cols[i]!.oid) break;
+		}
+		if (i === n) return p;
+		let key = '';
+		for (let k = 0; k < n; k++) key += oidOf(fields[k]!) + ',';
+		const known = (p.byOids ??= new Map()).get(key);
+		if (known) return known;
+		const real: Field[] = new Array(cols.length);
+		for (let k = 0; k < cols.length; k++) {
+			real[k] = { dataTypeOid: (k < n && oidOf(fields[k]!)) || cols[k]!.oid } as Field;
+		}
+		const next = reconcileCols(cols, real);
+		const plan: ReconciledPlan = next === cols ? p : { cols: resolve(next) };
+		if (p.byOids.size >= MAX_SEEN) p.byOids.delete(p.byOids.keys().next().value!);
+		p.byOids.set(key, plan);
+		return plan;
+	}
+
+	/** The column names of a plan, built once */
+	names(p: ShapePlan): string[] {
+		if (p.names) return p.names;
+		const names: string[] = new Array(p.cols.length);
+		for (let i = 0; i < names.length; i++) names[i] = p.cols[i]!.name;
+		return (p.names = names);
 	}
 
 	/** The mapper of {@link reconciled} in `mode`, compiled once. */

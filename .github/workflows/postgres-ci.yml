@@ -44,7 +44,7 @@ jobs:
   integration:
     if: github.event.pull_request.stack == null || github.event.pull_request.stack.position == github.event.pull_request.stack.size
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
@@ -58,13 +58,40 @@ jobs:
           "$PGBIN/postgres" --version
       - run: pnpm install --frozen-lockfile --filter @drizzle-team/postgres
       - run: bash test/setup-pg.sh
-      - run: bun test test/integration --timeout 20000
+      - run: bash compose/dockers.sh up neon
+        working-directory: .
+      # Replication runs on its own, as in `bun run test`: its slots and WAL senders would slow the other files
+      - run: bun test $(ls test/integration/*.test.ts | grep -v '/replication\.test\.ts$') --timeout 20000
         env:
           DRIZZLE_POSTGRES_TEST_TIMEOUT_MS: 20000
+      - name: node, interpreted encoders/decoders
+        if: ${{ !cancelled() }}
+        run: bun test test/integration/node.test.ts --timeout 20000
+        env:
+          DRIZZLE_POSTGRES_VARIANT: interpreted
+          DRIZZLE_POSTGRES_TEST_TIMEOUT_MS: 20000
+      # SLOW_TESTS adds the 75-second idle test that `bun run test` leaves out
+      - name: replication
+        if: ${{ !cancelled() }}
+        run: bun test test/integration/replication.test.ts --timeout 20000
+        env:
+          SLOW_TESTS: 1
+          DRIZZLE_POSTGRES_TEST_TIMEOUT_MS: 20000
+      - name: smoke
+        if: ${{ !cancelled() }}
+        run: bun run test:smoke
       - if: failure()
         run: cat test/.pgdata/server.log
+      - name: Database logs
+        if: failure()
+        working-directory: .
+        run: bash compose/dockers.sh logs-dump neon
+      - name: Drop containers
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        working-directory: .
+        run: bash compose/dockers.sh down neon
 
-  # The peer range is `>=4.1.3`, and Effect's SQL modules change in patch releases.
+  # The peer range is `>=4.2.0`, and Effect's SQL modules change in patch releases.
   effect-versions:
     if: github.event.pull_request.stack == null || github.event.pull_request.stack.position == github.event.pull_request.stack.size
     name: effect (${{ matrix.effect }})
@@ -73,7 +100,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        effect: ['4.1.3', 'latest']
+        effect: ['4.2.0', 'latest']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
@@ -91,11 +118,21 @@ jobs:
       - run: pnpm list effect
       - run: bun run typecheck
       - run: bash test/setup-pg.sh
-      - run: bun test test/integration/effect-*.test.ts --timeout 20000
+      - run: bash compose/dockers.sh up neon
+        working-directory: .
+      - run: bun test test/integration/effect*.test.ts --timeout 20000
         env:
           DRIZZLE_POSTGRES_TEST_TIMEOUT_MS: 20000
       - if: failure()
         run: cat test/.pgdata/server.log
+      - name: Database logs
+        if: failure()
+        working-directory: .
+        run: bash compose/dockers.sh logs-dump neon
+      - name: Drop containers
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        working-directory: .
+        run: bash compose/dockers.sh down neon
 
   deno:
     if: github.event.pull_request.stack == null || github.event.pull_request.stack.position == github.event.pull_request.stack.size
@@ -117,7 +154,7 @@ jobs:
           "$PGBIN/postgres" --version
       - run: pnpm install --frozen-lockfile --filter @drizzle-team/postgres
       - run: bash test/setup-pg.sh
-      - run: deno test --no-check --allow-net --allow-env --allow-read --allow-sys test/deno/deno.test.ts test/deno/effect.test.ts
+      - run: bun run test:deno
       - if: failure()
         run: cat test/.pgdata/server.log
 

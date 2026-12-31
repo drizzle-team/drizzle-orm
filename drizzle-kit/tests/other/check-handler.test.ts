@@ -1,8 +1,8 @@
 import { integer, pgTable, text, varchar } from 'drizzle-orm/pg-core';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { checkHandler, checkSnapshots } from 'src/cli/commands/check';
-import { readFolder } from 'src/dialects/postgres/folder';
+import { checkDeltaMigrations, generateReportDirectory } from 'src/cli/commands/check';
+import { postgresFormat } from 'src/dialects/postgres/format';
 import type { PostgresSnapshot } from 'src/dialects/postgres/snapshot';
 import { expect, test } from 'vitest';
 import { makePgSnapshot as makeSnapshot } from './check-fixtures';
@@ -53,7 +53,7 @@ test('returns every open leaf for commutative open branches', async () => {
 	snapshotPath(out, '001_left', left);
 	snapshotPath(out, '002_right', right);
 
-	const { report, fix } = await checkSnapshots(readFolder(out).files, 'postgresql');
+	const { report, fix } = checkDeltaMigrations(out, postgresFormat, true);
 
 	expect(report.leafNodes).toStrictEqual(['a1', 'b1']);
 	expect(report.conflicts).toStrictEqual([]);
@@ -110,7 +110,7 @@ test('returns one leaf and no conflicts when branches are already merged into on
 	snapshotPath(out, '002_right', right);
 	snapshotPath(out, '003_merged', merged);
 
-	const { report, fix } = await checkSnapshots(readFolder(out).files, 'postgresql');
+	const { report, fix } = checkDeltaMigrations(out, postgresFormat, true);
 
 	expect(report.leafNodes).toStrictEqual(['m1']);
 	expect(report.conflicts).toStrictEqual([]);
@@ -147,10 +147,9 @@ test('returns non-commutativity message and no statements for conflicting branch
 	snapshotPath(out, '001_left', left);
 	snapshotPath(out, '002_right', right);
 
-	const result = await checkHandler(out, 'postgresql', false, false);
+	const message = generateReportDirectory(checkDeltaMigrations(out, postgresFormat, true).report);
 
-	expect(result.statements).toStrictEqual([]);
-	expect(result.nonCommutativityMessage).toContain(
+	expect(message).toContain(
 		'Conflicting migrations detected',
 	);
 });
@@ -205,7 +204,7 @@ test('does not report conflicts when sibling branches converge to the same termi
 	snapshotPath(out, '003_right', right);
 	snapshotPath(out, '004_merged', merged);
 
-	const { report, fix } = await checkSnapshots(readFolder(out).files, 'postgresql');
+	const { report, fix } = checkDeltaMigrations(out, postgresFormat, true);
 
 	expect(report.leafNodes).toStrictEqual(['m1']);
 	expect(report.conflicts).toStrictEqual([]);
@@ -287,12 +286,12 @@ test('reports only active leaf conflict after branch merge and re-split', async 
 	snapshotPath(out, '005_split_one', splitOne);
 	snapshotPath(out, '006_split_two', splitTwo);
 
-	const result = await checkHandler(out, 'postgresql', false, false);
+	const message = generateReportDirectory(checkDeltaMigrations(out, postgresFormat, true).report);
 
-	expect(result.nonCommutativityMessage).toContain(
+	expect(message).toContain(
 		'drop_column: text on groups table',
 	);
-	expect(result.nonCommutativityMessage).not.toContain(
+	expect(message).not.toContain(
 		'create_table: groups in public schema',
 	);
 });
@@ -323,7 +322,7 @@ test('a nested open fork returns every open leaf', async () => {
 	snapshotPath(out, '003_bx', bx);
 	snapshotPath(out, '004_by', by);
 
-	const { report } = await checkSnapshots(readFolder(out).files, 'postgresql');
+	const { report } = checkDeltaMigrations(out, postgresFormat, true);
 
 	expect(report.leafNodes).toStrictEqual(['a1', 'bx1', 'by1']);
 });
@@ -404,7 +403,7 @@ test('an open fork with a deep branch returns only the open leaves', async () =>
 	snapshotPath(out, '003_leaf3', leaf3);
 	snapshotPath(out, '004_leaf4', leaf4);
 
-	const { report } = await checkSnapshots(readFolder(out).files, 'postgresql');
+	const { report } = checkDeltaMigrations(out, postgresFormat, true);
 
 	expect(report.leafNodes).toStrictEqual(['l1', 'l4']);
 });

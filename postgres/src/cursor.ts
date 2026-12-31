@@ -10,6 +10,7 @@
 //   await cur.close()                            // early termination (idempotent)
 import { addBrand } from './brand.ts';
 import type { Connection } from './connection.ts';
+import { setTransactionSnapshotSql } from './encode.ts';
 import type { ShapeMapper } from './shape.ts';
 import type { ShapeSpec } from './spec.ts';
 
@@ -30,7 +31,8 @@ export interface CursorOptions {
 	/** Abandonment guard (default 300_000 = 5 min, 0 = off): if the consumer stops calling
 	 *  next() for this long, the cursor aborts (transaction rolled back). The same value is set
 	 *  as the server's idle_in_transaction_session_timeout, which kills the session even if
-	 *  this process is frozen — the transaction (and its snapshot) can never leak. */
+	 *  this process is frozen — the transaction (and its snapshot) can never leak. Not on an
+	 *  in-process server (PGlite), which is frozen with the process. */
 	idleTimeoutMs?: number;
 	/** Hard ceiling for the cursor's whole lifetime (default off). */
 	maxDurationMs?: number;
@@ -53,6 +55,11 @@ export class Cursor<Row = Record<string, unknown>> implements AsyncIterable<Row>
 	private deadline: ReturnType<typeof setTimeout> | null = null;
 	private opening: Promise<void> | null = null;
 	private fetching = false;
+	// Opened inside a transaction of its connection: it runs in a savepoint, not a transaction of its own. `null`
+	// until open() checks; `true` once the savepoint is set
+	private savepoint: boolean | null = null;
+	// the cursor_tuple_fraction a fullScan cursor in a transaction puts back when it closes
+	private fraction: string | undefined;
 
 	constructor(private acquire: () => Promise<CursorLease>, private opts: CursorOptions) {}
 
@@ -70,15 +77,34 @@ export class Cursor<Row = Record<string, unknown>> implements AsyncIterable<Row>
 			this.lease = lease;
 			try {
 				const { conn } = lease;
-				await conn.query(this.opts.snapshot ? 'begin isolation level repeatable read read only' : 'begin');
-				if (this.idleMs > 0) {
-					await conn.query(`set local idle_in_transaction_session_timeout = ${Math.floor(this.idleMs)}`);
+				if (conn.inTransaction) {
+					// in a transaction of the caller's: a savepoint, which its close releases, so the cursor never
+					// commits or rolls back the caller's transaction. No server idle guard: it would be the transaction's
+					this.savepoint = false;
+					if (this.opts.snapshot) {
+						throw new Error('snapshot cursors need a fresh transaction — open them outside begin()');
+					}
+					await conn.execute(`savepoint ${this.name}`);
+					this.savepoint = true;
+					if (this.opts.fullScan) {
+						// set for the transaction, so put back when the cursor closes
+						const r = await conn.execute(`select current_setting('cursor_tuple_fraction')`, [], { mode: 'array' });
+						this.fraction = String(r.rows[0]![0]);
+						await conn.execute('set local cursor_tuple_fraction = 1.0');
+					}
+				} else {
+					await conn.execute(this.opts.snapshot ? 'begin isolation level repeatable read read only' : 'begin');
+					// the server's own guard, for a client process frozen before its idle timer fires. An in-process
+					// server is frozen with it, and the timeout firing would end its only backend
+					if (this.idleMs > 0 && !conn.inProcess) {
+						await conn.execute(`set local idle_in_transaction_session_timeout = ${Math.floor(this.idleMs)}`);
+					}
+					if (this.opts.fullScan) await conn.execute('set local cursor_tuple_fraction = 1.0');
 				}
-				if (this.opts.fullScan) await conn.query('set local cursor_tuple_fraction = 1.0');
 				if (this.opts.snapshot) {
-					await conn.query(`set transaction snapshot '${this.opts.snapshot.replace(/'/g, "''")}'`);
+					await conn.execute(setTransactionSnapshotSql(this.opts.snapshot));
 				}
-				await conn.query(`declare ${this.name} no scroll cursor for ${this.opts.sql}`, this.opts.params ?? []);
+				await conn.execute(`declare ${this.name} no scroll cursor for ${this.opts.sql}`, this.opts.params ?? []);
 				if (this.opts.maxDurationMs) {
 					this.deadline = setTimeout(() => {
 						void this.abort(`cursor exceeded maxDurationMs (${this.opts.maxDurationMs}ms)`);
@@ -106,7 +132,7 @@ export class Cursor<Row = Record<string, unknown>> implements AsyncIterable<Row>
 		this.fetching = true;
 		let rows: unknown[];
 		try {
-			const r = await this.lease!.conn.query(
+			const r = await this.lease!.conn.execute(
 				`fetch ${Math.max(1, this.opts.fetchSize ?? 5_000)} from ${this.name}`,
 				[],
 				{ mode: this.opts.mode ?? 'object', ...(this.opts.shape ? { shape: this.opts.shape } : {}) } as never,
@@ -135,7 +161,8 @@ export class Cursor<Row = Record<string, unknown>> implements AsyncIterable<Row>
 		return rows as Row[];
 	}
 
-	/** Early termination: CLOSE + COMMIT + release. Idempotent; safe after errors. */
+	/** Early termination: CLOSE + COMMIT (in a transaction of its connection: RELEASE of its savepoint) + release.
+	 *  Idempotent; safe after errors. */
 	async close(): Promise<void> {
 		if (this.state === 'done') return;
 		const wasOpen = this.state === 'open' && !!this.lease;
@@ -144,11 +171,16 @@ export class Cursor<Row = Record<string, unknown>> implements AsyncIterable<Row>
 		if (wasOpen && !this.err) {
 			const { conn } = this.lease!;
 			try {
-				await conn.query(`close ${this.name}`);
-				await conn.query('commit');
+				await conn.execute(`close ${this.name}`);
+				if (this.savepoint) {
+					if (this.fraction !== undefined) {
+						await conn.execute(`select set_config('cursor_tuple_fraction', $1, true)`, [this.fraction]);
+					}
+					await conn.execute(`release savepoint ${this.name}`);
+				} else await conn.execute('commit');
 			} catch {
 				try {
-					await conn.query('rollback');
+					await this.rollback(conn);
 				} catch { /* connection gone */ }
 			}
 		}
@@ -171,13 +203,23 @@ export class Cursor<Row = Record<string, unknown>> implements AsyncIterable<Row>
 			const { conn } = this.lease;
 			if (!this.fetching) {
 				try {
-					await conn.query('rollback');
+					await this.rollback(conn);
 				} catch { /* connection gone */ }
 			} else {try {
 					await conn.end();
 				} catch { /* mid-fetch: can't interject — drop the connection */ }}
 			this.lease.release();
 			this.lease = null;
+		}
+	}
+
+	// What the cursor set up, undone: its own transaction rolled back, or in a transaction of the caller's, back to its
+	// savepoint (which puts back a fullScan's setting too) and the savepoint released - none set, nothing to undo
+	private async rollback(conn: Connection): Promise<void> {
+		if (this.savepoint === null) await conn.execute('rollback');
+		else if (this.savepoint) {
+			await conn.execute(`rollback to savepoint ${this.name}`);
+			await conn.execute(`release savepoint ${this.name}`);
 		}
 	}
 

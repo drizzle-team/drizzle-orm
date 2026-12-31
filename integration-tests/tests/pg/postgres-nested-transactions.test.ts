@@ -78,6 +78,29 @@ describe.skipIf(!connectionString)('concurrent nested transactions', () => {
 			expect(outcome).toStrictEqual({ a: 'rolled back', b: 'committed' });
 			expect(await ids()).toStrictEqual([2]);
 		});
+
+		test('`tx` rejects statements once its transaction has ended', async () => {
+			const ended = { cause: { message: expect.stringMatching(/the transaction has ended/) } };
+			let late: Promise<unknown> | undefined;
+			await expect(adb.transaction(async (tx) => {
+				late = sleep(50).then(() => tx.insert(rows).values({ id: 1 }));
+				throw new Error('roll back');
+			})).rejects.toThrow('roll back');
+			await expect(late).rejects.toMatchObject(ended);
+
+			let kept: Parameters<Parameters<typeof adb.transaction>[0]>[0] | undefined;
+			let nested: typeof kept;
+			await adb.transaction(async (tx) => {
+				kept = tx;
+				await tx.transaction(async (inner) => {
+					nested = inner;
+				});
+				await expect(nested!.insert(rows).values({ id: 2 })).rejects.toMatchObject(ended);
+				await tx.insert(rows).values({ id: 3 });
+			});
+			await expect(kept!.insert(rows).values({ id: 4 })).rejects.toMatchObject(ended);
+			expect(await ids()).toStrictEqual([3]);
+		});
 	});
 
 	describe('Effect', () => {

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,28 +9,23 @@ const packageDir = join(scriptDir, '..');
 const manifestPath = join(packageDir, 'package.json');
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 
-// pnpm pack rewrites workspace: ranges in the packed manifest, which npm pack does not do.
-const outDir = mkdtempSync(join(tmpdir(), 'pulse-pack-'));
-const result = spawnSync('pnpm', ['pack', '--json', '--pack-destination', outDir], {
-	cwd: packageDir,
-	encoding: 'utf8',
-});
+// The same pack that the publish workflow runs. It writes package.tgz to the package folder.
+const tarballPath = join(packageDir, 'package.tgz');
+const result = spawnSync('node', ['../scripts/pack.mjs'], { cwd: packageDir, encoding: 'utf8' });
 
 if (result.status !== 0) {
-	console.error('pack-check: pnpm pack failed');
+	console.error('pack-check: the pack failed');
 	console.error(result.stderr);
-	rmSync(outDir, { recursive: true, force: true });
 	process.exit(1);
 }
 
-// Lifecycle script output (prepack) precedes the JSON object on stdout.
-const packResult = JSON.parse(result.stdout.slice(result.stdout.search(/^\{/m)));
-const packedPaths = packResult.files.map((file) => file.path);
+const packedPaths = spawnSync('tar', ['-tzf', tarballPath], { encoding: 'utf8' }).stdout
+	.split('\n')
+	.filter((path) => path !== '' && !path.endsWith('/'))
+	.map((path) => path.replace(/^package\//, ''));
 const packedManifest = JSON.parse(
-	spawnSync('tar', ['-xOf', packResult.filename, 'package/package.json'], { encoding: 'utf8' })
-		.stdout,
+	spawnSync('tar', ['-xOf', tarballPath, 'package/package.json'], { encoding: 'utf8' }).stdout,
 );
-rmSync(outDir, { recursive: true, force: true });
 
 const errors = [];
 

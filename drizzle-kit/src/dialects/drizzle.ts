@@ -116,9 +116,12 @@ export const extractSqliteExisting = (
 	from/subqueries/CTEs/`${view}` interpolations are found,
 	names written as plain text inside raw sql (sql`select * from "v1"`, sql.raw) are not
 	`viewKey` returns a key for a view of the current dialect, null for anything else
+	Postgres does not use this function. It reads the views of a definition with its parser, see `viewsReadIn` in
+	postgres/diff.ts.
+
 	What it finds (see `view-dependencies` tests in each dialect tests folder):
 
-	| view query                                           | pg / cockroach | mssql | mysql | sqlite |
+	| view query                                           | cockroach      | mssql | mysql | sqlite |
 	| ---------------------------------------------------- | -------------- | ----- | ----- | ------ |
 	| .from(v1)                                            | ✅             | ✅    | ✅    | ✅     |
 	| subquery in where (inArray(…, qb.select().from(v2))) | ✅             | ✅    | ✅    | ✅     |
@@ -135,14 +138,13 @@ export const extractSqliteExisting = (
 	| view in another schema                               | ✅             | ✅    | -     | -      |
 	| .existing() dependency (kept, skipped by the sort)   | ✅             | ✅    | ✅    | ✅     |
 	| .existing() view itself (no entry)                   | ✅             | ✅    | ✅    | ✅     |
-	| joined view, any join type (.leftJoin(v1, …), ...)   | ❌             | ❌    | ❌    | ✅     |
-	| .from(alias(v1, 'x'))                                | ❌             | ❌    | ❌    | ❌     |
+	| joined view, any join type (.leftJoin(v1, …), ...)   | ✅             | ✅    | ✅    | ✅     |
+	| aliased view in from or join (alias(v1, 'x'))        | ✅             | ✅    | ✅    | ✅     |
 	| sql`select * from "v1"` (plain text), sql.raw        | ❌             | ❌    | ❌    | ❌     |
 	| sql.identifier('v1')                                 | ❌             | ❌    | ❌    | ❌     |
 
-	Joined views are missed in pg/cockroach/mssql/mysql, and aliased views in from are missed in all dialects:
-	the dialect writes them as plain quoted names (e.g. pg-core/dialect.ts:423–432, :457–462), so the view object never appears in the SQL tree
-	sqlite keeps the joined view object in the SQL tree, so joins are found there
+	Dialects keep joined and aliased view objects in the SQL tree (an aliased view is rendered as its alias),
+	`viewKey` reads the real view name from `originalName`
 */
 export const findViewDependencies = (query: SQL, viewKey: (chunk: unknown) => EntityKey | null): EntityKey[] => {
 	const dependencies = new Set<EntityKey>();
@@ -181,6 +183,12 @@ export const sqlToStr = (sql: SQL) => {
 		},
 		escapeString: () => {
 			throw new Error("we don't support params for `sql` default values");
+		},
+		buildJsonObject: () => {
+			throw new Error("we don't support JSON objects in migrations");
+		},
+		buildJsonArray: () => {
+			throw new Error("we don't support JSON arrays in migrations");
 		},
 	}).sql;
 };

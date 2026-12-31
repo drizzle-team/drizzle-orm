@@ -3,6 +3,7 @@ import {
 	type CastCodec,
 	type Codecs,
 	refineCodecs,
+	unsafeIntegerReason,
 	unsupportedColumnTypeError,
 } from '~/codecs.ts';
 import { sql } from '~/sql/sql.ts';
@@ -120,8 +121,7 @@ export const jsonFromBlob = (value: string | ArrayBuffer | ArrayBufferView | Arr
 export const bigintFromBlob = (value: string | ArrayBuffer | ArrayBufferView | ArrayLike<number>): bigint =>
 	BigInt(textFromBlob(value));
 
-const unsafeNumericReason = 'the driver returned an integer outside of the safe integer range as a number, which has '
-	+ "already lost precision; configure the client to return integers as bigints (`safeIntegers`, `intMode: 'bigint'`)";
+const unsafeNumericAdvice = "configure the client to return integers as bigints (`safeIntegers`, `intMode: 'bigint'`)";
 
 /**
  * Text of a `numeric` column value - `number`, `bigint` (safe integers modes) or text, depending on the storage class
@@ -129,11 +129,12 @@ const unsafeNumericReason = 'the driver returned an integer outside of the safe 
  */
 export const numericTextFromValue = (driver: string) => (value: number | bigint | string): string => {
 	if (typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value)) {
-		throw unsupportedColumnTypeError('numeric', driver, unsafeNumericReason);
+		throw unsupportedColumnTypeError('numeric', driver, unsafeIntegerReason(value, unsafeNumericAdvice));
 	}
 	return String(value);
 };
-export const numericBigintFromValue = (driver: string) => bigintFromIntegerValue('numeric', driver);
+export const numericBigintFromValue = (driver: string) =>
+	bigintFromIntegerValue('numeric', driver, unsafeNumericAdvice);
 
 export const genericSQLiteCodecs = {
 	integer: {

@@ -1,4 +1,3 @@
-import type { Column, Table, View } from '../../dialects/mysql/ddl';
 import { createDDL, interimToDDL } from '../../dialects/mysql/ddl';
 import { ddlDiff, ddlDiffDry } from '../../dialects/singlestore/diff';
 import { fromDrizzleSchema, prepareFromSchemaFiles } from '../../dialects/singlestore/drizzle';
@@ -6,7 +5,7 @@ import { prepareSnapshot } from '../../dialects/singlestore/serializer';
 import { prepareOutFolder } from '../../utils/utils-node';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
-import { resolver } from '../prompts';
+import { resolverOf } from '../prompts';
 import { explain, explainJsonOutput, humanLog, mysqlSchemaError } from '../views';
 import { writeResult } from './generate-common';
 import type { ExportConfig, GenerateConfig } from './utils';
@@ -31,12 +30,10 @@ export const handle = async (config: GenerateConfig) => {
 		});
 	}
 
-	const { sqlStatements, renames, groupedStatements, statements } = await ddlDiff(
+	const { sqlStatements, groupedStatements, statements } = await ddlDiff(
 		ddlPrev,
 		ddlCur,
-		resolver<Table>('table', config.hints),
-		resolver<Column>('column', config.hints),
-		resolver<View>('view', config.hints),
+		resolverOf(config.hints),
 		'default',
 	);
 
@@ -52,7 +49,7 @@ export const handle = async (config: GenerateConfig) => {
 			name: config.name,
 			breakpoints: config.breakpoints,
 			dialect: 'singlestore',
-			renames,
+			renames: [],
 			snapshots,
 		});
 	}

@@ -21,7 +21,6 @@ import type { MySqlView } from './view.ts';
 type AnyConstructor = new(...args: any[]) => any;
 
 /**
- * @internal
  * The builder classes of a runtime, which a {@link MySqlDatabase}'s methods construct: `MySqlAsync*` classes resolve
  * as Promises, `MySqlEffect*` ones run as Effects
  */
@@ -50,8 +49,8 @@ export type MySqlInsertColumns<
 	>[];
 
 /**
- * A database of either runtime. it's methods are written once, over the runtime's {@link MySqlDatabaseBuilders}: each
- * runtime's database narrows their types to it's own builders (`MySqlAsyncDatabase`, `MySqlEffectDatabase`)
+ * A database of either runtime. Its methods are written once, over the runtime's {@link MySqlDatabaseBuilders}: each
+ * runtime's database narrows their types to its own builders (`MySqlAsyncDatabase`, `MySqlEffectDatabase`)
  */
 export abstract class MySqlDatabase<
 	// oxlint-disable-next-line no-unused-vars

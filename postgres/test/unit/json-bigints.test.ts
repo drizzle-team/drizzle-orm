@@ -114,4 +114,29 @@ describe('runtimes without JSON.parse context.source use the buffer parser', () 
 			x: 9007199254740993n,
 		}]);
 	});
+
+	// Every JSON form, with a big integer beside it so the buffer parser (not JSON.parse) reads the whole document
+	test('literals, empty containers, strings with escapes, nesting and __proto__ parse as JSON.parse reads them', async () => {
+		const mod = await noSourceDecode();
+		const big = '9007199254740993';
+		const docs = [
+			`[${big},true,false,null]`,
+			`{"big":${big},"a":[],"o":{},"n":[[],[{}]]}`,
+			`{"big":${big},"s":"q\\"uote \\\\ \\u00e9 \\n","e":"","u":"\\ud83d\\ude00"}`,
+			`[${big},-0,1.5e-3,-2E+2,0.1]`,
+			` { "big" : ${big} , "w" : [ 1 , 2 ] } `,
+			`{"big":${big},"__proto__":{"polluted":true}}`,
+		];
+		for (const doc of docs) {
+			const got = mod.jsonDecoder('string')(buf(doc));
+			const want = realParse(doc.replace(big, `"${big}"`));
+			expect(got).toEqual(want);
+		}
+		const proto = mod.jsonDecoder('string')(buf(docs[5]!)) as Record<string, unknown>;
+		expect(Object.hasOwn(proto, '__proto__')).toBe(true); // an own key, as JSON.parse makes it
+		expect(Object.getPrototypeOf(proto)).toBe(Object.prototype);
+		expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+		expect(mod.jsonDecoder('string')(buf(`${big}`))).toBe(big);
+		expect(mod.jsonDecoder('string')(buf('true'))).toBe(true);
+	});
 });

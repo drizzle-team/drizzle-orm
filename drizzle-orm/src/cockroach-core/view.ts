@@ -1,7 +1,7 @@
 import type { Casing } from '~/casing.ts';
 import { entityKind, is } from '~/entity.ts';
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
-import type { AddAliasToSelection } from '~/query-builders/select.types.ts';
+import type { MapSelectionToAlias } from '~/query-builders/select.types.ts';
 import { SelectionProxyHandler } from '~/selection-proxy.ts';
 import type { ColumnsSelection, SQL } from '~/sql/sql.ts';
 import { getTableColumns } from '~/utils.ts';
@@ -45,7 +45,7 @@ export class ViewBuilder<
 			schema: TSchema;
 			existing: false;
 			isAlias: false;
-			selectedFields: AddAliasToSelection<TSelectedFields, TName, 'cockroach'>;
+			selectedFields: MapSelectionToAlias<TSelectedFields, TName, 'cockroach'>;
 		}
 	> {
 		if (typeof qb === 'function') {
@@ -74,7 +74,7 @@ export class ViewBuilder<
 				schema: TSchema;
 				existing: false;
 				isAlias: false;
-				selectedFields: AddAliasToSelection<TSelectedFields, TName, 'cockroach'>;
+				selectedFields: MapSelectionToAlias<TSelectedFields, TName, 'cockroach'>;
 			}
 		>;
 	}
@@ -215,7 +215,7 @@ export class MaterializedViewBuilder<
 			schema: TSchema;
 			existing: false;
 			isAlias: false;
-			selectedFields: AddAliasToSelection<TSelectedFields, TName, 'cockroach'>;
+			selectedFields: MapSelectionToAlias<TSelectedFields, TName, 'cockroach'>;
 		}
 	> {
 		if (typeof qb === 'function') {
@@ -247,7 +247,7 @@ export class MaterializedViewBuilder<
 				schema: TSchema;
 				existing: false;
 				isAlias: false;
-				selectedFields: AddAliasToSelection<TSelectedFields, TName, 'cockroach'>;
+				selectedFields: MapSelectionToAlias<TSelectedFields, TName, 'cockroach'>;
 			}
 		>;
 	}

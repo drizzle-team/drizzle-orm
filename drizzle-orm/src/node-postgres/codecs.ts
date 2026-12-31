@@ -2,7 +2,6 @@ import { makePgArray, parsePgArray } from '~/pg-core/array.ts';
 import {
 	arrayCompatNormalize,
 	arrayCompatNormalizeInput,
-	castToTextArr,
 	makeGeometryArray,
 	parseGeometryArrayAndNormalize,
 	parseGeometryTuple,
@@ -115,7 +114,6 @@ export const nodePgCodecs = refineGenericPgCodecs({
 	},
 
 	macaddr8: {
-		castArrayInJson: castToTextArr,
 		normalizeArray: parsePgArrayOfStrings,
 	},
 	'point:tuple': {

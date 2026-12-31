@@ -17,8 +17,9 @@ import {
 	serial,
 	unique,
 } from 'drizzle-orm/pg-core';
+import type { Hint } from 'src/cli/hints';
 import { expect, test } from 'vitest';
-import { type Fork, forkFlow, rename, step } from './folder-flow';
+import { type Fork, forkFlow, rename, step } from './migration-flow';
 import type { PostgresSchema } from './mocks';
 
 // Verifies `check` and `generate` on a migration folder that holds the merged migrations of two or more branches.
@@ -75,6 +76,15 @@ const appToCore = rename('schema', 'app', 'core');
 // The schema of most rows: one table `t` with the columns in `names`.
 const tableT = (names: string[], extra?: Extra) => ({ t: table('t', names, extra) });
 const emailToContact = rename('column', 'public.t.email', 'public.t.contact');
+
+// The hint for an index statement on a table that exists: generate asks whether it runs CONCURRENTLY. These rows
+// are about merges, so the statement runs as usual. `index` is the schema, the table and the index joined by dots
+const asUsual = (kind: 'create_index' | 'drop_index', index: string): Hint => ({
+	type: 'concurrently',
+	kind,
+	entity: index.split('.') as [string, string, string],
+	value: false,
+});
 
 const mood = pgEnum('mood', ['ok', 'sad']);
 const feeling = pgEnum('feeling', ['ok', 'sad']);
@@ -188,7 +198,10 @@ const rows: Row[] = [
 		base: { users, posts },
 		branches: [
 			[step({ accounts, posts }, usersToAccounts)],
-			[step({ users, posts: table('posts', ['id', 'title'], withIndex('posts_title_ix', 'title')) })],
+			[step(
+				{ users, posts: table('posts', ['id', 'title'], withIndex('posts_title_ix', 'title')) },
+				asUsual('create_index', 'public.posts.posts_title_ix'),
+			)],
 		],
 		merged: { accounts, posts: table('posts', ['id', 'title'], withIndex('posts_title_ix', 'title')) },
 	},
@@ -682,7 +695,10 @@ const rows: Row[] = [
 				tableT(['id', 'email'], withIndex('t_contact_ix', 'email')),
 				rename('index', 'public.t.t_email_ix', 'public.t.t_contact_ix'),
 			)],
-			[step(tableT(['id', 'email'], all(withIndex('t_email_ix', 'email'), withIndex('t_id_ix', 'id'))))],
+			[step(
+				tableT(['id', 'email'], all(withIndex('t_email_ix', 'email'), withIndex('t_id_ix', 'id'))),
+				asUsual('create_index', 'public.t.t_id_ix'),
+			)],
 		],
 		merged: tableT(['id', 'email'], all(withIndex('t_contact_ix', 'email'), withIndex('t_id_ix', 'id'))),
 	},
@@ -703,7 +719,7 @@ const rows: Row[] = [
 		base: tableT(['id', 'email']),
 		branches: [
 			[step(tableT(['id', 'contact']), emailToContact)],
-			[step(tableT(['id', 'email'], withIndex('t_id_ix', 'id')))],
+			[step(tableT(['id', 'email'], withIndex('t_id_ix', 'id')), asUsual('create_index', 'public.t.t_id_ix'))],
 		],
 		merged: tableT(['id', 'contact'], withIndex('t_id_ix', 'id')),
 	},
@@ -712,7 +728,7 @@ const rows: Row[] = [
 		base: tableT(['id', 'email'], withIndex('t_id_ix', 'id')),
 		branches: [
 			[step(tableT(['id', 'contact'], withIndex('t_id_ix', 'id')), emailToContact)],
-			[step(tableT(['id', 'email']))],
+			[step(tableT(['id', 'email']), asUsual('drop_index', 'public.t.t_id_ix'))],
 		],
 		merged: tableT(['id', 'contact']),
 	},
@@ -721,7 +737,7 @@ const rows: Row[] = [
 		base: tableT(['id', 'email'], withIndex('t_email_ix', 'email')),
 		branches: [
 			[step(tableT(['id', 'contact'], withIndex('t_email_ix', 'contact')), emailToContact)],
-			[step(tableT(['id', 'email']))],
+			[step(tableT(['id', 'email']), asUsual('drop_index', 'public.t.t_email_ix'))],
 		],
 		merged: tableT(['id', 'contact']),
 	},
@@ -735,6 +751,8 @@ const rows: Row[] = [
 				tableT(['id', 'contact'], withIndex('t_contact_ix', 'contact')),
 				emailToContact,
 				{ type: 'create', kind: 'index', entity: ['public', 't', 't_contact_ix'] },
+				asUsual('drop_index', 'public.t.email'),
+				asUsual('create_index', 'public.t.t_contact_ix'),
 			)],
 			[step({ ...tableT(['id', 'email'], withIndex('email', 'email')), posts })],
 		],
@@ -745,7 +763,7 @@ const rows: Row[] = [
 		base: tableT(['id', 'email']),
 		branches: [
 			[step(tableT(['id', 'contact']), emailToContact)],
-			[step(tableT(['id', 'email'], withIndex('t_email_ix', 'email')))],
+			[step(tableT(['id', 'email'], withIndex('t_email_ix', 'email')), asUsual('create_index', 'public.t.t_email_ix'))],
 		],
 	},
 
@@ -754,7 +772,7 @@ const rows: Row[] = [
 		base: { users: table('users', ['id', 'email'], withIndex('users_email_ix', 'email')) },
 		branches: [
 			[step({ accounts: table('accounts', ['id', 'email'], withIndex('users_email_ix', 'email')) }, usersToAccounts)],
-			[step({ users: table('users', ['id', 'email']) })],
+			[step({ users: table('users', ['id', 'email']) }, asUsual('drop_index', 'public.users.users_email_ix'))],
 		],
 		merged: { accounts: table('accounts', ['id', 'email']) },
 	},
@@ -775,7 +793,7 @@ const rows: Row[] = [
 		base: { app, users: table('users', ['id', 'email'], withIndex('users_email_ix', 'email')) },
 		branches: [
 			[step({ app, users: table('users', ['id', 'email'], withIndex('users_email_ix', 'email'), app) }, usersToApp)],
-			[step({ app, users: table('users', ['id', 'email']) })],
+			[step({ app, users: table('users', ['id', 'email']) }, asUsual('drop_index', 'public.users.users_email_ix'))],
 		],
 	},
 	{

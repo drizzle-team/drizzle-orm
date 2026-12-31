@@ -31,7 +31,7 @@ const mysqlAsyncBuilders: MySqlDatabaseBuilders = {
 	relationalQuery: MySqlAsyncRelationalQuery,
 };
 
-/** The query builders of {@link MySqlAsyncDatabase.with}: they run with it's CTEs */
+/** The query builders of {@link MySqlAsyncDatabase.with}: they run with its CTEs */
 export type MySqlAsyncWithBuilders<TQueryResult extends MySqlQueryResultHKT> = Pick<
 	MySqlAsyncDatabase<TQueryResult, any>,
 	'select' | 'selectDistinct' | 'update' | 'delete'

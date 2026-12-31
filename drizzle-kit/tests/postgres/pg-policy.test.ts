@@ -244,7 +244,7 @@ test('alter policy without recreation: changing using', async (t) => {
 		'ALTER POLICY "test" ON "users" TO public USING (true);',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we ignore [using withcheck] for push
+	expect(pst).toStrictEqual(st0);
 });
 
 test('alter policy without recreation: changing with check', async (t) => {
@@ -272,7 +272,7 @@ test('alter policy without recreation: changing with check', async (t) => {
 		'ALTER POLICY "test" ON "users" TO public WITH CHECK (true);',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we ignore [using withcheck] for push
+	expect(pst).toStrictEqual(st0);
 });
 
 ///
@@ -1288,7 +1288,7 @@ test('alter policy that is linked: withCheck', async (t) => {
 		'ALTER POLICY "test" ON "users" TO public WITH CHECK (false);',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we ignore [using withcheck] for push
+	expect(pst).toStrictEqual(st0);
 });
 
 test('alter policy that is linked: using', async (t) => {
@@ -1318,7 +1318,7 @@ test('alter policy that is linked: using', async (t) => {
 		'ALTER POLICY "test" ON "users" TO public USING (false);',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we ignore [using withcheck] for push
+	expect(pst).toStrictEqual(st0);
 });
 
 test('alter policy that is linked: using', async (t) => {
@@ -1456,7 +1456,7 @@ test('alter policy in the table: withCheck', async (t) => {
 		'ALTER POLICY "test" ON "users" TO public WITH CHECK (false);',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we ignore [using withcheck] for push
+	expect(pst).toStrictEqual(st0);
 });
 
 test('alter policy in the table: using', async (t) => {
@@ -1488,7 +1488,7 @@ test('alter policy in the table: using', async (t) => {
 		'ALTER POLICY "test" ON "users" TO public USING (false);',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we ignore [using withcheck] for push
+	expect(pst).toStrictEqual(st0);
 });
 
 test('alter policy in the table: using', async (t) => {
@@ -1649,7 +1649,7 @@ test('create/alter policy for select, insert, update, delete', async () => {
 		`ALTER POLICY "policy 4" ON "users" TO "authenticated" USING (((SELECT current_setting('auth.uid', true)) = 'some-user-id1'));`,
 	];
 	expect(st2).toStrictEqual(expectedSt2);
-	expect(pst2).toStrictEqual([]); // using/with check is not handled for push
+	expect(pst2).toStrictEqual(expectedSt2);
 
 	const { sqlStatements: st3 } = await diff(n2, schema2, []);
 
@@ -1766,7 +1766,7 @@ test('create/alter policy with comments', async () => {
 		+ '    );',
 	];
 	expect(st2).toStrictEqual(expectedSt2);
-	expect(pst2).toStrictEqual([]); // using/with check is not handled in push
+	expect(pst2).toStrictEqual(expectedSt2);
 
 	const { sqlStatements: st3 } = await diff(n2, schema2, []);
 

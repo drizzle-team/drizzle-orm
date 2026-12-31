@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { integer, pgEnum, pgTable, serial, text, varchar } from 'drizzle-orm/pg-core';
-import { postgresCommutativity } from 'src/dialects/postgres/commutativity';
+import { findConflict } from 'src/commutativity/engine';
 import { fromJson } from 'src/dialects/postgres/convertor';
 import { interimToDDL } from 'src/dialects/postgres/ddl';
 import { fromDatabaseForDrizzle } from 'src/dialects/postgres/introspect';
@@ -12,7 +12,7 @@ import matrixData from './commutativity-matrix.json';
 import { build, type NeededObject, rows } from './commutativity-statements';
 import { diff, prepareTestDatabase } from './mocks';
 
-// Verifies the footprint rules of `postgresCommutativity` against a real database. A pair of branches commutes when
+// Verifies the postgres footprint rules against a real database. A pair of branches commutes when
 // postgres runs their SQL in both orders and both orders end at the same schema. The tests run the fork scenarios
 // of `commutativity-fixtures.ts`, column changes from the real diff, and every cell of `commutativity-matrix.json`.
 // A matrix cell where the rules and postgres disagree must be in `knownExceptions`. The database is PGlite, or
@@ -84,7 +84,7 @@ describe('footprint model vs a real database', () => {
 
 			const footprintsA = (await diff(parent, mutations[a], [])).footprints;
 			const footprintsB = (await diff(parent, mutations[b], [])).footprints;
-			const found = postgresCommutativity.findConflict(footprintsA, footprintsB);
+			const found = findConflict(footprintsA, footprintsB);
 			if (!found && !commutes) falseNegatives.push(name);
 		}
 
@@ -114,7 +114,7 @@ describe('the same change on two branches, against a real database', () => {
 		expect(footprints.map((it) => it.statementType)).toStrictEqual(['alter_column']);
 		expect(await applyBoth(base, sqlStatements, [])).toMatchObject({ ok: true });
 		expect(await applyBoth(base, sqlStatements, sqlStatements)).toMatchObject({ ok: false });
-		expect(postgresCommutativity.findConflict(footprints, structuredClone(footprints))).toBeDefined();
+		expect(findConflict(footprints, structuredClone(footprints))).toBeDefined();
 	});
 });
 
@@ -267,7 +267,7 @@ describe('changes of one column on two branches vs a real database', () => {
 
 		const ab = await applyBoth(baseSql, left.sqlStatements, right.sqlStatements);
 		const ba = await applyBoth(baseSql, right.sqlStatements, left.sqlStatements);
-		const found = postgresCommutativity.findConflict(left.footprints, right.footprints);
+		const found = findConflict(left.footprints, right.footprints);
 
 		expect({ rules: !found, postgres: ab.ok && ba.ok && ab.hash === ba.hash }).toStrictEqual({ rules, postgres });
 	});

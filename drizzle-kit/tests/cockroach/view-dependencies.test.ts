@@ -149,21 +149,43 @@ test('view dependencies: existing parent view', () => {
 	expect(dependenciesOf(target)).toBeUndefined();
 });
 
-// TODO all below are enhancement
-// joined views are written as plain identifiers by cockroach dialect, the view object is not in the sql tree
-test.skipIf(postponed)('view dependencies: joined view is not detected', () => {
+test('view dependencies: joined view', () => {
 	const target = cockroachView(viewName).as((qb) =>
 		qb.select({ id: table.id }).from(table).leftJoin(view1, eq(view1.id, table.id))
 	);
 
 	expect(dependenciesOf(target)).toStrictEqual([entityKey('public', getViewConfig(view1).name)]);
 });
-// aliased views in from are written as plain identifiers by cockroach dialect
-test.skipIf(postponed)('view dependencies: aliased view is not detected', () => {
+
+test('view dependencies: cross joined view', () => {
+	const target = cockroachView(viewName).as((qb) => qb.select({ id: table.id }).from(table).crossJoin(view1));
+
+	expect(dependenciesOf(target)).toStrictEqual([entityKey('public', getViewConfig(view1).name)]);
+});
+
+// aliased views are kept in the sql tree, rendered as their alias
+test('view dependencies: aliased view', () => {
 	const target = cockroachView(viewName).as((qb) => qb.select().from(alias(view1, 'x')));
 
 	expect(dependenciesOf(target)).toStrictEqual([entityKey('public', getViewConfig(view1).name)]);
 });
+
+test('view dependencies: aliased joined view', () => {
+	const aliased = alias(view1, 'x');
+	const target = cockroachView(viewName).as((qb) =>
+		qb.select({ id: table.id }).from(table).leftJoin(aliased, eq(aliased.id, table.id))
+	);
+
+	expect(dependenciesOf(target)).toStrictEqual([entityKey('public', getViewConfig(view1).name)]);
+});
+
+test('view dependencies: aliased view in another schema', () => {
+	const target = cockroachView(viewName).as((qb) => qb.select().from(alias(schemaView, 'x')));
+
+	expect(dependenciesOf(target)).toStrictEqual([entityKey(schema.schemaName, getViewConfig(schemaView).name)]);
+});
+
+// TODO all below are enhancement
 test.skipIf(postponed)(
 	'view dependencies: plain text name in raw sql is not detected',
 	() => {

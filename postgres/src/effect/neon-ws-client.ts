@@ -13,8 +13,8 @@ export * from './DrizzlePostgresClient.ts';
  *  proxy is reached by host. */
 export interface NeonWsClientConfig extends Omit<DrizzlePostgresClientConfig, 'ssl' | 'path'>, NeonWsExtra {}
 
-/** Creates a client with its own pool over Neon's WebSocket proxy. The pool opens now and ends when the scope
- *  closes. */
+/** Creates a client with its own pool over Neon's WebSocket proxy. The pool connects on the first statement
+ *  and ends when the scope closes. */
 export const make = (config: NeonWsClientConfig) =>
 	makeWithOwnPool(config, () =>
 		createPool({
@@ -24,7 +24,8 @@ export const make = (config: NeonWsClientConfig) =>
 			secure: config.secure,
 		}));
 
-/** A layer with its own pool, opened when the layer is built and ended when its scope closes. */
+/** A layer with its own pool, created when the layer is built and ended when its scope closes. The pool connects on
+ *  the first statement. */
 export const layer = (config: NeonWsClientConfig) => layerFrom(make(config));
 
 /** Like `layer`, with the settings read from Effect Config. */

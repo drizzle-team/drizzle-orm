@@ -2,10 +2,10 @@
 
 `@drizzle-team/postgres/effect` implements Effect's `SqlClient` on top of the Drizzle Postgres pool. Effect
 core then gives you statement spans, transactions, savepoints and typed `SqlError`s. It needs
-`effect` 4.1.3 or later as a peer dependency.
+`effect` 4.2.0 or later as a peer dependency.
 
-The same `DrizzlePostgresClient` runs over Neon's WebSocket proxy and an in-process PGlite, the Aurora Data API
-has a `SqlClient` of its own, and the HTTP endpoints have a client for their one-request transactions. See
+The same `DrizzlePostgresClient` runs over Neon's WebSocket proxy and an in-process PGlite, and the Aurora Data API
+and the HTTP endpoints have a `SqlClient` of their own. See
 [Other transports](#other-transports).
 
 ## Quick start
@@ -108,7 +108,7 @@ You can also use `DrizzlePostgresClient.layerFromPool` to reuse an existing pool
 | `/effect/pglite` | `DrizzlePostgresClient` | an in-process [PGlite](https://pglite.dev) |
 | `/effect/aurora` | `DrizzleAuroraClient`, a `SqlClient` | the Aurora Data API |
 | `/effect/http` | `DrizzlePostgresHttpClient` | the httpostgres gateway |
-| `/effect/neon-http` | `DrizzlePostgresHttpClient` | Neon's SQL-over-HTTP endpoint |
+| `/effect/neon-http` | `DrizzlePostgresNeonHttpClient` | Neon's SQL-over-HTTP endpoint |
 
 Each entry's namespace has `make`, `layer` and `layerConfig`, like the TCP one.
 
@@ -153,8 +153,10 @@ await pg.close()
 `DrizzleAuroraClient` is a `SqlClient` whose transactions are Data API transactions: `withTransaction` calls
 BeginTransaction, its statements carry the transaction's id, and it ends with CommitTransaction or
 RollbackTransaction. A nested `withTransaction` is a savepoint. It also has `query` with the Aurora client's
-options, `batch` (one transaction, statements in turn), `pipeline` (no transaction) and `batchExecute` (one
-statement over many parameter sets). Parameters are `:p1`, `:p2`, … as in `@drizzle-team/postgres/aurora`:
+options, `batch` (one transaction, statements in turn), `parallel` (each statement its own request, without a
+transaction, an outcome per statement) and `batchExecute` (one statement over many parameter sets). `batch` and
+`parallel` take Statements, `query` Effects and statements in object form, and run each on this client, whichever
+client made it; `batch` takes `withTransaction`'s settings. Parameters are `:p1`, `:p2`, … as in `@drizzle-team/postgres/aurora`:
 
 ```ts no-run
 import { Effect, Redacted } from 'effect'
@@ -182,19 +184,28 @@ SQLSTATE, so most of them are `UnknownError`s.
 
 ### HTTP: the gateway and Neon
 
-An HTTP request holds no session, so there are no transactions written as code, and `DrizzlePostgresHttpClient`
-is no `SqlClient`. It has `query`, `batch`, which runs statements as one transaction in one request, and
-`pipeline`, which runs them without one and gives each statement's outcome as a `Result`. The gateway's and
-Neon's layers provide the same service:
+Each HTTP service is a `SqlClient`, and its layers provide it as one: a Statement runs as one request, with the
+`sql` constructor's helpers, `.values`, `.raw`, `.unprepared` and `.stream` (which emits the rows of the one response),
+the name transforms (`transformResultNames`, `transformQueryNames`, `transformJson`) and `reactive`. An HTTP request
+holds no session, so there are no transactions written as code: `withTransaction` and `reserve` fail with a
+`SqlError`, and `afterCommit` dies. Besides, each mirrors its async client. `DrizzlePostgresHttpClient`, over the gateway, has `query`, with the
+client's modes and shapes; `batch`, which runs statements as one transaction in one request; `pipeline`, which runs
+them in one request without one and gives each statement's outcome as a `Result`; and `parallel`, which sends each as
+its own request, all at once, with outcomes as `pipeline` gives them. `DrizzlePostgresNeonHttpClient` has `query`,
+`batch` and `parallel`: Neon's HTTP API has no request that runs statements without a transaction, so it has no
+`pipeline`, as the async `neon-http` client has none. Each takes statements in object form, `query` Effects and
+Statements of any `SqlClient` mixed, and types each result as its statement's: a Statement gives its rows, so
+`batch` given only Statements is `SqlClient.batch`. A `query` with its own `authToken` fails the call: the request's
+token applies to all of its statements.
 
 ```ts no-run
 import { Effect, Redacted } from 'effect'
-import { DrizzlePostgresHttpClient } from '@drizzle-team/postgres/effect/neon-http'
+import { DrizzlePostgresNeonHttpClient } from '@drizzle-team/postgres/effect/neon-http'
 
-const Database = DrizzlePostgresHttpClient.layer({ url: Redacted.make(process.env.DATABASE_URL!) })
+const Database = DrizzlePostgresNeonHttpClient.layer({ url: Redacted.make(process.env.DATABASE_URL!) })
 
 const [moved, total] = await Effect.runPromise(Effect.gen(function* () {
-  const client = yield* DrizzlePostgresHttpClient.DrizzlePostgresHttpClient
+  const client = yield* DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient
   return yield* client.batch([
     { sql: 'update accounts set balance = balance - $1 where id = $2', params: [10, 1] },
     { sql: 'select sum(balance)::int as total from accounts', mode: 'object' },
@@ -202,7 +213,7 @@ const [moved, total] = await Effect.runPromise(Effect.gen(function* () {
 }).pipe(Effect.provide(Database)))
 ```
 
-`@drizzle-team/postgres/effect/http` takes the gateway client's settings, with `token` as `Redacted`. For
+`@drizzle-team/postgres/effect/http` takes the gateway client's settings, with `authToken` as `Redacted`. For
 transactions written as code, use the TCP, Neon WebSocket or Aurora clients.
 
 ## Settings from Effect Config
@@ -306,8 +317,11 @@ console.log(n) // 1
 ## How statements run
 
 Every statement makes the same pool call as in the async entry point. Outside a transaction it is a pool query,
-which shares a connection with other fibers' statements, pipelined. `withTransaction` is `pool.transaction`, and a
-nested one is a savepoint on the transaction's connection. Bulk calls, COPY and cursors are the pool's own
+which shares a connection with other fibers' statements, pipelined. `withTransaction` is `SqlClient`'s own, as in
+`@effect/sql-pg`, and every Effect client's: it checks a connection out of the pool for the transaction and sends the
+statements the async client's transactions send, `begin`, `commit` and `rollback`, with a nested one a savepoint. The
+Effect in it runs in the calling fiber, with `SqlClient.afterCommit`, `Reactivity` invalidations that wait for the
+`COMMIT`, and a statement of a fiber that outlives the transaction failing. Bulk calls, COPY and cursors are the pool's own
 `bulkInsert`, `copyFrom`, `cursor` and the rest. Streams, `copyTo`, `reserve` and `pipeline` check a connection out
 for themselves.
 
@@ -336,6 +350,12 @@ await Effect.runPromise(Effect.gen(function* () {
 
 ## Transactions, Batch, Pipeline and Parallel
 
+`batch`, `pipeline` and `parallel` take Statements, `query` Effects and statements in object form
+(`{ sql, params, mode, shape }`), mixed, and send them as `pool.batch`, `pool.pipeline` and
+`pool.parallel` do. `batch` is also `SqlClient.batch`, and takes `pool.batch`'s options. Inside `withTransaction`,
+`batch` is a savepoint on the transaction's connection; `pipeline` and `parallel` die there, since a transaction's
+statements can't commit on their own or spread across connections.
+
 ```ts
 import { Effect, Redacted } from 'effect'
 import { SqlClient } from 'effect/sql/SqlClient'
@@ -348,27 +368,32 @@ const program = Effect.gen(function* () {
   const client = yield* DrizzlePostgresClient.DrizzlePostgresClient
   const count = sql`select count(*)::int as n from t`
 
-  // One transaction on one connection. The options apply to the outermost transaction only.
+  // One transaction on one connection. The options apply to the outermost transaction only, and are the async
+  // transaction(options, fn)'s: `isolation`, `readOnly`, `deferrable` and `snapshot`, or the modes as a string.
   yield* client.withTransaction(count, { isolation: 'repeatable read', readOnly: true })
+  yield* client.withTransaction(count, 'isolation level serializable')
 
-  // Batch: one transaction, every statement pipelined, all or nothing.
-  yield* client.batch([count, count])
+  // Batch: one transaction in one round trip, all or nothing. Gives each Statement's rows and each other item's result.
+  const [rows, result] = yield* client.batch([count, client.query('select 1')])
 
-  // Pipeline: one connection, no transaction, each statement commits on its own.
-  yield* client.pipeline([count, count])
+  // Pipeline: one connection, one round trip, no transaction, each statement commits on its own. Gives one Result per
+  // item: a failing statement fails only its own.
+  const outcomes = yield* client.pipeline([count, count])
 
-  // Parallel: separate pool connections, so the server runs the statements at the same time.
-  yield* Effect.all([count, count], { concurrency: 'unbounded' })
+  // Parallel: separate pool connections, so the server runs the statements at the same time. Outcomes as `pipeline`.
+  const parallelOutcomes = yield* client.parallel([count, count])
 })
 
 await Effect.runPromise(program.pipe(Effect.provide(Database)))
 ```
 
-Interrupting a statement doesn't cancel it on the server. The Effect ends at once, as interrupted, and
-the statement runs to the end, its result dropped, as an abandoned Promise does in the async entry
-point. A write can still commit, so don't rely on an interrupt to undo one. Inside a transaction, the
-interrupt rolls the whole transaction back. Interrupting `copyFrom` ends its source, so the COPY fails
-and leaves no rows.
+Interrupting a statement ends its Effect at once, as interrupted, and stops the statement as `@effect/sql-pg` stops
+one, so `Effect.timeout` does what the async entry point's `timeout` option does. A statement on a connection of its
+own (in a transaction, a bulk write, a COPY, a `snapshot` query, or any statement of a pool created with
+`pipeline: false`) is canceled on the server. One that shares a pipelined connection with other fibers' statements runs
+to the end, its result dropped, as a cancel could stop theirs: such a write can still commit, so don't rely on an
+interrupt to undo one. Inside a transaction, the interrupt also rolls the whole transaction back. Interrupting
+`copyFrom` ends its source, so the COPY fails and leaves no rows.
 
 If a statement in a transaction fails and its error is caught, Postgres rolls the transaction back
 at COMMIT. The transaction then fails with an `UnknownError` instead of returning its value, because
@@ -407,7 +432,7 @@ console.log(rows)
 
 Large calls go out in chunks: `bulkInsert` and `bulkUpdate` size them to the rows, and `copyMany` splits only when
 you set `chunk`. With `atomic` (the default), the chunks run in one transaction: the open one, or one of their own,
-which goes out in one piece, so the other statements of a `pipeline` stay out of it. With `atomic: false`, each
+which goes out in one piece. With `atomic: false`, each
 chunk commits on its own; inside a transaction that can't work, so it fails at once.
 
 `onProgress` is an Effect that runs after each chunk, one at a time and in order, and the call returns after the
@@ -448,9 +473,10 @@ console.log(committed) // 50
 
 ## Streams, cursors and COPY
 
-`sql.stream` streams rows with backpressure. `DrizzlePostgresClient` also has `cursor`, which returns row
-batches from a server-side cursor on its own connection, `copyFrom`, which takes a `Stream`, and
-`copyTo`, which returns one. Closing a stream early stops the work on the server:
+`sql.stream` streams rows with backpressure. `DrizzlePostgresClient` also has `stream`, which streams one statement's
+rows with the async `stream`'s options (`mode`, `shape`, `snapshot`, `highWaterMark`, …), `cursor`, which returns row
+batches from a server-side cursor, `copyFrom`, which takes a `Stream`, and `copyTo`, which returns one. Closing a
+stream early stops the work on the server:
 
 ```ts
 import { Effect, Redacted, Stream } from 'effect'
@@ -493,10 +519,16 @@ const batches = await Effect.runPromise(Effect.gen(function* () {
 }).pipe(Effect.provide(Database)))
 
 console.log(batches.map((rows) => rows.length)) // [4, 4, 2]
+
+const rows = await Effect.runPromise(Effect.gen(function* () {
+  const client = yield* DrizzlePostgresClient.DrizzlePostgresClient
+  return yield* client.stream('select g from generate_series(1, 3) g', [], { shape: { g: 'int4' } }).pipe(Stream.runCollect)
+}).pipe(Effect.provide(Database)))
+
+console.log(rows) // [{ g: 1 }, { g: 2 }, { g: 3 }]
 ```
 
-Inside `withTransaction`, every method runs on the transaction's connection, except `cursor`,
-which always uses a connection of its own.
+Inside `withTransaction`, every method runs on the transaction's connection, `stream` and `cursor` included.
 
 ## Errors
 
@@ -520,6 +552,16 @@ const error = await Effect.runPromise(Effect.gen(function* () {
 console.log(error.reason._tag) // 'SqlSyntaxError', from SQLSTATE 42P01
 ```
 
+Building the layer opens no connection: the first statement does, as with `@effect/sql-pg`. A statement that
+couldn't get a connection fails with a `ConnectionError` of `operation: 'connect'` (an `AuthenticationError` for a
+rejected login), whatever the statement was. It never ran, so it is safe to retry. A connect timeout's `cause` is a
+`ConnectTimeoutError`, with `code: 'ETIMEDOUT'`. While the database is down a statement waits for it to come back,
+30 seconds by default: `reconnect: { acquireTimeoutMs }` changes that, and `reconnect: false` fails at once.
+
+A transaction whose `ROLLBACK` fails dies, as in `@effect/sql-pg`: the `ROLLBACK`'s `SqlError` is a defect, and the
+failure that ended the transaction is one next to it. A connection that was lost has no transaction left to roll
+back, so no `ROLLBACK` is sent on it.
+
 ## Spans
 
 Effect core creates one span per statement with `db.system.name`, `db.namespace`,
@@ -528,6 +570,14 @@ span also gets Drizzle Postgres's timings and sizes: queue wait, time to first b
 total, bytes sent and received, the row count, and whether a cached prepared statement was reused. The spans of `query`, `bulkInsert`,
 `bulkUpdate`, `copyMany` and `copyFrom` get them too. `copyTo`, `cursor` and `sql` streams have
 no timings. With the option off, the driver collects no timings.
+
+The spans of `query`, `batch`, `pipeline`, `parallel` and the other calls are made as Effect makes the spans of
+`sql` statements: named by `Statement.SpanNameGenerator`, with `effect.sql.method` (`execute`, `executeBatch`,
+`executePipeline`, `executeParallel`, …) and `db.query.text`. A call of several statements is named
+`BATCH <target>`, with `db.operation.name: "BATCH"` and `db.operation.batch.size`, as `SqlClient.batch` names its
+span. `withTransaction` has `sql.transaction`, the parent of the spans in it, with a span per control statement:
+`BEGIN`, `SAVEPOINT`, `COMMIT`, `ROLLBACK`. With `Statement.SpanPropagationEnabled`, a call's span is the parent of
+what runs in it. The HTTP and Aurora services make theirs the same way.
 
 ```ts
 import { Effect, Redacted } from 'effect'
@@ -563,4 +613,4 @@ Code written against `SqlClient` moves by swapping one layer:
 | `LISTEN` and `NOTIFY` | `listen` and `notify` | Not available |
 | `interval` columns | An interval object | The Postgres text, such as `'1 day 02:00:00'` |
 | Runtimes | Node, through `pg` | Node, Bun, Deno and Cloudflare Workers, plus Neon, PGlite, Aurora and HTTP entries |
-| Extras | | `query` with Drizzle Postgres's modes, `batch`, `pipeline`, `bulkInsert`, `bulkUpdate`, `copyMany`, `copyFrom`, `copyTo`, `cursor`, and `metrics` on spans |
+| Extras | | `query` with Drizzle Postgres's modes, `batch`, `pipeline`, `parallel` (also statements in object form), `bulkInsert`, `bulkUpdate`, `copyMany`, `copyFrom`, `copyTo`, `cursor`, `stream`, and `metrics` on spans |

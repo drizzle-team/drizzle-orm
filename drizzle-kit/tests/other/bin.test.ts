@@ -45,6 +45,7 @@ test('imports-issues', () => {
 			'env-paths',
 			'@js-temporal/polyfill',
 			'ohm-js',
+			'open-grammar/postgres/query',
 		],
 		entry: 'src/cli/index.ts',
 		logger: true,
@@ -88,7 +89,7 @@ test('check imports api-postgres', () => {
 	const issues = analyzeImports({
 		basePath: '.',
 		localPaths: ['src'],
-		whiteList: ['@js-temporal/polyfill', 'ohm-js'],
+		whiteList: ['@js-temporal/polyfill', 'ohm-js', 'open-grammar/postgres/query'],
 		entry: 'src/ext/api-postgres.ts',
 		logger: true,
 		ignoreTypes: true,
@@ -183,7 +184,7 @@ test('check imports postgres-studio', () => {
 	const issues = analyzeImports({
 		basePath: '.',
 		localPaths: ['src'],
-		whiteList: ['camelcase', 'ohm-js', '@js-temporal/polyfill'],
+		whiteList: ['camelcase', 'ohm-js', '@js-temporal/polyfill', 'open-grammar/postgres/query'],
 		entry: 'src/ext/studio-postgres.ts',
 		logger: true,
 		ignoreTypes: true,
@@ -217,11 +218,30 @@ test('check imports mysql-studio', () => {
 	assert.equal(issues.length, 0);
 });
 
-test('check imports postgres-mover', () => {
+test('check imports clickhouse-studio', () => {
 	const issues = analyzeImports({
 		basePath: '.',
 		localPaths: ['src'],
 		whiteList: ['camelcase', 'ohm-js', '@js-temporal/polyfill'],
+		entry: 'src/ext/studio-clickhouse.ts',
+		logger: true,
+		ignoreTypes: true,
+	}).issues;
+
+	console.log();
+	for (const issue of issues) {
+		console.log(chalk.red(issue.imports.map((it) => it.name).join('\n')));
+		console.log(issue.accessChains.map((it) => chainToString(it)).join('\n'));
+	}
+
+	assert.equal(issues.length, 0);
+});
+
+test('check imports postgres-mover', () => {
+	const issues = analyzeImports({
+		basePath: '.',
+		localPaths: ['src'],
+		whiteList: ['camelcase', 'ohm-js', '@js-temporal/polyfill', 'open-grammar/postgres/query'],
 		entry: 'src/ext/mover-postgres.ts',
 		logger: true,
 		ignoreTypes: true,

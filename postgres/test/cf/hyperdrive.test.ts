@@ -2,7 +2,7 @@
 // `HYPERDRIVE` binding is configured (test/cf/wrangler.jsonc) with a localConnectionString pointing at
 // our local cluster, so Miniflare exposes env.HYPERDRIVE.{host,port,user,password,database} that route
 // to it — the same shape a production Hyperdrive binding has. Requires `bun run test:setup`.
-import { env } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
 import { expect, it } from 'vitest';
 import { connect } from '../../src/cf.ts';
 
@@ -13,6 +13,7 @@ const hd = () =>
 	>).HYPERDRIVE;
 const cfg = () => {
 	const h = hd();
+	if (!h) throw new Error('no HYPERDRIVE binding (test/cf/wrangler.jsonc)');
 	return { host: h.host, port: h.port, user: h.user, password: h.password, database: h.database };
 };
 

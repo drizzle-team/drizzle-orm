@@ -37,7 +37,6 @@ export type PgInsertColumns<
 type AnyConstructor = new(...args: any[]) => any;
 
 /**
- * @internal
  * The builder classes of a runtime, which a {@link PgDatabase}'s methods construct: `PgAsync*` classes resolve as
  * Promises, `PgEffect*` ones run as Effects
  */
@@ -53,8 +52,8 @@ export interface PgDatabaseBuilders {
 }
 
 /**
- * A database of either runtime. it's methods are written once, over the runtime's {@link PgDatabaseBuilders}: each
- * runtime's database narrows their types to it's own builders (`PgAsyncDatabase`, `PgEffectDatabase`)
+ * A database of either runtime. Its methods are written once, over the runtime's {@link PgDatabaseBuilders}: each
+ * runtime's database narrows their types to its own builders (`PgAsyncDatabase`, `PgEffectDatabase`)
  */
 export abstract class PgDatabase<
 	// oxlint-disable-next-line no-unused-vars

@@ -1,3 +1,4 @@
+import { MigrateError } from '~/errors.ts';
 import { fillPlaceholders, type Query } from '~/sql/sql.ts';
 import { type SpanName, tracer } from '~/tracing.ts';
 
@@ -13,12 +14,20 @@ export interface QueryRuntime {
 	 * Used to avoid stalling queries while logger runs
 	 */
 	detach(body: () => unknown): unknown;
-	/** Runs `run` (the driver call); it's failure, thrown or returned, fails with `onError`'s error instead */
+	/** Runs `run` (the driver call); its failure, thrown or returned, fails with `onError`'s error instead */
 	attempt(run: () => unknown, onError: (error: unknown) => unknown): unknown;
 	/** Runs `body` in a tracing span */
 	readonly span?: (name: SpanName, attributes: Record<string, string> | undefined, body: () => unknown) => unknown;
 	/** Error wrapper */
 	queryError(query: string, params: unknown[] | undefined, cause: unknown): unknown;
+}
+
+/** What {@link runProgram} needs on top of {@link QueryRuntime}. Only the migrators run programs */
+export interface ProgramRuntime extends QueryRuntime {
+	/** Like {@link QueryRuntime.chain}, and executes `onFailure` with `first`'s error if `first` fails */
+	match(first: unknown, onSuccess: (value: any) => unknown, onFailure: (error: unknown) => unknown): unknown;
+	/** Fails with `error`, as a failed query does: a rejected Promise, a failed Effect (not a defect), a throw */
+	fail(error: unknown): unknown;
 }
 
 export const tracedSpan: NonNullable<QueryRuntime['span']> = (name, attributes, body) =>
@@ -98,14 +107,47 @@ export function* perform<A>(value: unknown): QueryProgram<A> {
 	return yield value;
 }
 
-/** Runs the program `body` creates on `runtime`, returning what the runtime runs */
-export function runProgram<A>(runtime: QueryRuntime, body: () => QueryProgram<A>): unknown {
+/**
+ * Runs the program of `body` on `runtime`: each query it yields is waited for, then its rows are given back to the
+ * program, or its failure is thrown into it at the `yield`.
+ *
+ * Errors follow the rule of query execution ({@link executePreparedQuery}): what the database or the driver fails with
+ * is expected, what drizzle's own code throws is a bug.
+ * - A failed query is the runtime's failure: `DrizzleQueryError`, a typed `EffectDrizzleQueryError` on Effect. It gets
+ *   into the program only through `match`'s `onFailure`, and the run fails with it when the program doesn't catch it,
+ *   or rethrows it
+ * - A `MigrateError` the program throws is expected on purpose: the run fails with it, typed on Effect
+ * - Anything else the program's code throws (`TypeError`, `JSON.parse`'s `SyntaxError`) is a bug. It is thrown as it
+ *   is: a defect on Effect, like an error of a query builder, of placeholders or of mapping rows
+ *
+ * On the async and sync runtimes all of them end the same way, as a rejection or a throw. Only Effect tells them apart
+ */
+export function runProgram<A>(runtime: ProgramRuntime, body: () => QueryProgram<A>): unknown {
 	return runtime.suspend(() => {
 		const program = body();
-		const step = (input?: unknown): unknown => {
-			const next = program.next(input);
-			return next.done ? next.value : runtime.chain(next.value, step);
+		// Failures of the yielded queries, thrown into the program: to recognize one when it comes back out of it
+		const failures = new Set<unknown>();
+
+		const step = (resume: () => IteratorResult<unknown, A>): unknown => {
+			let next: IteratorResult<unknown, A>;
+			try {
+				next = resume();
+			} catch (error) {
+				// Thrown out of the program's code: a query failure it didn't catch or rethrew (in `failures`), its
+				// `MigrateError`, or a bug, which never went through `match` and so isn't in `failures`
+				if (failures.has(error) || error instanceof MigrateError) return runtime.fail(error);
+				throw error;
+			}
+			if (next.done) return next.value;
+
+			// Only the yielded query's failure gets to `onFailure`, and on Effect only a typed one: `matchEffect` passes a
+			// defect by. It is thrown into the program, where a `try`/`catch` around its `yield*` sees it
+			return runtime.match(next.value, (value) => step(() => program.next(value)), (error) => {
+				failures.add(error);
+				return step(() => program.throw(error));
+			});
 		};
-		return step();
+
+		return step(() => program.next());
 	});
 }

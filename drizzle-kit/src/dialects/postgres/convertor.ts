@@ -21,7 +21,7 @@ export const convertor = <
 };
 
 const createSchemaConvertor = convertor('create_schema', (st) => {
-	return `CREATE SCHEMA "${st.name}";\n`;
+	return `CREATE SCHEMA${st.ifNotExists ? ' IF NOT EXISTS' : ''} "${st.name}";\n`;
 });
 
 const dropSchemaConvertor = convertor('drop_schema', (st) => {
@@ -252,7 +252,7 @@ const moveTableConvertor = convertor('move_table', (st) => {
 });
 
 const addColumnConvertor = convertor('add_column', (st) => {
-	const { schema, table, name, identity, generated } = st.column;
+	const { schema, table, name, identity } = st.column;
 	const column = st.column;
 
 	const primaryKeyStatement = st.isPK ? ' PRIMARY KEY' : '';
@@ -274,7 +274,7 @@ const addColumnConvertor = convertor('add_column', (st) => {
 
 	const isSerial = isSerialType(column.type);
 
-	const notNullStatement = column.notNull && !identity && !generated && !isSerial && !st.isCompositePK
+	const notNullStatement = column.notNull && !identity && !isSerial && !st.isCompositePK
 		? ' NOT NULL'
 		: '';
 
@@ -344,8 +344,8 @@ const recreateIndexConvertor = convertor('recreate_index', (st) => {
 	// AlterTableAlterColumnAlterGeneratedConvertor
 
 	const res: string[] = [];
-	res.push(dropIndexConvertor.convert({ index: st.index }) as string);
-	res.push(createIndexConvertor.convert({ index: st.index }) as string);
+	res.push(dropIndexConvertor.convert({ index: st.index, concurrently: st.concurrently }) as string);
+	res.push(createIndexConvertor.convert({ index: st.index, concurrently: st.concurrently }) as string);
 
 	return res;
 });
@@ -546,7 +546,8 @@ const createIndexConvertor = convertor('create_index', (st) => {
 	const withClause = w ? ` WITH (${w})` : '';
 	const whereClause = where ? ` WHERE ${where}` : '';
 	const using = method !== defaults.index.method ? ` USING ${method}` : '';
-	return `CREATE ${indexPart} "${name}" ON ${key}${using} (${value})${withClause}${whereClause};`;
+	const concurrently = st.concurrently ? 'CONCURRENTLY ' : '';
+	return `CREATE ${indexPart} ${concurrently}"${name}" ON ${key}${using} (${value})${withClause}${whereClause};`;
 });
 
 const dropIndexConvertor = convertor('drop_index', (st) => {
@@ -555,8 +556,9 @@ const dropIndexConvertor = convertor('drop_index', (st) => {
 	const key = schema !== 'public'
 		? `"${schema}".`
 		: '';
+	const concurrently = st.concurrently ? 'CONCURRENTLY ' : '';
 
-	return `DROP INDEX ${key}"${st.index.name}";`;
+	return `DROP INDEX ${concurrently}${key}"${st.index.name}";`;
 });
 
 const renameIndexConvertor = convertor('rename_index', (st) => {

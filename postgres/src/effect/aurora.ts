@@ -3,3 +3,4 @@
 import * as DrizzleAuroraClient from './DrizzleAuroraClient.ts';
 
 export { DrizzleAuroraClient };
+export * from '../api-shared.ts';

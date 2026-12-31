@@ -1,4 +1,4 @@
-import { DrizzlePostgresHttpClient as Client } from '#postgres/effect/neon-http';
+import { DrizzlePostgresNeonHttpClient as Client } from '#postgres/effect/neon-http';
 import * as Effect from 'effect/Effect';
 import type { SqlError } from 'effect/sql/SqlError';
 import type { BatchItem, BatchResponse } from '~/batch.ts';
@@ -8,15 +8,16 @@ import { EffectLogger } from '~/effect-core/index.ts';
 import { entityKind } from '~/entity.ts';
 import { PgDialect } from '~/pg-core/dialect.ts';
 import { PgEffectDatabase } from '~/pg-core/effect/db.ts';
-import type { EffectDrizzlePgConfig } from '~/pg-core/effect/utils.ts';
+import type { PgEffectTransaction } from '~/pg-core/effect/session.ts';
+import type { PgTransactionConfig } from '~/pg-core/session.ts';
+import type { EffectDrizzlePostgresConfig } from '~/postgres/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
-import { wrongKind } from '../http/session.ts';
 import { postgresCodecs } from './codecs.ts';
 import {
 	type EffectPostgresHttpBatchOptions,
 	type EffectPostgresHttpQueryEffectHKT,
 	type EffectPostgresHttpQueryResultHKT,
+	type EffectPostgresHttpSessionOptions,
 	type EffectPostgresHttpSettledResponse,
 	EffectPostgresNeonHttpSession,
 } from './session.ts';
@@ -31,10 +32,35 @@ export class EffectPostgresNeonHttpDatabase<TRelations extends AnyRelations = Em
 	/** @internal */
 	declare session: EffectPostgresNeonHttpSession<TRelations>;
 
+	$withAuth(
+		token: NonNullable<EffectPostgresHttpSessionOptions['authToken']>,
+	): Omit<this, '$withAuth'> {
+		const session = new EffectPostgresNeonHttpSession(this.session.client, this.dialect, this._.relations, {
+			...this.session.options,
+			authToken: token,
+		});
+
+		return new EffectPostgresNeonHttpDatabase(this.dialect, session, this._.relations) as any;
+	}
+
+	/**
+	 * Not supported: HTTP holds no session, so there are no interactive transactions. The Effect dies with a defect
+	 * and runs nothing. Use `db.batch(...)` for an atomic set of statements, or a wire-protocol driver
+	 * (`drizzle-orm/postgres/effect`) for interactive transactions.
+	 */
+	override transaction<A, E, R>(
+		transaction: (
+			tx: PgEffectTransaction<EffectPostgresHttpQueryEffectHKT, EffectPostgresHttpQueryResultHKT, TRelations>,
+		) => Effect.Effect<A, E, R>,
+		config?: PgTransactionConfig,
+	): Effect.Effect<A, E | SqlError, R> {
+		return super.transaction(transaction, config);
+	}
+
 	/**
 	 * Runs the queries in one transaction, in a single request
 	 *
-	 * A failing query fails the batch with it's `EffectDrizzleQueryError` and rolls back the entire batch
+	 * A failing query fails the batch with its `EffectDrizzleQueryError` and rolls back the entire batch
 	 */
 	batch<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -46,9 +72,9 @@ export class EffectPostgresNeonHttpDatabase<TRelations extends AnyRelations = Em
 	// No `pipeline`: Neon's multi-statement endpoint always wraps the set in a transaction (that is `batch`)
 
 	/**
-	 * Runs the queries concurrently, each as it's own request, without a transaction
+	 * Runs the queries concurrently, each as its own request, without a transaction
 	 *
-	 * Never fails because of a failing query: each gives it's own `Result`
+	 * Never fails because of a failing query: each gives its own `Result`
 	 */
 	parallel<U extends BatchItem<'pg'>, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -60,7 +86,7 @@ export class EffectPostgresNeonHttpDatabase<TRelations extends AnyRelations = Em
 /**
  * Creates an EffectPostgresNeonHttpDatabase instance on top of Drizzle Postgres over Neon's SQL-over-HTTP endpoint.
  *
- * Requires `DrizzlePostgresHttpClient` (a Neon HTTP one), and `EffectLogger` services to be provided.
+ * Requires `DrizzlePostgresNeonHttpClient`, and `EffectLogger` services to be provided.
  * Use `DefaultServices` to provide the default (no-op) logger implementation.
  *
  * HTTP holds no session: there are no interactive transactions (`db.transaction` dies), use `db.batch` for an atomic
@@ -72,22 +98,20 @@ export class EffectPostgresNeonHttpDatabase<TRelations extends AnyRelations = Em
  *
  * const db = yield* PostgresNeonHttpDrizzle.make({ relations }).pipe(
  *   Effect.provide(PostgresNeonHttpDrizzle.DefaultServices),
- *   Effect.provide(PostgresNeonHttpDrizzle.DrizzlePostgresHttpClient.layer({ url: Redacted.make(process.env.DATABASE_URL!) })),
+ *   Effect.provide(PostgresNeonHttpDrizzle.DrizzlePostgresNeonHttpClient.layer({ url: Redacted.make(process.env.DATABASE_URL!) })),
  * );
  * ```
  */
 export const make = Effect.fn('PostgresNeonHttpDrizzle.make')(
 	function*<
 		TRelations extends AnyRelations = EmptyRelations,
-	>(config: EffectDrizzlePgConfig<TRelations> = {}) {
-		const client = yield* Client.DrizzlePostgresHttpClient;
-		if (client.kind !== 'neon') return yield* Effect.die(new Error(wrongKind('neon', client.kind)));
+	>(config: EffectDrizzlePostgresConfig<TRelations> = {}) {
+		const client = yield* Client.DrizzlePostgresNeonHttpClient;
 		const logger = yield* EffectLogger;
 
 		const codecs = config.codecs ?? postgresCodecs;
 		const dialect = new PgDialect({
 			codecs,
-			useJitMappers: jitCompatCheck(config.jit),
 			shapeGenerator: createShapeGenerator(codecs),
 		});
 
@@ -109,4 +133,4 @@ export const make = Effect.fn('PostgresNeonHttpDrizzle.make')(
  */
 export const makeWithDefaults = <
 	TRelations extends AnyRelations = EmptyRelations,
->(config: EffectDrizzlePgConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));
+>(config: EffectDrizzlePostgresConfig<TRelations> = {}) => make(config).pipe(Effect.provide(DefaultServices));

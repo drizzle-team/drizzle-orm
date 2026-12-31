@@ -1,13 +1,13 @@
 {
 	"name": "eslint-plugin-drizzle",
-	"version": "1.0.0-rc.6",
+	"version": "1.0.0-rc.7",
 	"description": "Eslint plugin for drizzle users to avoid common pitfalls",
 	"main": "src/index.js",
 	"scripts": {
 		"test": "vitest run",
 		"build:artifact": "pnpm run build",
 		"build": "tsc -b && pnpm cpy readme.md dist/",
-		"pack": "(cd dist && npm pack --pack-destination ..) && rm -f package.tgz && mv *.tgz package.tgz",
+		"pack": "node ../scripts/pack.mjs dist",
 		"pack:artifact": "pnpm run pack",
 		"publish": "npm publish package.tgz"
 	},
@@ -24,13 +24,13 @@
 	},
 	"license": "Apache-2.0",
 	"devDependencies": {
-		"@types/node": "^20.10.1",
+		"@types/node": "catalog:",
 		"@typescript-eslint/parser": "^6.10.0",
 		"@typescript-eslint/rule-tester": "^6.10.0",
 		"@typescript-eslint/utils": "^6.10.0",
 		"cpy-cli": "^5.0.0",
 		"eslint": "^8.53.0",
-		"typescript": "6.0.3"
+		"typescript": "catalog:"
 	},
 	"peerDependencies": {
 		"eslint": ">=8.0.0"

@@ -1,5 +1,5 @@
 import { type BatchMetrics, createPool as createPostgresPool } from '@drizzle-team/postgres';
-import { assert, expect, expectTypeOf } from '@effect/vitest';
+import { assert, describe, expect, expectTypeOf, it } from '@effect/vitest';
 import {
 	defineRelations,
 	eq,
@@ -34,6 +34,8 @@ import * as Redacted from 'effect/Redacted';
 import * as Result from 'effect/Result';
 import { SqlError } from 'effect/sql/SqlError';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import * as PostgresDrizzleRc6 from 'ormRc6/postgres/effect';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/effect/migrator';
 import { Client as PgPeerClient } from 'pg';
 import { randomString } from '~/utils';
 import {
@@ -49,7 +51,9 @@ import {
 	boundsRelations,
 	boundsSchema,
 } from './all-types';
+import { dropProxy } from './drop-proxy';
 import { DB, push, runCommonEffectPgTests } from './effect-common';
+import { effectMigratorTests } from './migrator-effect';
 import { relations } from './relations';
 import { usersMigratorTable } from './schema';
 
@@ -58,7 +62,7 @@ const connectionStr = Redacted.make(
 );
 const ClientLive = DrizzlePostgresClient.layer({ url: connectionStr });
 
-/** A db on a client of it's own that decodes temporal values as text, with one connection so session settings stick */
+/** A db on a client of its own that decodes temporal values as text, with one connection so session settings stick */
 const withStringTemporalDB = <A, E>(f: (db: PostgresDrizzle.EffectPostgresDatabase) => Effect.Effect<A, E>) =>
 	Effect.flatMap(PostgresDrizzle.makeWithDefaults(), f).pipe(
 		Effect.provide(DrizzlePostgresClient.layer({ url: connectionStr, temporal: 'string', maxConnections: 1 })),
@@ -86,14 +90,19 @@ const createDB = <
 >(
 	schema: TSchema,
 	relations: (helpers: RelationsBuilder<TTables>) => TConfig,
-	useJitMappers?: boolean,
 ) =>
-	PostgresDrizzle.make({ relations: defineRelations(schema, relations), jit: useJitMappers }).pipe(
+	PostgresDrizzle.make({ relations: defineRelations(schema, relations) }).pipe(
 		Effect.provide(PostgresDrizzle.DefaultServices),
 	);
 
 const TestLive = Layer.merge(ClientLive, DBLive.pipe(Layer.provide(ClientLive)));
 const usedSchema = 'effect_drizzle_postgres_test';
+
+// drizzle-orm 0.45 has no `postgres/effect`. rc.6 runs on the layer's own `DrizzlePostgresClient`
+effectMigratorTests(TestLive, {
+	migrate,
+	migrateV1: (config) => PostgresDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
+});
 
 const bulkUsers = pgSchema(usedSchema).table('bulk_users', {
 	id: integer().primaryKey(),
@@ -109,7 +118,34 @@ runCommonEffectPgTests({
 	createDB,
 	usedSchema,
 	// The driver decodes values through the shape, so raw rows without one do not match the codec normalization.
-	skipTests: ['all types ~codecs~'],
+	skipTests: [
+		'all types ~codecs~',
+		// Rows are mapped by driver-side shapes, drivers have no `jit` option
+		'Mappers: - correct mappers enabled',
+		"No nullification on non-joined table's all-null object - Jit mappers",
+		'Cross-table group never nullified - Jit mappers',
+		'SQL field groups are never nullified - Jit mappers',
+		'Nullify all-null group from from nullable join - Jit mappers',
+		"Don't disregard added SQL field during join nullification - Jit mappers",
+		'Mappers: deep nullification - Jit mappers',
+		'Mappers: simple select - no rows - Jit mappers',
+		'Mappers: select - nothing to decode - text - Jit mappers',
+		'Mappers: select - nothing to decode - null - Jit mappers',
+		'Mappers: insert returning all + select + update returning + delete returning - Jit mappers',
+		'Mappers: select complex selections - Jit mappers',
+		'Mappers: relational - Jit mappers',
+		'Mappers - JsonObject: field kinds - Jit mappers',
+		'Mappers - JsonObject: join nullability - Jit mappers',
+		'Mappers - JsonObject: automatic selection - Jit mappers',
+		'Mappers: SQL fields of joined subquery are nullable with it - Jit mappers',
+		'Mappers: nullability of nested selections - Jit mappers',
+		'Mappers - JsonObject: selection from subquery - Jit mappers',
+		'Mappers - JsonObject: selection from $with subquery - Jit mappers',
+		'Mappers - JsonObject: joined subquery - Jit mappers',
+		'Mappers - JsonArray: field kinds - Jit mappers',
+		'Mappers - JsonArray: subqueries - Jit mappers',
+		'Column as decoder applies codecs - Jit mappers',
+	],
 	addTests: (it) => {
 		it.effect('raw db.execute returns the Drizzle Postgres result', () =>
 			Effect.gen(function*() {
@@ -384,7 +420,7 @@ runCommonEffectPgTests({
 					return result.success[0]!.pid;
 				};
 
-				// pipeline keeps it's statements on one connection, parallel gives each a connection of it's own
+				// pipeline keeps its statements on one connection, parallel gives each a connection of its own
 				const piped = yield* db.pipeline([pid(), pid(), pid(), pid()]);
 				expect(new Set(piped.map(pidOf)).size).toBe(1);
 				const fanned = yield* db.parallel([pid(), pid(), pid(), pid()]);
@@ -415,28 +451,77 @@ runCommonEffectPgTests({
 				]);
 			}));
 
-		it.effect('parallel inside a transaction runs on the transaction', () =>
+		// https://github.com/drizzle-team/drizzle-orm/issues/6709
+		it.effect('batch inside a transaction runs in a savepoint: a failure rolls back only the batch', () =>
 			Effect.gen(function*() {
 				const db = yield* PostgresDrizzle.makeWithDefaults();
 				yield* createBulkUsers(db);
 
-				const rolledBack = yield* Effect.result(db.transaction((tx) =>
+				yield* db.transaction((tx) =>
 					Effect.gen(function*() {
 						yield* tx.insert(bulkUsers).values({ id: 1, name: 'John' });
-						const [rows, inserted] = yield* db.parallel([
-							db.select({ id: bulkUsers.id }).from(bulkUsers),
-							db.insert(bulkUsers).values({ id: 2, name: 'Jane' }).returning({ id: bulkUsers.id }),
+						const [inserted, selected] = yield* tx.batch([
+							tx.insert(bulkUsers).values({ id: 2, name: 'Jane' }).returning({ id: bulkUsers.id }),
+							tx.select({ id: bulkUsers.id }).from(bulkUsers).orderBy(bulkUsers.id),
 						]);
-						// sees the transaction's uncommitted row
-						expect(rows).toStrictEqual(Result.succeed([{ id: 1 }]));
-						expect(inserted).toStrictEqual(Result.succeed([{ id: 2 }]));
-						return yield* tx.rollback();
-					})
-				));
-				assert(Result.isFailure(rolledBack));
+						expectTypeOf(selected).toEqualTypeOf<{ id: number }[]>();
+						expect(inserted).toStrictEqual([{ id: 2 }]);
+						expect(selected).toStrictEqual([{ id: 1 }, { id: 2 }]);
 
-				// rolled back with the transaction
-				expect(yield* db.select({ id: bulkUsers.id }).from(bulkUsers)).toStrictEqual([]);
+						// db.batch runs on the transaction too
+						const failing = db.insert(bulkUsers).values({ id: 1, name: 'Duplicate' });
+						const error = yield* Effect.flip(db.batch([
+							db.insert(bulkUsers).values({ id: 3, name: 'Doomed' }),
+							failing,
+							// runs in the aborted savepoint and fails too - must not be the one reported
+							db.select().from(bulkUsers),
+						]));
+						assert(Predicate.isTagged(error, 'EffectDrizzleQueryError'));
+						expect(error.query).toBe(failing.toSQL().sql);
+
+						// the transaction goes on
+						yield* tx.insert(bulkUsers).values({ id: 4, name: 'After' });
+					})
+				);
+				expect(yield* db.select({ id: bulkUsers.id }).from(bulkUsers).orderBy(bulkUsers.id)).toStrictEqual([
+					{ id: 1 },
+					{ id: 2 },
+					{ id: 4 },
+				]);
+			}));
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/6709
+		it.effect('batch inside a transaction takes no options', () =>
+			Effect.gen(function*() {
+				const db = yield* PostgresDrizzle.makeWithDefaults();
+				yield* createBulkUsers(db);
+
+				const exit = yield* Effect.exit(
+					db.transaction(() => db.batch([db.select().from(bulkUsers)], { isolation: 'serializable' })),
+				);
+				assert(Exit.isFailure(exit));
+				expect(Cause.hasDies(exit.cause)).toBe(true);
+				expect(String(Cause.squash(exit.cause))).toContain('`batch` inside a transaction runs in a savepoint');
+			}));
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/6709
+		it.effect('pipeline and parallel inside a transaction die: their queries need connections of their own', () =>
+			Effect.gen(function*() {
+				const db = yield* PostgresDrizzle.makeWithDefaults();
+				yield* createBulkUsers(db);
+
+				for (const method of ['pipeline', 'parallel'] as const) {
+					const exit = yield* Effect.exit(db.transaction((tx) => {
+						expect(method in tx).toBe(false);
+						return db[method]([db.select().from(bulkUsers)]);
+					}));
+					assert(Exit.isFailure(exit));
+					expect(Cause.hasDies(exit.cause)).toBe(true);
+					expect(String(Cause.squash(exit.cause))).toContain(
+						`\`${method}\``,
+					);
+					expect(String(Cause.squash(exit.cause))).toContain('is not available in transactions');
+				}
 			}));
 
 		// The Effect form of common-prepared-names.ts. In a transaction, so the statements and the
@@ -1122,4 +1207,71 @@ runCommonEffectPgTests({
 				rmSync(migrationDir, { recursive: true });
 			}));
 	},
+});
+
+// https://github.com/drizzle-team/drizzle-orm/issues/6709
+describe('failed rollbacks', () => {
+	// A ROLLBACK that fails is not swallowed. As in @effect/sql-pg, it is a defect, and the failure that ended the
+	// transaction is one next to it
+	const failedRollback = async (
+		pattern: RegExp,
+		run: (db: PostgresDrizzle.EffectPostgresDatabase) => Effect.Effect<unknown, unknown>,
+	) => {
+		const proxy = await dropProxy(Redacted.value(connectionStr), pattern);
+		try {
+			const exit = await Effect.runPromiseExit(
+				Effect.flatMap(PostgresDrizzle.makeWithDefaults(), run).pipe(
+					Effect.provide(DrizzlePostgresClient.layer({ url: Redacted.make(proxy.url), reconnect: false })),
+				),
+			);
+			return { exit, dropped: proxy.dropped };
+		} finally {
+			await proxy.close();
+		}
+	};
+	const reasonsOf = (exit: Exit.Exit<unknown, unknown>) => {
+		if (Exit.isSuccess(exit)) throw new Error('expected the transaction to fail');
+		const [failure, defect] = exit.cause.reasons.filter(Cause.isDieReason).map((r) => r.defect);
+		return { failure, defect: defect as SqlError | undefined };
+	};
+
+	it('a failed ROLLBACK is a defect next to the failure that ended the transaction', async () => {
+		const { exit, dropped } = await failedRollback(
+			/rollback/i,
+			(db) => db.transaction((tx) => Effect.andThen(tx.execute(sql`select 1`), Effect.fail('boom' as const))),
+		);
+		const { failure, defect } = reasonsOf(exit);
+		expect(dropped).toBe(1);
+		expect(failure).toBe('boom');
+		expect(defect).toBeInstanceOf(SqlError);
+		expect(defect?.reason._tag).toBe('ConnectionError');
+		expect(defect?.reason.operation).toBe('rollback');
+	});
+
+	it("a failed ROLLBACK TO SAVEPOINT is a defect next to the nested transaction's failure", async () => {
+		const { exit } = await failedRollback(
+			/rollback to savepoint/i,
+			(db) =>
+				db.transaction((tx) =>
+					Effect.flatMap(
+						Effect.exit(tx.transaction(() => Effect.fail('inner' as const))),
+						(inner) => Exit.isFailure(inner) ? Effect.failCause(inner.cause) : Effect.void,
+					)
+				),
+		);
+		const { failure, defect } = reasonsOf(exit);
+		expect(failure).toBe('inner');
+		expect(defect?.reason.operation).toBe('rollback');
+	});
+
+	it('a ROLLBACK that succeeds adds nothing to the failure', async () => {
+		const exit = await Effect.runPromiseExit(
+			Effect.flatMap(
+				PostgresDrizzle.makeWithDefaults(),
+				(db) => db.transaction((tx) => Effect.andThen(tx.execute(sql`select 1`), Effect.fail('boom' as const))),
+			).pipe(Effect.provide(ClientLive)),
+		);
+		if (Exit.isSuccess(exit)) throw new Error('expected the transaction to fail');
+		expect(exit.cause.reasons.map((r) => r._tag)).toEqual(['Fail']);
+	});
 });

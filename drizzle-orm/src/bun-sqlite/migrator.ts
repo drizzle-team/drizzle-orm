@@ -1,11 +1,11 @@
 import type {
 	MigrationConfig,
 	MigrationFromJournalConfig,
-	MigrationMeta,
 	MigrationsJournal,
 	MigratorInitFailResponse,
 } from '~/migrator.ts';
 import { readMigrationFiles } from '~/migrator.ts';
+import type { MigrationMeta } from '~/migrator.utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { migrateSync } from '~/sqlite-core/async/session.ts';
 import type { SQLiteBunDatabase } from './driver.ts';

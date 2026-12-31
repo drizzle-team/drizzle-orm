@@ -29,6 +29,7 @@ import {
 	varchar,
 } from 'drizzle-orm/cockroach-core';
 import { expect, expectTypeOf } from 'vitest';
+import { assertJsonNodes } from '~/json-nodes';
 
 export const makeAllTypes = <TTable extends string, TEnum extends string>(tableName: TTable, enumName: TEnum) => {
 	const en = cockroachEnum(enumName, ['enVal1', 'enVal2']);
@@ -63,6 +64,8 @@ const makeAllTypesTable = <TTable extends string>(
 		smallint: smallint('smallint').notNull(),
 		string: string('string').notNull(),
 		text: text('text').notNull(),
+		textbom: text('textbom').notNull(),
+		textutf8: text('textutf8').notNull(),
 		time: time('time').notNull(),
 		timestamp: timestamp('timestamp', { mode: 'date' }).notNull(),
 		timestampTz: timestamp('timestampTz', { mode: 'date', withTimezone: true }).notNull(),
@@ -92,6 +95,7 @@ const makeAllTypesTable = <TTable extends string>(
 		arrsmallint: smallint('arrsmallint').array().notNull(),
 		arrstring: string('arrstring').array().notNull(),
 		arrtext: text('arrtext').array().notNull(),
+		arrtextbom: text('arrtextbom').array().notNull(),
 		arrtime: time('arrtime').array().notNull(),
 		arrtimestamp: timestamp('arrtimestamp', { mode: 'date' }).array().notNull(),
 		arrtimestampTz: timestamp('arrtimestampTz', { mode: 'date', withTimezone: true }).array().notNull(),
@@ -138,6 +142,8 @@ export type AllTypes = {
 	smallint: number;
 	string: string;
 	text: string;
+	textbom: string;
+	textutf8: string;
 	time: string;
 	timestamp: Date;
 	timestampTz: Date;
@@ -167,6 +173,7 @@ export type AllTypes = {
 	arrsmallint: number[];
 	arrstring: string[];
 	arrtext: string[];
+	arrtextbom: string[];
 	arrtime: string[];
 	arrtimestamp: Date[];
 	arrtimestampTz: Date[];
@@ -200,6 +207,8 @@ export const allTypesData: AllTypes = {
 	smallint: 15,
 	string: 'TEXT STRING',
 	text: 'TEXT STRING',
+	textbom: '\uFEFFTEXT STRING',
+	textutf8: 'Zürich — 東京 🎉, inner \uFEFF BOM',
 	time: '13:59:28',
 	timestamp: new Date('2025-03-12T01:32:41.623Z'),
 	timestampTz: new Date('2025-03-12T01:32:41.623Z'),
@@ -229,6 +238,7 @@ export const allTypesData: AllTypes = {
 	arrsmallint: [10, 10],
 	arrstring: ['TEXT STRING', 'TEXT STRING1'],
 	arrtext: ['TEXT STRING', 'TEXT STRING'],
+	arrtextbom: ['\uFEFFTEXT STRING', 'Zürich — 東京 🎉, inner \uFEFF BOM'],
 	arrtime: ['13:59:28', '13:59:28'],
 	arrtimestamp: [new Date('2025-03-12T01:32:41.623Z'), new Date('2025-03-12T01:32:41.623Z')],
 	arrtimestampTz: [new Date('2025-03-12T01:32:41.623Z'), new Date('2025-03-12T01:32:41.623Z')],
@@ -262,6 +272,7 @@ export async function assertAllTypesEmptyArrays(
 			...allTypesEmptyArraysData,
 			self: [allTypesEmptyArraysData],
 		});
+		await assertJsonNodes(db, allTypesTable, [allTypesEmptyArraysData]);
 	}
 }
 
@@ -726,6 +737,14 @@ export async function assertAllTypesBounds(
 			expect(
 				await run((<any> db).query.boundsTable.findMany({ orderBy: { id: 'asc' }, with: { self: true } })),
 			).toStrictEqual(boundsData.map((row) => ({ ...row, self: [row] })));
+			const objects = db.select({
+				object: sql.jsonObject(boundsTable),
+				nested: sql.jsonObject({ object: sql.jsonObject(boundsTable) }),
+			}).from(boundsTable);
+			expectTypeOf<(typeof objects)['_']['result']>().toEqualTypeOf<
+				{ object: BoundsRow; nested: { object: BoundsRow } }[]
+			>();
+			await assertJsonNodes(db, boundsTable, boundsData, { run });
 		}
 	} finally {
 		await run(db.execute(sql.raw(dropBounds())));
@@ -966,6 +985,14 @@ export async function assertAllTypesTemporalBounds(
 			expect(
 				await run((<any> db).query.temporalBoundsTable.findMany({ orderBy: { id: 'asc' }, with: { self: true } })),
 			).toStrictEqual(temporalBoundsData.map((row) => ({ ...row, self: [row] })));
+			const objects = db.select({
+				object: sql.jsonObject(temporalBoundsTable),
+				nested: sql.jsonObject({ object: sql.jsonObject(temporalBoundsTable) }),
+			}).from(temporalBoundsTable);
+			expectTypeOf<(typeof objects)['_']['result']>().toEqualTypeOf<
+				{ object: TemporalBoundsRow; nested: { object: TemporalBoundsRow } }[]
+			>();
+			await assertJsonNodes(db, temporalBoundsTable, temporalBoundsData, { run });
 		}
 	} finally {
 		await run(db.execute(sql.raw(dropTemporalBounds())));
@@ -1033,6 +1060,7 @@ export async function assertAllTypesTemporalBoundsInSessions(
 						}),
 						label,
 					).toStrictEqual(expected.map((row) => ({ ...row, self: [row] })));
+					await assertJsonNodes(tx, table, expected, { columns: Object.keys(columns), label });
 				}
 			});
 		}
@@ -1250,6 +1278,14 @@ export async function assertAllTypesNullArrayElements(
 			expect(
 				await run((<any> db).query.nullElementsTable.findMany({ orderBy: { id: 'asc' }, with: { self: true } })),
 			).toStrictEqual(nullElementsData.map((row) => ({ ...row, self: [row] })));
+			const objects = db.select({
+				object: sql.jsonObject(nullElementsTable),
+				nested: sql.jsonObject({ object: sql.jsonObject(nullElementsTable) }),
+			}).from(nullElementsTable);
+			expectTypeOf<(typeof objects)['_']['result']>().toEqualTypeOf<
+				{ object: NullElementsRow; nested: { object: NullElementsRow } }[]
+			>();
+			await assertJsonNodes(db, nullElementsTable, nullElementsData, { run });
 		}
 	} finally {
 		await drop();
@@ -1356,6 +1392,21 @@ and array_position(${customNullElementsTable.taggedJson}, null) is not null`).or
 				),
 			).toStrictEqual(customNullElementsData.map((row) => ({ ...row, self: [row] })));
 			expect(taggedFromJsonCalls).toStrictEqual(2);
+
+			const objects = db.select({
+				object: sql.jsonObject(customNullElementsTable),
+				nested: sql.jsonObject({ object: sql.jsonObject(customNullElementsTable) }),
+			}).from(customNullElementsTable).orderBy(customNullElementsTable.id);
+			expectTypeOf<(typeof objects)['_']['result']>().toEqualTypeOf<
+				{ object: CustomNullElementsRow; nested: { object: CustomNullElementsRow } }[]
+			>();
+			taggedFromJsonCalls = 0;
+			expect(await run(objects)).toStrictEqual(
+				customNullElementsData.map((row) => ({ object: row, nested: { object: row } })),
+			);
+			// Once per row of each object: JSON values are decoded with `fromJson`, not `fromDriver`
+			expect(taggedFromJsonCalls).toStrictEqual(4);
+			await assertJsonNodes(db, customNullElementsTable, customNullElementsData, { run });
 		}
 	} finally {
 		await run(db.execute(sql.raw(dropCustomNullElements())));

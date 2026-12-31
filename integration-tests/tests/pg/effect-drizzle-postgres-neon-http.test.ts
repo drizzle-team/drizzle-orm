@@ -2,6 +2,7 @@ import { createProvider } from '@drizzle/test-utils';
 import { assert, expect, expectTypeOf, it } from '@effect/vitest';
 import {
 	defineRelations,
+	eq,
 	type ExtractTablesFromSchema,
 	inArray,
 	type RelationsBuilder,
@@ -10,18 +11,23 @@ import {
 	sql,
 } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
-import { integer, pgTable, serial, text } from 'drizzle-orm/pg-core';
-import { DrizzlePostgresHttpClient } from 'drizzle-orm/postgres/client/effect/neon-http';
-import * as PostgresHttpDrizzle from 'drizzle-orm/postgres/effect/http';
+import { integer, pgMaterializedView, pgTable, serial, text } from 'drizzle-orm/pg-core';
+import { DrizzlePostgresNeonHttpClient } from 'drizzle-orm/postgres/client/effect/neon-http';
 import * as PostgresNeonHttpDrizzle from 'drizzle-orm/postgres/effect/neon-http';
 import { migrate } from 'drizzle-orm/postgres/effect/neon-http/migrator';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
+import * as Layer from 'effect/Layer';
 import * as Predicate from 'effect/Predicate';
+import * as Reactivity from 'effect/reactivity/Reactivity';
 import * as Result from 'effect/Result';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import { beforeAll, describe } from 'vitest';
+import { DrizzlePostgresHttpClient as DrizzlePostgresHttpClientRc6 } from 'ormRc6/postgres/client/effect/neon-http';
+import { NeonHttpClient as NeonHttpClientRc6 } from 'ormRc6/postgres/client/neon-http';
+import * as PostgresNeonHttpDrizzleRc6 from 'ormRc6/postgres/effect/neon-http';
+import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/effect/neon-http/migrator';
+import { beforeAll, describe, vi } from 'vitest';
 import {
 	allTypesData,
 	allTypesEnum,
@@ -42,11 +48,12 @@ import {
 	runCommonEffectPgTests,
 } from './effect-common';
 import { neonPoolDatabases, preparePostgresNeonHttpClient } from './instrumentation';
+import { effectMigratorTests } from './migrator-effect';
 import { usersMigratorTable } from './schema';
 
 /**
  * The databases the tests take turns on, one test at a time each: `db10`-`db14` of `provideForNetlifyDb` (their
- * per-driver counterparts on the local proxy), five slots like every other Neon suite's. `test:neon` runs it's suites
+ * per-driver counterparts on the local proxy), five slots like every other Neon suite's. `test:neon` runs its suites
  * one file at a time and this file after `netlify-db.test.ts`, so no other suite uses them meanwhile
  */
 const DATABASES = neonPoolDatabases(['db10', 'db11', 'db12', 'db13', 'db14'], process.env['NEON_CONNECTION_STRING']);
@@ -65,7 +72,7 @@ const relations = defineRelations({ usersTable, postsTable }, (r) => ({
 	usersTable: { posts: r.many.postsTable() },
 	postsTable: { owner: r.one.usersTable({ from: r.postsTable.ownerId, to: r.usersTable.id }) },
 }));
-/** A post whose owner does not exist: fails it's foreign key */
+/** A post whose owner does not exist: fails its foreign key */
 const orphanPost = { id: 1, content: 'orphan', ownerId: 9999 };
 
 const createDB = <
@@ -75,8 +82,7 @@ const createDB = <
 >(
 	schema: TSchema,
 	relationsOf: (helpers: RelationsBuilder<TTables>) => TConfig,
-	useJitMappers?: boolean,
-) => PostgresNeonHttpDrizzle.makeWithDefaults({ relations: defineRelations(schema, relationsOf), jit: useJitMappers });
+) => PostgresNeonHttpDrizzle.makeWithDefaults({ relations: defineRelations(schema, relationsOf) });
 
 /** The messages along an error's `reason` / `cause` chain */
 const errorMessages = (error: unknown): string => {
@@ -117,7 +123,9 @@ interface Database {
 	readonly db: PostgresNeonHttpDrizzle.EffectPostgresNeonHttpDatabase<typeof relations>;
 	/** The database with the relations of the common suite */
 	readonly commonDb: PostgresNeonHttpDrizzle.EffectPostgresNeonHttpDatabase<typeof commonRelations>;
-	readonly client: DrizzlePostgresHttpClient.DrizzlePostgresHttpClient;
+	readonly client: Context.Service.Shape<typeof DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient>;
+	/** The settings of the database's async client, for rc.6's own client */
+	readonly config: ConstructorParameters<typeof NeonHttpClientRc6>[0];
 }
 
 /** The databases, each prepared like `provideForPostgresNeonHttp`'s (schemas reset), handed out one test at a time */
@@ -126,19 +134,22 @@ const provideDatabase = () =>
 	databases ??= (async () => {
 		const prepared: Database[] = [];
 		for (const name of DATABASES) {
-			const client = DrizzlePostgresHttpClient.fromClient((await preparePostgresNeonHttpClient(name)).client);
+			const prepared_ = await preparePostgresNeonHttpClient(name);
+			const client = await Effect.runPromise(
+				DrizzlePostgresNeonHttpClient.fromClient(prepared_.client).pipe(Effect.provide(Reactivity.layer)),
+			);
 			const [db, commonDb] = await Effect.runPromise(
 				Effect.all([
 					PostgresNeonHttpDrizzle.makeWithDefaults({ relations }),
 					PostgresNeonHttpDrizzle.makeWithDefaults({ relations: commonRelations }),
-				]).pipe(Effect.provideService(DrizzlePostgresHttpClient.DrizzlePostgresHttpClient, client)),
+				]).pipe(Effect.provideService(DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient, client)),
 			);
-			prepared.push({ db, commonDb, client });
+			prepared.push({ db, commonDb, client, config: prepared_.config });
 		}
 		return createProvider(prepared);
 	})();
 
-/** A database of the pool for the scope of a test, it's schemas recreated */
+/** A database of the pool for the scope of a test, its schemas recreated */
 const database = Effect.acquireRelease(
 	Effect.promise(async () => (await provideDatabase())()),
 	(taken) => Effect.sync(() => taken.release()),
@@ -148,7 +159,7 @@ beforeAll(async () => {
 	await provideDatabase();
 }, 180_000);
 
-runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClient>({
+runCommonEffectPgTests<DBTag | DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient>({
 	// Each test on a database of the pool
 	provideTest: (test) =>
 		Effect.scoped(Effect.gen(function*() {
@@ -156,7 +167,7 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 			return yield* test.pipe(
 				Effect.provideService(CommonDB, commonDb),
 				Effect.provideService(DBTag, db),
-				Effect.provideService(DrizzlePostgresHttpClient.DrizzlePostgresHttpClient, client),
+				Effect.provideService(DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient, client),
 			);
 		})),
 	PgDrizzle: PostgresNeonHttpDrizzle,
@@ -165,6 +176,31 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 	push,
 	// No interactive transactions, and no session to set a time zone in
 	skipTests: [
+		// Rows are mapped by driver-side shapes, drivers have no `jit` option
+		'Mappers: - correct mappers enabled',
+		"No nullification on non-joined table's all-null object - Jit mappers",
+		'Cross-table group never nullified - Jit mappers',
+		'SQL field groups are never nullified - Jit mappers',
+		'Nullify all-null group from from nullable join - Jit mappers',
+		"Don't disregard added SQL field during join nullification - Jit mappers",
+		'Mappers: deep nullification - Jit mappers',
+		'Mappers: simple select - no rows - Jit mappers',
+		'Mappers: select - nothing to decode - text - Jit mappers',
+		'Mappers: select - nothing to decode - null - Jit mappers',
+		'Mappers: insert returning all + select + update returning + delete returning - Jit mappers',
+		'Mappers: select complex selections - Jit mappers',
+		'Mappers: relational - Jit mappers',
+		'Mappers - JsonObject: field kinds - Jit mappers',
+		'Mappers - JsonObject: join nullability - Jit mappers',
+		'Mappers - JsonObject: automatic selection - Jit mappers',
+		'Mappers: SQL fields of joined subquery are nullable with it - Jit mappers',
+		'Mappers: nullability of nested selections - Jit mappers',
+		'Mappers - JsonObject: selection from subquery - Jit mappers',
+		'Mappers - JsonObject: selection from $with subquery - Jit mappers',
+		'Mappers - JsonObject: joined subquery - Jit mappers',
+		'Mappers - JsonArray: field kinds - Jit mappers',
+		'Mappers - JsonArray: subqueries - Jit mappers',
+		'Column as decoder applies codecs - Jit mappers',
 		'transaction',
 		'transaction rollback',
 		'nested transaction',
@@ -239,16 +275,6 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				expect(error._tag).toBe('EffectDrizzleQueryError');
 				expect(errorMessages(error)).toMatch(/does not exist/i);
 				expect(sqlState(error)).toBe('42P01');
-			}));
-
-		it.effect('the gateway database rejects a Neon client', () =>
-			Effect.gen(function*() {
-				const exit = yield* Effect.exit(PostgresHttpDrizzle.makeWithDefaults());
-
-				assert(Exit.isFailure(exit));
-				expect(String(exit.cause)).toContain(
-					'`drizzle-orm/postgres/effect/http` needs a gateway `DrizzlePostgresHttpClient`, but got a Neon HTTP one',
-				);
 			}));
 
 		// Can't test shapes via generic codecs test
@@ -386,7 +412,7 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				expect(yield* db.select().from(usersMigratorTable)).toEqual([{ id: 1, name: 'John', email: 'email' }]);
 			}));
 
-		it.effect('migrator : a failing migration leaves nothing applied', () =>
+		it.effect('migrator : a failing migration leaves broken migration unapplied', () =>
 			Effect.gen(function*() {
 				const db = yield* DBTag;
 
@@ -404,12 +430,194 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				const present = yield* db.execute<{ present: boolean }>(
 					sql`select to_regclass('public.neon_mig_ok') is not null as present`,
 				);
-				expect(present.rows[0]!.present).toBe(false);
+				expect(present.rows[0]!.present).toBe(true);
 
 				const applied = yield* db.execute<{ n: number }>(
 					sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
 				);
-				expect(applied.rows[0]!.n).toBe(0);
+				expect(applied.rows[0]!.n).toBe(1);
 			}));
 	},
 });
+
+/** One database of the pool for the whole migrator suite, with the service rc.6's driver looks up: rc.6's own, over
+ *  rc.6's client of the same database (it had one HTTP service for the gateway and Neon) */
+const MigratorLive = Layer.effectContext(
+	Effect.map(
+		database,
+		({ commonDb, client, config }) =>
+			Context.make(CommonDB, commonDb).pipe(
+				Context.add(DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient, client),
+				Context.add(
+					DrizzlePostgresHttpClientRc6.DrizzlePostgresHttpClient,
+					DrizzlePostgresHttpClientRc6.fromClient(new NeonHttpClientRc6(config)),
+				),
+			),
+	),
+);
+
+// drizzle-orm 0.45 has no `postgres/effect/neon-http`. rc.6 runs on its own `DrizzlePostgresHttpClient`
+effectMigratorTests(MigratorLive, {
+	migrate,
+	// The batch fails with the client's `SqlError` as it is (postgres/effect/neon-http/session.ts)
+	rawBatchErrors: true,
+	migrateV1: (config) =>
+		PostgresNeonHttpDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
+});
+
+for (
+	const [label, auth, expectToken] of [
+		['$withAuth tests', (token: string) => token, async (got: unknown, token: string) => {
+			expect(got).toStrictEqual(token);
+		}],
+		['$withAuth callback tests', (token: string) => () => token, async (got: unknown, token: string) => {
+			expect((got as () => string)()).toStrictEqual(token);
+		}],
+		['$withAuth async callback tests', (token: string) => async () => token, async (got: unknown, token: string) => {
+			const pending = (got as () => Promise<string>)();
+			expect(pending).toBeInstanceOf(Promise);
+			expect(await pending).toStrictEqual(token);
+		}],
+	] as const
+) {
+	describe(label, () => {
+		const result = { rows: [], fields: [], rowCount: 0, command: 'SELECT' };
+		const client = {
+			query: vi.fn((..._args: unknown[]) => Effect.succeed(result)),
+			batch: vi.fn((..._args: unknown[]) => Effect.succeed([])),
+			parallel: vi.fn((..._args: unknown[]) => Effect.succeed([])),
+		};
+		const database = PostgresNeonHttpDrizzle.makeWithDefaults({ relations }).pipe(
+			Effect.provideService(
+				DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient,
+				client as unknown as DrizzlePostgresNeonHttpClient.DrizzlePostgresNeonHttpClient,
+			),
+		);
+		const lastQuery = (token: string) =>
+			expectToken((client.query.mock.lastCall?.[2] as { authToken?: unknown } | undefined)?.authToken, token);
+		const johns = pgMaterializedView('johns')
+			.as((qb) => qb.select().from(usersTable).where(eq(usersTable.name, 'John')));
+
+		it.effect('$count', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('$count')).$count(usersTable));
+
+				yield* Effect.promise(() => lastQuery('$count'));
+			}));
+
+		it.effect('delete', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('delete')).delete(usersTable));
+
+				yield* Effect.promise(() => lastQuery('delete'));
+			}));
+
+		it.effect('select', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('select')).select().from(usersTable));
+
+				yield* Effect.promise(() => lastQuery('select'));
+			}));
+
+		it.effect('selectDistinct', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('selectDistinct')).selectDistinct().from(usersTable));
+
+				yield* Effect.promise(() => lastQuery('selectDistinct'));
+			}));
+
+		it.effect('selectDistinctOn', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('selectDistinctOn')).selectDistinctOn([usersTable.name]).from(usersTable));
+
+				yield* Effect.promise(() => lastQuery('selectDistinctOn'));
+			}));
+
+		it.effect('update', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(
+					db.$withAuth(auth('update')).update(usersTable).set({ name: 'CHANGED' }).where(eq(usersTable.name, 'TARGET')),
+				);
+
+				yield* Effect.promise(() => lastQuery('update'));
+			}));
+
+		it.effect('insert', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('insert')).insert(usersTable).values({ name: 'WITHAUTHUSER' }));
+
+				yield* Effect.promise(() => lastQuery('insert'));
+			}));
+
+		it.effect('with', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(
+					db.$withAuth(auth('with')).with(db.$with('WITH').as((qb) => qb.select().from(usersTable))).select().from(
+						usersTable,
+					),
+				);
+
+				yield* Effect.promise(() => lastQuery('with'));
+			}));
+
+		it.effect('rqbV2', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('rqbV2')).query.usersTable.findFirst());
+
+				yield* Effect.promise(() => lastQuery('rqbV2'));
+			}));
+
+		it.effect('exec', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('exec')).execute(sql`SELECT 1`));
+
+				yield* Effect.promise(() => lastQuery('exec'));
+			}));
+
+		it.effect('prepared', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(
+					db.$withAuth(auth('prepared')).select().from(usersTable).prepare('withAuthPrepared').execute(),
+				);
+
+				yield* Effect.promise(() => lastQuery('prepared'));
+			}));
+
+		it.effect('refreshMaterializedView', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('refreshMaterializedView')).refreshMaterializedView(johns));
+
+				yield* Effect.promise(() => lastQuery('refreshMaterializedView'));
+			}));
+
+		it.effect('batch', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('batch')).batch([db.select().from(usersTable)]));
+
+				yield* Effect.promise(() =>
+					expectToken((client.batch.mock.lastCall?.[1] as { authToken?: unknown } | undefined)?.authToken, 'batch')
+				);
+			}));
+
+		it.effect('parallel', () =>
+			Effect.gen(function*() {
+				const db = yield* database;
+				yield* Effect.exit(db.$withAuth(auth('parallel')).parallel([db.select().from(usersTable)]));
+
+				yield* Effect.promise(() => lastQuery('parallel'));
+			}));
+	});
+}

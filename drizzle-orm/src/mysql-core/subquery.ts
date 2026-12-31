@@ -1,5 +1,5 @@
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
-import type { AddAliasToSelection } from '~/query-builders/select.types.ts';
+import type { AddAliasToSelection, MapSelectionToAlias } from '~/query-builders/select.types.ts';
 import type { ColumnsSelection, SQL } from '~/sql/sql.ts';
 import type { Subquery, WithSubquery, WithSubqueryWithoutSelection } from '~/subquery.ts';
 import type { QueryBuilder } from './query-builders/query-builder.ts';
@@ -8,15 +8,16 @@ export type SubqueryWithSelection<
 	TSelection extends ColumnsSelection,
 	TAlias extends string,
 > =
-	& Subquery<TAlias, AddAliasToSelection<TSelection, TAlias, 'mysql'>>
-	& AddAliasToSelection<TSelection, TAlias, 'mysql'>;
+	& Subquery<TAlias, MapSelectionToAlias<TSelection, TAlias, 'mysql'>>
+	& MapSelectionToAlias<TSelection, TAlias, 'mysql'>;
 
 export type WithSubqueryWithSelection<
 	TSelection extends ColumnsSelection,
 	TAlias extends string,
+	TAliasedSelection extends ColumnsSelection = MapSelectionToAlias<TSelection, TAlias, 'mysql'>,
 > =
-	& WithSubquery<TAlias, AddAliasToSelection<TSelection, TAlias, 'mysql'>>
-	& AddAliasToSelection<TSelection, TAlias, 'mysql'>;
+	& WithSubquery<TAlias, TAliasedSelection>
+	& TAliasedSelection;
 
 export interface WithBuilder {
 	<TAlias extends string>(alias: TAlias): {
@@ -30,6 +31,10 @@ export interface WithBuilder {
 		};
 	};
 	<TAlias extends string, TSelection extends ColumnsSelection>(alias: TAlias, selection: TSelection): {
-		as: (qb: SQL | ((qb: QueryBuilder) => SQL)) => WithSubqueryWithSelection<TSelection, TAlias>;
+		as: (qb: SQL | ((qb: QueryBuilder) => SQL)) => WithSubqueryWithSelection<
+			TSelection,
+			TAlias,
+			AddAliasToSelection<TSelection, TAlias, 'mysql'>
+		>;
 	};
 }

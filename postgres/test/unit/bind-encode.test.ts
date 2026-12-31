@@ -3,7 +3,13 @@
 // byte-identical wire bytes to the legacy encodeParam + writeBind chain.
 import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
-import { compileParamPlan, encodeParam, encodeValueInto } from '../../src/encode.ts';
+import {
+	castDeclaredParams,
+	compileParamPlan,
+	dollarPlaceholder,
+	encodeParam,
+	encodeValueInto,
+} from '../../src/encode.ts';
 import { parseParameterDescription, writeBind, writeBindWith, writeParse, Writer } from '../../src/protocol.ts';
 
 const legacyBytes = (params: unknown[], resultFormat: number | number[] = 0): Buffer => {
@@ -251,5 +257,43 @@ describe('Parse / ParameterDescription plumbing', () => {
 		body.writeInt32BE(20, 6);
 		expect(parseParameterDescription(body)).toEqual([1184, 20]);
 		expect(parseParameterDescription(Buffer.from([0, 0]))).toEqual([]);
+	});
+});
+
+// Over HTTP a declared param type goes as a cast around its placeholder. A `$1` inside a literal, a quoted identifier,
+// a comment or a dollar-quoted body is not a placeholder, so it stays as written.
+describe('castDeclaredParams: casts placeholders, never text that only looks like one', () => {
+	const cast = (sql: string, oids: number[] = [20, 25]) => castDeclaredParams(sql, oids, dollarPlaceholder);
+
+	test('placeholders outside literals get their cast; one beyond the declared types does not', () => {
+		expect(cast('select $1, $2, $3')).toBe('select ($1::int8), ($2::text), $3');
+		expect(cast('select 1')).toBe('select 1');
+		expect(cast('select a$1, $1x from t')).toBe('select a$1, ($1::int8)x from t');
+		// parenthesized, so a subscript applies to the value instead of becoming array bounds of the type
+		expect(cast('select $1[1], ($2).f', [1007, 25])).toBe('select ($1::_int4)[1], (($2::text)).f');
+	});
+
+	test('literals, quoted identifiers, comments and dollar quotes are left as written', () => {
+		const sql = [
+			"select '$1', 'it''s $1',",
+			` "col $1",`,
+			" E'\\' $1',", // E-string: \' escapes the quote, so $1 is still inside it
+			" 'not e \\' $1, -- $1 in a line comment",
+			' /* $1 /* nested $1 */ still $1 */',
+			' $$ $1 $$, $tag$ $1 $tag$, $2',
+		].join('\n');
+		const out = cast(sql);
+		// only the `$1` after the plain-string backslash and the final `$2` are placeholders
+		expect(out.match(/\(\$\d::\w+\)/g)).toEqual(['($1::int8)', '($2::text)']);
+		expect(out).toContain("'not e \\' ($1::int8), -- $1 in a line comment");
+		expect(out).toContain('$tag$ $1 $tag$, ($2::text)');
+		expect(out.replace(/\((\$\d)::\w+\)/g, '$1')).toBe(sql); // nothing else changed
+	});
+
+	test('an unterminated literal or comment runs to the end; an unknown type OID is refused', () => {
+		expect(cast("select '$1")).toBe("select '$1");
+		expect(cast('select /* $1')).toBe('select /* $1');
+		expect(cast('select $q$ $1')).toBe('select $q$ $1');
+		expect(() => cast('select $1', [999_999])).toThrow(/declared param type OID 999999 has no name/);
 	});
 });

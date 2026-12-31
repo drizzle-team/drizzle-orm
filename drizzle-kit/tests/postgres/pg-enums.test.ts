@@ -2618,3 +2618,39 @@ test('issue #5932. Character -> char', async () => {
 	];
 	expect(pst2).toStrictEqual(expectedSt2);
 });
+
+test('a column moves between two enums whose names differ only in the letter case', async () => {
+	const upper = pgEnum('Mood', ['happy']);
+	const lower = pgEnum('mood', ['happy']);
+	const from = { upper, lower, users: pgTable('users', { mood: upper() }) };
+	const to = { upper, lower, users: pgTable('users', { mood: lower() }) };
+
+	const { sqlStatements: st } = await diff(from, to, []);
+
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to });
+
+	const st0 = ['ALTER TABLE "users" ALTER COLUMN "mood" SET DATA TYPE "mood" USING "mood"::text::"mood";'];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+});
+
+test('a change of an enum with a space in its name gives no parse warning', async () => {
+	const first = pgEnum('my enum', ['a']);
+	const second = pgEnum('my other enum', ['a']);
+	const from = { first, second, users: pgTable('users', { kind: first() }) };
+	const to = { first, second, users: pgTable('users', { kind: second() }) };
+
+	const { sqlStatements: st, warnings } = await diff(from, to, []);
+
+	await push({ db, to: from });
+	const { sqlStatements: pst, warnings: pushWarnings } = await push({ db, to });
+
+	const st0 = [
+		'ALTER TABLE "users" ALTER COLUMN "kind" SET DATA TYPE "my other enum" USING "kind"::text::"my other enum";',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+	expect(warnings).toStrictEqual([]);
+	expect(pushWarnings).toStrictEqual([]);
+});

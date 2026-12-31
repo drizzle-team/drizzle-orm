@@ -87,7 +87,7 @@ export class VercelPgSession<
 		const poolClient = typeof this.client === 'function' || this.client instanceof VercelPool
 			? await this.client.connect()
 			: undefined;
-		// pool detaches it's own `error` listener from checked-out clients, so a connection dropped mid-transaction would crash the process
+		// pool detaches its own `error` listener from checked-out clients, so a connection dropped mid-transaction would crash the process
 		let connectionError: Error | undefined;
 		let rollbackError: Error | undefined;
 		const onConnectionError = (e: Error) => {

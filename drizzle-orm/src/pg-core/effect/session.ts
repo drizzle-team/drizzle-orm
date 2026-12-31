@@ -5,12 +5,15 @@ import { EffectTransactionRollbackError } from '~/effect-core/errors.ts';
 import type { EffectLoggerShape } from '~/effect-core/logger.ts';
 import type { QueryEffectHKTBase, QueryEffectKind } from '~/effect-core/query-effect.ts';
 import { entityKind } from '~/entity.ts';
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
+import type { MigrateError } from '~/errors.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import type { PgMigrationMeta } from '~/migrator.utils.ts';
 import type { QueryRuntimeHKT } from '~/query-builders/runtime.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import type { QueryRuntime } from '~/runtime/core.ts';
-import { effectMigrationRunner, runEffectProgram, tracedEffectQueryRuntime } from '~/runtime/effect.ts';
+import { runEffectProgram, tracedEffectQueryRuntime } from '~/runtime/effect.ts';
 import { type Query, type SQL, sql } from '~/sql/sql.ts';
+import { pgEffectMigrationRunner } from '~/up-migrations/pg-effect.ts';
 import { migrate as migrateProgram } from '~/up-migrations/pg-program.ts';
 import type { PgDialect } from '../dialect.ts';
 import {
@@ -28,7 +31,7 @@ export interface PgEffectPreparedQuery<
 	T extends PreparedQueryConfig,
 	TEffectHKT extends QueryEffectHKTBase = QueryEffectHKTBase,
 > {
-	/** Runs the query with values for it's placeholders. A failed query fails with an `EffectDrizzleQueryError` */
+	/** Runs the query with values for its placeholders. A failed query fails with an `EffectDrizzleQueryError` */
 	execute(placeholderValues?: Record<string, unknown>): QueryEffectKind<TEffectHKT, T['execute']>;
 }
 
@@ -57,7 +60,7 @@ export class PgEffectPreparedQuery<
 	}
 
 	/**
-	 * Pairs this query with values for it's placeholders without running it: the lazy counterpart of
+	 * Pairs this query with values for its placeholders without running it: the lazy counterpart of
 	 * {@link execute}. Nothing is sent until the result is run as an item of `batch`, `pipeline` or `parallel`
 	 * of the `drizzle-orm/postgres/effect` driver, which runs it under this query's statement name:
 	 *
@@ -73,7 +76,7 @@ export class PgEffectPreparedQuery<
 }
 
 /**
- * A prepared query paired with values for it's placeholders, not run yet:
+ * A prepared query paired with values for its placeholders, not run yet:
  *
  * ```ts
  * const getUser = db.select().from(users).where(eq(users.id, sql.placeholder('id'))).prepare('get_user');
@@ -190,17 +193,17 @@ export abstract class PgEffectTransaction<
 }
 
 export const migrate = Effect.fn('migrate')(function*<TEffectHKT extends QueryEffectHKTBase>(
-	migrations: MigrationMeta[],
+	migrations: PgMigrationMeta[],
 	session: PgEffectSession<TEffectHKT>,
 	config: string | MigrationConfig,
 ) {
 	// The shared Postgres migrator (`up-migrations/pg-program.ts`), run natively by Effect. What the async API
-	// returns as an init failure is a typed failure here
+	// returns as an init failure is a typed failure here, and so is a `MigrateError`
 	const initFailure = yield* runEffectProgram<
 		void | MigratorInitFailResponse,
-		TEffectHKT['error'] | SqlError,
+		TEffectHKT['error'] | SqlError | MigrateError,
 		TEffectHKT['context']
-	>(() => migrateProgram(migrations, effectMigrationRunner(session), config));
+	>(() => migrateProgram(migrations, pgEffectMigrationRunner(session), config));
 
 	if (initFailure) return yield* new MigratorInitError({ exitCode: initFailure.exitCode });
 });

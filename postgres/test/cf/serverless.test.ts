@@ -2,10 +2,10 @@
 // they actually run on the Cloudflare Workers runtime — global WebSocket / fetch / crypto.subtle,
 // nodejs_compat (Buffer / node:stream), and the interpreted decode fallback (workerd has no eval, so the
 // 'auto' mapper must pick the interpreted path). Neon URLs are injected as bindings by vitest.config.ts.
-import { env } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { bind, toParameters } from '../../src/aurora.ts';
-import { connect as connectHttp } from '../../src/neon-http.ts';
+import { client as httpClient } from '../../src/neon-http.ts';
 import { connect as connectWs } from '../../src/neon-ws.ts';
 import { signV4 } from '../../src/sigv4.ts';
 
@@ -27,7 +27,7 @@ describe('@drizzle-team/postgres/neon-ws on workerd', () => {
 
 describe('@drizzle-team/postgres/neon-http on workerd', () => {
 	it.runIf(!!HTTP_URL)('fetches + decodes (int8->BigInt, numeric->string) via interpreted mapper', async () => {
-		const db = await connectHttp(HTTP_URL!);
+		const db = httpClient(HTTP_URL!);
 		const r = await db.query('select 1 as n, $1::int8 as big, $2::numeric as num', ['9223372036854775807', '10.50'], {
 			mode: 'object',
 		});

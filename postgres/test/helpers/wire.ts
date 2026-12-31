@@ -3,7 +3,7 @@
 //
 // These produce byte-identical framing to what a real server sends; you supply each value's TEXT
 // exactly as PostgreSQL's text protocol emits it (bool 't'/'f', bytea '\xdead', arrays '{1,2}',
-// json compact, timestamps 'YYYY-MM-DD HH:MM:SS', …). test/integration/mapper-golden.test.ts
+// json compact, timestamps 'YYYY-MM-DD HH:MM:SS', …). test/common/index.ts ('wire')
 // cross-checks these bytes against a live server (via Drizzle Postgres's raw mode) so the framing stays exact.
 
 export interface WireCol {

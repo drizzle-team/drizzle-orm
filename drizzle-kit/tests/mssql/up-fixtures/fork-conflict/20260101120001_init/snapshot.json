@@ -1,0 +1,46 @@
+{
+  "version": "2",
+  "dialect": "mssql",
+  "id": "2b3d155c-2e93-4ce2-98af-240295be8b5b",
+  "prevIds": [
+    "00000000-0000-0000-0000-000000000000"
+  ],
+  "ddl": [
+    {
+      "schema": "dbo",
+      "name": "users",
+      "entityType": "tables"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "id",
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "name",
+      "type": "text",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "users_pkey",
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "entityType": "pks"
+    }
+  ],
+  "renames": []
+}

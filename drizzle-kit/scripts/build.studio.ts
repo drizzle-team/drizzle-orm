@@ -5,6 +5,7 @@ const entries = {
 	'studio-sqlite': './src/ext/studio-sqlite.ts',
 	'studio-postgres': './src/ext/studio-postgres.ts',
 	'studio-mysql': './src/ext/studio-mysql.ts',
+	'studio-clickhouse': './src/ext/studio-clickhouse.ts',
 };
 
 const commonOptions = {

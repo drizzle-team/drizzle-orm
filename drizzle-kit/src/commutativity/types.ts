@@ -15,7 +15,7 @@ type ConflictingBranch = {
 	statementDescription: string;
 	target: ConflictTarget;
 	action: string;
-	// The migration that holds the conflicting statement, which `fix-conflicts` removes. Only the postgres check
+	// The migration that holds the conflicting statement, which `fix-conflicts` removes. Only the delta-format check
 	// sets it, because the other dialects diff a whole branch and do not know the migration of a statement.
 	source?: MigrationNode;
 };
@@ -30,15 +30,4 @@ export type UnifiedBranchConflict = {
 export type NonCommutativityReport = {
 	conflicts: UnifiedBranchConflict[];
 	leafNodes: string[];
-	commutativeBranches?: {
-		parentId: string;
-		parentPath?: string;
-		parentSnapshot: unknown;
-		statements: unknown[];
-		leafs: {
-			id: string;
-			path: string;
-			statements: unknown[];
-		}[];
-	}[];
 };

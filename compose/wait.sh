@@ -106,6 +106,7 @@ for db in "$@"; do
     mariadb)              wait_tcp 127.0.0.1 "$DRIZZLE_PORT_MARIADB" "mariadb" ;;
     mysql)                wait_tcp 127.0.0.1 "$DRIZZLE_PORT_MYSQL" "mysql"; wait_till_ready mysql "mysql" ;;
     singlestore)          wait_tcp 127.0.0.1 "$DRIZZLE_PORT_SINGLESTORE" "singlestore" ;;
+    clickhouse)           wait_tcp 127.0.0.1 "$DRIZZLE_PORT_CLICKHOUSE" "clickhouse" ;;
     singlestore-many)
       # loop through 5 ports (33307–33311)
       for i in 0 1 2 3; do

@@ -5,7 +5,7 @@ import { defineRelations, DrizzleError, eq, type SQL, sql, TransactionRollbackEr
 import { drizzle, type NodePgDsqlDatabase } from 'drizzle-orm/node-postgres/dsql';
 import { alias, pgTable } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, beforeEach, expect, expectTypeOf, test } from 'vitest';
-import { dsqlUrl } from './connection';
+import { dsqlCredentials, dsqlUrl } from './connection';
 import { retryOcc } from './occ';
 import relations from './pg.relations';
 import {
@@ -42,7 +42,7 @@ beforeAll(async () => {
 	const connectionString = dsqlUrl();
 
 	client = await retry(async () => {
-		const pool = new AuroraDSQLPool({ connectionString, max: 1 });
+		const pool = new AuroraDSQLPool({ connectionString, max: 1, ...dsqlCredentials() });
 		await pool.query('select 1');
 		return pool;
 	}, { interval: 250, timeout: 5000 });

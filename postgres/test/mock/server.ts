@@ -110,6 +110,18 @@ const defaultHandler: QueryHandler = () => ({
 	command: 'SELECT',
 });
 
+/** Closes `server`. close() stops it listening at once; its callback waits for the open sockets to close, and under
+ *  Deno (2.1) never comes for a server that has had a connection, so the wait is bounded. */
+export function closeServer(server: net.Server): Promise<void> {
+	return new Promise<void>((resolve) => {
+		const bound = setTimeout(resolve, 100);
+		server.close(() => {
+			clearTimeout(bound);
+			resolve();
+		});
+	});
+}
+
 export class MockPgServer {
 	readonly port: number;
 	private server: net.Server;
@@ -120,6 +132,7 @@ export class MockPgServer {
 	private opts: MockOptions;
 	private available = true;
 	private startupError: { code: string; message?: string } | null = null;
+	private startupDelay: { ms: number; then: 'answer' | 'drop' } | null = null;
 	private attempts = 0;
 	private cancels = 0;
 	private cacheOn = false;
@@ -172,6 +185,11 @@ export class MockPgServer {
 	failStartupWith(code: string | null, message?: string): void {
 		this.startupError = code ? { code, message } : null;
 	}
+	/** Answer each new connection's startup only after `ms`, or drop the connection then: a slow server, or one that
+	 *  goes away while a connection opens. `0` answers at once again. */
+	delayStartup(ms: number, then: 'answer' | 'drop' = 'answer'): void {
+		this.startupDelay = ms > 0 ? { ms, then } : null;
+	}
 	/** Total TCP connection attempts seen (use to assert single-flight reconnect). */
 	get connectAttempts(): number {
 		return this.attempts;
@@ -210,7 +228,7 @@ export class MockPgServer {
 	}
 	async close(): Promise<void> {
 		for (const c of this.conns) c.socket.destroy();
-		await new Promise<void>((r) => this.server.close(() => r()));
+		await closeServer(this.server);
 	}
 
 	// ---- per-connection protocol ----
@@ -269,6 +287,7 @@ export class MockPgServer {
 					return;
 				} // CancelRequest
 				this.doStartup(c, body);
+				if (c.socket.writableEnded) return; // a refused startup: nothing after it gets an answer
 				c.phase = 'running';
 				continue;
 			}
@@ -284,21 +303,36 @@ export class MockPgServer {
 			const body = c.buf.subarray(5, len + 1);
 			c.buf = c.buf.subarray(len + 1);
 			this.dispatch(c, type, body);
+			// a fault closed the session: the frames after it in the same chunk (a Sync) get no answer, and a write after
+			// end() would fail the socket, dropping what it still had to send
+			if (c.socket.writableEnded || c.socket.destroyed) return;
 		}
 	}
 
 	private doStartup(c: Conn, _body: Buffer): void {
 		if (this.startupError) {
-			c.socket.write(
+			c.socket.end( // flushed, then closed, as Postgres does
 				B.error({
 					code: this.startupError.code,
 					message: this.startupError.message ?? this.startupError.code,
 					severity: 'FATAL',
 				}),
 			);
-			c.socket.destroy();
 			return;
 		}
+		const delay = this.startupDelay;
+		if (delay) {
+			setTimeout(() => {
+				if (c.socket.destroyed) return;
+				if (delay.then === 'drop') return c.socket.destroy();
+				this.answerStartup(c);
+			}, delay.ms);
+			return;
+		}
+		this.answerStartup(c);
+	}
+
+	private answerStartup(c: Conn): void {
 		if (this.opts.auth === 'cleartext') c.socket.write(B.authCleartext()); /* accept any password message later */
 		c.socket.write(Buffer.concat([
 			B.authOk(),
@@ -389,10 +423,11 @@ export class MockPgServer {
 			return;
 		}
 		if (this.mode === 'fatal-then-close') {
-			c.socket.write(
+			// as Postgres does: the FATAL is flushed, then the socket closes (under Deno, a destroy() right after the writes
+			// sends only the first of them)
+			c.socket.end(
 				B.error({ code: '57P01', message: 'terminating connection due to administrator command', severity: 'FATAL' }),
 			);
-			c.socket.destroy();
 			return;
 		}
 

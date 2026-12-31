@@ -89,7 +89,7 @@ export class RelationalQueryBuilder<
 }
 
 export interface PgRelationalQueryHKTBase {
-	/** How the builder's runtime wraps it's results */
+	/** How the builder's runtime wraps its results */
 	runtime: QueryRuntimeHKT;
 	result: unknown;
 	_type: unknown;

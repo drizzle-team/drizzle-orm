@@ -6,6 +6,7 @@ import {
 	boolean,
 	char,
 	cidr,
+	customType,
 	date,
 	doublePrecision,
 	geometry,
@@ -20,6 +21,7 @@ import {
 	macaddr8,
 	numeric,
 	pgEnum,
+	pgTable,
 	point,
 	real,
 	serial,
@@ -33,9 +35,17 @@ import {
 	varchar,
 	vector,
 } from 'drizzle-orm/pg-core';
+import { ddlToTypeScript } from 'src/dialects/postgres/typescript';
 import { DB } from 'src/utils';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
-import { diffDefault, preparePostgisTestDatabase, prepareTestDatabase, TestDatabase } from './mocks';
+import {
+	diffDefault,
+	diffIntrospect,
+	preparePostgisTestDatabase,
+	prepareTestDatabase,
+	push,
+	TestDatabase,
+} from './mocks';
 
 // @vitest-environment-options {"max-concurrency":1}
 
@@ -1016,6 +1026,26 @@ test('date + date arrays', async () => {
 	expect.soft(res60).toStrictEqual([]);
 });
 
+test('sql default keeps a cast inside the expression', async () => {
+	const res1 = await diffDefault(
+		_,
+		timestamp().default(sql`now() + '1 day'::interval`),
+		`now() + '1 day'::interval`,
+	);
+	const res2 = await diffDefault(_, integer().default(sql`10::integer - 3`), `10::integer - 3`);
+
+	expect.soft(res1).toStrictEqual([]);
+	expect.soft(res2).toStrictEqual([]);
+});
+
+test('custom type with a space before its length has a quoted default', async () => {
+	const bits = customType<{ data: string }>({ dataType: () => 'bit (3)' });
+	const init = { table: pgTable('table', { column: bits().default('101') }) };
+
+	const { sqlStatements } = await push({ db: _.db, to: init, ignoreSubsequent: true });
+	expect(sqlStatements).toStrictEqual([`CREATE TABLE "table" (\n\t"column" bit (3) DEFAULT '101'\n);\n`]);
+});
+
 test('interval + interval arrays', async () => {
 	const res1 = await diffDefault(_, interval().default('1 day'), `'1 day'`);
 	const res10 = await diffDefault(
@@ -1053,19 +1083,16 @@ test('interval + interval arrays', async () => {
 	);
 
 	expect.soft(res1).toStrictEqual([]);
-	// it's ok, that's due to '1 day 3 second' vs '1 day 00:00:03'
-	expect.soft(res10.length).toBe(1);
+	expect.soft(res10).toStrictEqual([]);
 	expect.soft(res2).toStrictEqual([]);
 	expect.soft(res20).toStrictEqual([]);
 	expect.soft(res3).toStrictEqual([]);
 
-	// it's ok, that's due to '1 day 3 second' vs '1 day 00:00:03'
-	expect.soft(res30.length).toBe(1);
+	expect.soft(res30).toStrictEqual([]);
 	expect.soft(res4).toStrictEqual([]);
 	expect.soft(res40).toStrictEqual([]);
 	expect.soft(res5).toStrictEqual([]);
-	// it's ok, that's due to '1 day 3 second' vs '1 day 00:00:03'
-	expect.soft(res50.length).toBe(1);
+	expect.soft(res50).toStrictEqual([]);
 });
 
 test('point + point arrays', async () => {
@@ -1637,6 +1664,41 @@ test('geometry + geometry arrays', async () => {
 	// expect.soft(res14).toStrictEqual([]);
 	expect.soft(res15).toStrictEqual([]);
 	expect.soft(res16).toStrictEqual([]);
+	await postgisDb.close();
+});
+
+test('introspect geometry defaults that are expressions or nested arrays', async () => {
+	const postgisDb = await preparePostgisTestDatabase();
+	try {
+		await postgisDb.db.query(`CREATE SCHEMA "geo";`);
+		await postgisDb.db.query(`CREATE TABLE "geo"."t" (
+			"literal" geometry(point) DEFAULT 'POINT(1 2)',
+			"moved" geometry(point) DEFAULT st_translate(st_geomfromtext('POINT(1 2)'), 5, 5),
+			"nested" geometry(point)[][] DEFAULT ARRAY[ARRAY['POINT(1 2)'], ARRAY['POINT(3 4)']]::geometry(point)[],
+			"casts" geometry(point)[] DEFAULT ARRAY['POINT(1 2)'::text, 'POINT(3 4)'::text]::geometry(point)[],
+			"moved_items" geometry(point)[] DEFAULT ARRAY[st_translate(st_geomfromtext('POINT(1 2)'), 5, 5)]
+		);`);
+
+		const { ddlAfterPull, pushSqlStatements, generateSqlStatements } = await diffIntrospect(
+			postgisDb.db,
+			{},
+			'geometry-defaults-expressions',
+			['geo'],
+		);
+		expect.soft(pushSqlStatements).toStrictEqual([]);
+		expect.soft(generateSqlStatements).toStrictEqual([]);
+
+		const { file } = ddlToTypeScript(ddlAfterPull, [], 'camel');
+		expect.soft(file).toContain("literal: geometry({ type: 'point' }).default([1,2])");
+		expect.soft(file).toContain('.array("[][]").default([[[1, 2]],[[3, 4]]])');
+		expect.soft(file).toMatch(/moved: .*\.default\(sql`st_translate\(/);
+		expect.soft(file).toMatch(/movedItems: .*\.default\(sql`ARRAY\[st_translate\(/);
+		// Postgres accepts the default that the file has.
+		const casts = /casts: .*\.default\(sql`(.*)`\)/.exec(file)![1];
+		await postgisDb.db.query(`ALTER TABLE "geo"."t" ALTER COLUMN "casts" SET DEFAULT ${casts};`);
+	} finally {
+		await postgisDb.close();
+	}
 });
 
 test('inet + inet arrays', async () => {

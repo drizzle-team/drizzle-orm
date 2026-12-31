@@ -37,6 +37,36 @@ describe('@drizzle-team/postgres/cf STARTTLS negotiation', () => {
 		(s.writable as WritableStream).getWriter().releaseLock();
 	});
 
+	test('posts the reply read before the SSLRequest write', async () => {
+		const events: string[] = [];
+		const readable = new ReadableStream<Uint8Array>({
+			pull(c) {
+				events.push('read');
+				c.enqueue(new Uint8Array([0x53]));
+			},
+		}, { highWaterMark: 0 });
+		const writable = new WritableStream<Uint8Array>({
+			write() {
+				events.push('write');
+			},
+		});
+		await negotiateSslRequest(readable, writable);
+		expect(events).toEqual(['read', 'write']);
+	});
+
+	test('a failed SSLRequest write rejects, with no unhandled rejection from the pending read', async () => {
+		const readable = new ReadableStream<Uint8Array>({ pull() {/* the server never replies */} }, {
+			highWaterMark: 0,
+		});
+		const writable = new WritableStream<Uint8Array>({
+			write() {
+				throw new Error('write failed');
+			},
+		});
+		await expect(negotiateSslRequest(readable, writable)).rejects.toThrow('write failed');
+		readable.getReader().releaseLock(); // the reader lock is released
+	});
+
 	test("'N' refusal, non-Postgres replies, trailing bytes, and EOF all fail closed", async () => {
 		const attempt = (...replies: Uint8Array[]) => {
 			const s = fakeSocket(...replies);
@@ -54,7 +84,7 @@ test('the node transport refuses to run on workerd with a pointed error (root-en
 	Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Cloudflare-Workers' }, configurable: true });
 	try {
 		const { nodeTransport } = await import('../../src/transport-node.ts');
-		await expect(nodeTransport({} as never, new AbortController().signal)).rejects.toThrow(
+		await expect(nodeTransport.connect({} as never, new AbortController().signal)).rejects.toThrow(
 			/cannot run on Cloudflare Workers — import from '@drizzle-team\/postgres\/cf'/,
 		);
 	} finally {
@@ -67,7 +97,7 @@ test('the node transport refuses to run on workerd with a pointed error (root-en
 function fakePeer() {
 	let ctrl!: ReadableStreamDefaultController<Uint8Array>;
 	const written: Uint8Array[] = [];
-	let aborted: unknown, cancelled: unknown, closed = false;
+	let aborted: unknown, cancelled: unknown, closed = false, socketClosed = 0;
 	const readable = new ReadableStream<Uint8Array>({
 		start(c) {
 			ctrl = c;
@@ -94,6 +124,12 @@ function fakePeer() {
 		send: (b: Uint8Array | string) => ctrl.enqueue(typeof b === 'string' ? new TextEncoder().encode(b) : b),
 		eof: () => ctrl.close(),
 		fail: (e: Error) => ctrl.error(e),
+		close: () => {
+			socketClosed++;
+		},
+		get socketClosed() {
+			return socketClosed;
+		},
 		get aborted() {
 			return aborted;
 		},
@@ -112,7 +148,7 @@ const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 describe('duplexFromWeb', () => {
 	test('inbound chunks arrive as Buffers, in order, across arbitrary boundaries', async () => {
 		const peer = fakePeer();
-		const d = duplexFromWeb(peer.readable, peer.writable);
+		const d = duplexFromWeb(peer.readable, peer.writable, peer.close);
 		const got: Buffer[] = [];
 		d.on('data', (c: Buffer) => {
 			expect(Buffer.isBuffer(c)).toBe(true);
@@ -128,7 +164,7 @@ describe('duplexFromWeb', () => {
 
 	test('an inbound chunk is a VIEW on the peer buffer, not a copy', async () => {
 		const peer = fakePeer();
-		const d = duplexFromWeb(peer.readable, peer.writable);
+		const d = duplexFromWeb(peer.readable, peer.writable, peer.close);
 		const src = new Uint8Array([1, 2, 3, 4]);
 		const seen = next<Buffer>(d, 'data');
 		d.resume();
@@ -141,7 +177,7 @@ describe('duplexFromWeb', () => {
 
 	test('writes reach the peer, and empty inbound chunks are skipped (never a premature EOF)', async () => {
 		const peer = fakePeer();
-		const d = duplexFromWeb(peer.readable, peer.writable);
+		const d = duplexFromWeb(peer.readable, peer.writable, peer.close);
 		d.resume();
 		d.write(Buffer.from('ping'));
 		await tick();
@@ -159,7 +195,7 @@ describe('duplexFromWeb', () => {
 
 	test("peer EOF ends the readable AND closes the duplex (allowHalfOpen:false — the core's drop signal)", async () => {
 		const peer = fakePeer();
-		const d = duplexFromWeb(peer.readable, peer.writable);
+		const d = duplexFromWeb(peer.readable, peer.writable, peer.close);
 		d.resume();
 		const closed = next(d, 'close');
 		peer.send('x');
@@ -170,7 +206,7 @@ describe('duplexFromWeb', () => {
 
 	test('a peer stream error surfaces as a duplex error, not an unhandled rejection', async () => {
 		const peer = fakePeer();
-		const d = duplexFromWeb(peer.readable, peer.writable);
+		const d = duplexFromWeb(peer.readable, peer.writable, peer.close);
 		d.resume();
 		const err = next<Error>(d, 'error');
 		peer.fail(new Error('connection reset by peer'));
@@ -179,7 +215,7 @@ describe('duplexFromWeb', () => {
 
 	test('backpressure: the pump pauses when push() says stop, and resumes on read()', async () => {
 		const peer = fakePeer();
-		const d = duplexFromWeb(peer.readable, peer.writable); // paused: nothing consuming yet
+		const d = duplexFromWeb(peer.readable, peer.writable, peer.close); // paused: nothing consuming yet
 		for (let i = 0; i < 200; i++) peer.send('x'.repeat(1024)); // ~200 KiB, far past the default highWaterMark
 		peer.eof();
 		await tick(20);
@@ -191,20 +227,34 @@ describe('duplexFromWeb', () => {
 		expect(total).toBe(200 * 1024);
 	});
 
-	test('end() closes the peer writable; destroy() cancels the reader and aborts the writer', async () => {
+	// https://github.com/drizzle-team/drizzle-orm/issues/6729
+	test('end() closes the peer writable, then the socket; destroy() cancels the reader and closes the socket', async () => {
 		const graceful = fakePeer();
-		const g = duplexFromWeb(graceful.readable, graceful.writable);
+		const g = duplexFromWeb(graceful.readable, graceful.writable, graceful.close);
 		g.resume();
 		g.end();
 		await tick();
 		expect(graceful.closed).toBe(true);
+		g.destroy(); // as Connection.end() does once the end is written
+		await tick();
+		expect(graceful.socketClosed).toBe(1);
 
+		// an aborted writer keeps a Cloudflare socket open even through close(): it isn't aborted
 		const abrupt = fakePeer();
-		const a = duplexFromWeb(abrupt.readable, abrupt.writable);
+		const a = duplexFromWeb(abrupt.readable, abrupt.writable, abrupt.close);
 		a.resume();
 		a.destroy();
 		await tick();
-		expect(abrupt.cancelled).toBeDefined(); // the socket is released, not leaked
-		expect(abrupt.aborted).toBeDefined();
+		expect(abrupt.cancelled).toBeDefined();
+		expect(abrupt.aborted).toBeUndefined();
+		expect(abrupt.socketClosed).toBe(1);
+
+		const dropped = fakePeer();
+		const d = duplexFromWeb(dropped.readable, dropped.writable, dropped.close);
+		d.resume();
+		const closed = next(d, 'close');
+		dropped.eof();
+		await closed;
+		expect(dropped.socketClosed).toBe(1);
 	});
 });

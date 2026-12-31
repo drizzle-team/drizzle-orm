@@ -41,7 +41,7 @@ export class SingleStoreRemoteSession<TRelations extends AnyRelations> extends S
 	constructor(
 		private client: RemoteCallback,
 		dialect: SingleStoreDialect,
-		private relations: TRelations,
+		_relations: TRelations,
 		private options: SingleStoreRemoteSessionOptions,
 	) {
 		super(dialect);

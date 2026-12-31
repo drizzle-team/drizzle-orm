@@ -1,12 +1,12 @@
 // The node:net/node:tls transport, kept OUT of the shared core so the core module graph never imports
 // them — runtimes that provide their own socket (Cloudflare via cloudflare:sockets, Deno, etc.) never
 // pull node:tls, which doesn't exist on workerd even with nodejs_compat. The Node entry (@drizzle-team/postgres/node)
-// registers this as the default transport via registerDefaultTransport(); the cf and Deno entries register their own.
+// creates its connections, pools and replication connections with it; the cf and Deno entries with their own.
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import tls from 'node:tls';
 import { W } from './protocol.ts';
-import type { TransportTarget } from './types.ts';
+import type { Transport, TransportTarget } from './types.ts';
 
 type TlsSsl = true | 'require' | 'verify-ca' | 'verify-full' | tls.ConnectionOptions;
 /** sslmode string (or tls.ConnectionOptions) → options for tls.connect (caller adds `socket`).
@@ -30,7 +30,7 @@ export function tlsOptions(ssl: TlsSsl, host: string): tls.ConnectionOptions {
 /** Open a TCP (or unix) socket, optionally negotiate PG SSLRequest → TLS, and resolve the byte duplex.
  *  On `signal` abort (connect deadline / failed attempt) it destroys the socket so a stalled handshake
  *  can't leak an open connection (the caller can't reach it — it isn't assigned until this resolves). */
-export function nodeTransport(cfg: TransportTarget, signal: AbortSignal): Promise<Duplex> {
+export function nodeConnect(cfg: TransportTarget, signal: AbortSignal): Promise<Duplex> {
 	// Bundlers can smuggle this module onto workerd via unenv stubs of node:net/node:tls that fail in
 	// confusing ways at connect time — replace that with the answer the user actually needs.
 	if (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers') {
@@ -108,7 +108,7 @@ export function nodeCancel(
 		};
 		const host = cfg.address ?? cfg.host; // TLS below still checks the certificate against cfg.host
 		const plain = net.connect(cfg.path ? { path: cfg.path } : { host, port: cfg.port }, () => {
-			if (!cfg.ssl || cfg.path) return send(plain); // like nodeTransport: no SSL on a unix socket
+			if (!cfg.ssl || cfg.path) return send(plain); // like nodeConnect: no SSL on a unix socket
 			plain.write(W.sslRequest());
 			plain.once('data', (b: Buffer) => {
 				if (String.fromCharCode(b[0]!) === 'S') {
@@ -122,3 +122,6 @@ export function nodeCancel(
 		plain.on('close', () => resolve()); // after an 'error', the promise is already rejected
 	});
 }
+
+/** Dials with node:net and node:tls, and cancels with an out-of-band CancelRequest. */
+export const nodeTransport = { connect: nodeConnect, cancel: nodeCancel } satisfies Transport;

@@ -1,6 +1,7 @@
+import type { RenamedEntityType, RenameResolverOf } from '../migrations/convert';
 import type { DB, Simplify } from '../utils';
 import type { CockroachDDL } from './cockroach/ddl';
-import { isEqual } from './dialect';
+import { type DDL, type Delta, diff, isEqual, type Row } from './dialect';
 import type { MssqlDDL } from './mssql/ddl';
 import type { MysqlDDL } from './mysql/ddl';
 import type { PostgresDDL } from './postgres/ddl';
@@ -91,6 +92,41 @@ export const groupDiffs = <
 		}
 	}
 	return res;
+};
+
+// Binds the two states and the resolvers of one diff. `diff(type)` runs the diff of one entity type and asks the
+// resolver which drops and creates are renames, one time for each table if the entity type has a `table` field.
+// It applies each rename to `ddl1` and adds the delta of that rename to `renameDeltas`.
+export const entityDiffer = <M extends Record<string, Row>>(
+	ddl1: DDL<M>,
+	ddl2: DDL<M>,
+	resolverOf: RenameResolverOf,
+) => {
+	const renameDeltas: Delta[] = [];
+	const diffType = async <K extends keyof M & RenamedEntityType>(type: K) => {
+		const rows: any[] = diff(ddl1, ddl2, type);
+		const groups = 'table' in ddl1._.defs[type]
+			? groupDiffs(rows)
+			: [{
+				inserted: rows.filter((it) => it.$diffType === 'create'),
+				deleted: rows.filter((it) => it.$diffType === 'drop'),
+			}];
+		const created: M[K][] = [];
+		const deleted: M[K][] = [];
+		const renamed: { from: M[K]; to: M[K] }[] = [];
+		for (const group of groups) {
+			const result = await resolverOf(type)({ created: group.inserted, deleted: group.deleted });
+			created.push(...result.created);
+			deleted.push(...result.deleted);
+			renamed.push(...result.renamedOrMoved);
+		}
+		for (const { from, to } of renamed) {
+			const renameDelta = ddl1.rename(from, { name: to.name, schema: to.schema });
+			if (renameDelta) renameDeltas.push(renameDelta);
+		}
+		return { created, deleted, renamed };
+	};
+	return { diff: diffType, renameDeltas };
 };
 
 export function inspect(it: any): string {
@@ -248,8 +284,9 @@ export interface SchemaMetadata {
 
 /*
 	DFS topological sort of create_view statements
-	Every view goes after the views it reads from (direct dependencies from metadata, see `findViewDependencies` in dialects/drizzle.ts)
-	dependencies that are not created in this migration are skipped, without metadata the order is kept as is
+	Every view goes after the views it reads from in `viewDependencies`. For Postgres they come from
+	`viewsReadIn` in postgres/diff.ts, and for the other dialects from `findViewDependencies` in dialects/drizzle.ts.
+	Dependencies that are not in `statements` are skipped. Without `viewDependencies` the order is kept as is.
 
 	fixes https://github.com/drizzle-team/drizzle-orm/issues/4520 and https://github.com/drizzle-team/drizzle-orm/issues/6176
 */

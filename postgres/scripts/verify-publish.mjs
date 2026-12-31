@@ -4,15 +4,11 @@
 // file removed from dist/, which would make a deleted-file check untestable.
 //   node scripts/verify-publish.mjs   (or: bun run verify:publish)
 import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'postgres-verify-'));
-process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
-execFileSync('npm', ['pack', '--pack-destination', tmp], { stdio: 'inherit' });
-// scoped names flatten: @drizzle-team/postgres -> drizzle-team-postgres-<version>.tgz
-const tgz = path.join(tmp, fs.readdirSync(tmp).find((f) => f.endsWith('.tgz')));
+// The same pack that the publish workflow runs. It writes package.tgz to the package folder.
+execFileSync('node', ['../scripts/pack.mjs'], { stdio: 'inherit' });
+const tgz = path.join(process.cwd(), 'package.tgz');
 
 const bin = (name) => path.join(process.cwd(), 'node_modules', '.bin', name);
 

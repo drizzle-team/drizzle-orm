@@ -63,10 +63,6 @@ jobs:
       # The build of Drizzle Pulse imports drizzle-orm from drizzle-orm/dist.
       - run: pnpm build:orm
         working-directory: .
-      # pnpm pack replaces the workspace: ranges in the tarball manifest. npm publish does not.
-      - name: Pack and publish
-        run: |
-          set -euo pipefail
-          pnpm pack --pack-destination "$RUNNER_TEMP"
-          VERSION=$(node -p "require('./package.json').version")
-          npm publish "$RUNNER_TEMP/drizzle-pulse-$VERSION.tgz" --tag latest
+      # The pack script removes the catalog: and workspace: ranges from the tarball manifest. npm publish does not.
+      - run: npm run pack
+      - run: npm publish package.tgz --tag latest

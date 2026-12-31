@@ -93,17 +93,24 @@ export const isSystemRole = (name: string) => {
 	return systemRoles.indexOf(name) >= 0;
 };
 
-/*
-	CHECK (((email)::text <> 'test@gmail.com'::text))
-	Where (email) is column in table
-*/
-export const parseCheckDefinition = (value: string): string => {
-	return value.replace(/^CHECK\s*\(\(/, '').replace(/\)\)\s*$/, '');
-};
+const identifierPattern = /"(?:[^"]|"")*"|[A-Za-z_][\w$]*/;
+const literalOrQualifiedNamePattern = new RegExp(
+	`\\b[be]'(?:[^'\\\\]|\\\\.)*'|'(?:[^']|'')*'|(${identifierPattern.source})((?:\\.(?:${identifierPattern.source})){2,})|"(?:[^"]|"")*"`,
+	'g',
+);
 
-export const parseViewDefinition = (value: string | null | undefined): string | null => {
+// CockroachDB writes every relation in a view as database.schema.name.
+export const parseViewDefinition = (value: string | null | undefined, database: string): string | null => {
 	if (!value) return null;
-	return value.replace(/\s+/g, ' ').replace(';', '').trim();
+	return value
+		.replace(/\s+/g, ' ')
+		.replace(';', '')
+		.trim()
+		.replace(literalOrQualifiedNamePattern, (match, first: string | undefined, rest: string | undefined) => {
+			if (!first || !rest) return match;
+			const name = first.startsWith('"') ? first.slice(1, -1).replaceAll('""', '"') : first;
+			return name === database ? rest.slice(1) : match;
+		});
 };
 
 export const defaultNameForIdentitySequence = (table: string, column: string) => {
@@ -1824,3 +1831,8 @@ export const typeFor = (type: string, isEnum: boolean): SqlType => {
 	if (Inet.is(type)) return Inet;
 	return Custom;
 };
+
+// Keywords that a policy can list in place of a role. The convertor writes them without quotes, and the
+// conflict check skips them, because no schema can rename or drop them. Cockroach does not accept
+// `current_role` there, so the convertor quotes it as the name of a role.
+export const builtinPolicyRoles = ['current_user', 'session_user', 'public'];

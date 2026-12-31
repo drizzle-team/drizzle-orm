@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import type { MigrationMeta } from '~/migrator';
-import { getMigrationsToRun } from '~/migrator.utils';
+import { getMigrationsToRun, type MigrationMeta } from '~/migrator.utils';
 
 describe('filter migrations to run: util function test', () => {
 	test('normal chronological migrations', async () => {

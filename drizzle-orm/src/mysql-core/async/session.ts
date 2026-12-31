@@ -1,7 +1,8 @@
 import { entityKind } from '~/entity.ts';
 import { DrizzleQueryError, TransactionRollbackError } from '~/errors.ts';
 import type { Logger } from '~/logger.ts';
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import type { MigrationMeta } from '~/migrator.utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { asyncMigrationRunner, asyncQueryRuntime, runAsyncProgram } from '~/runtime/async.ts';
 import type { QueryRuntime } from '~/runtime/core.ts';
@@ -30,7 +31,7 @@ export interface MySqlAsyncRuntimeHKT extends MySqlRuntimeHKT {
 }
 
 export interface MySqlAsyncPreparedQuery<T extends MySqlPreparedQueryConfig> {
-	/** Runs the query with values for it's placeholders and returns a Promise of the result */
+	/** Runs the query with values for its placeholders and returns a Promise of the result */
 	execute(placeholderValues?: Record<string, unknown>): Promise<T['execute']>;
 }
 

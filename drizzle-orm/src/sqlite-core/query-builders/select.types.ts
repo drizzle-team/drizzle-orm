@@ -8,6 +8,8 @@ import type {
 	SelectedFields as SelectFieldsBase,
 	SelectedFieldsFlat as SelectFieldsFlatBase,
 	SelectedFieldsOrdered as SelectFieldsOrderedBase,
+	SelectedFieldsReturning as SelectedFieldsReturningBase,
+	SelectedFieldsReturningNested as SelectedFieldsReturningNestedBase,
 } from '~/operations.ts';
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
 import type {
@@ -18,6 +20,7 @@ import type {
 	JoinNullability,
 	JoinType,
 	MapColumnsToTableAlias,
+	MapSelectionToAlias,
 	SelectMode,
 	SelectResult,
 	SetOperator,
@@ -46,7 +49,7 @@ export type BuildAliasTable<TTable extends SQLiteTable | View, TAlias extends st
 	: TTable extends View ? SQLiteViewWithSelection<
 			UpdateViewConfig<TTable['_'], {
 				name: TAlias;
-				selectedFields: MapColumnsToTableAlias<TTable['_']['selectedFields'], TAlias, 'sqlite'>;
+				selectedFields: MapSelectionToAlias<TTable['_']['selectedFields'], TAlias, 'sqlite'>;
 				isAlias: true;
 			}>
 		>
@@ -127,6 +130,10 @@ export type SQLiteSelectCrossJoinFn<
 >(table: TJoinedTable) => SQLiteSelectJoin<T, TDynamic, 'cross', TJoinedTable, TJoinedName>;
 
 export type SelectedFieldsFlat = SelectFieldsFlatBase<SQLiteColumn>;
+
+export type SelectedFieldsReturning = SelectedFieldsReturningBase<SQLiteColumn>;
+
+export type SelectedFieldsReturningNested = SelectedFieldsReturningNestedBase<SQLiteColumn, SQLiteTable>;
 
 export type SelectedFields = SelectFieldsBase<SQLiteColumn, SQLiteTable>;
 

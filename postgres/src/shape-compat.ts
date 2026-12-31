@@ -68,6 +68,30 @@ export class ShapeMismatchError extends Error {
 }
 addBrand(ShapeMismatchError, 'ShapeMismatchError');
 
+/** What the driver throws for a shape whose column count isn't the result's: a shape is positional, so its columns
+ *  would read the wrong ones, or past the end of the row. */
+export class ShapeWidthError extends Error {
+	constructor(declared: number, returned: readonly string[]) {
+		super(
+			`@drizzle/postgres: shape declares ${declared} column(s) but the statement returned ${returned.length} (${
+				returned.join(', ')
+			}) — a shape is positional, so a mismatch would decode the wrong column`,
+		);
+		this.name = 'ShapeWidthError';
+	}
+}
+addBrand(ShapeWidthError, 'ShapeWidthError');
+
+/** Throws a ShapeWidthError unless a shape of `declared` columns fits the statement's `fields`. A statement that
+ *  returns no columns (DDL, a write without RETURNING) fits no shape: one on it is a mistake, like a wrong width. */
+export function checkShapeWidth<F>(declared: number, fields: readonly F[], nameOf: (f: F) => string): void {
+	const n = fields.length;
+	if (declared === n) return;
+	const names: string[] = new Array(n);
+	for (let i = 0; i < n; i++) names[i] = nameOf(fields[i]!);
+	throw new ShapeWidthError(declared, names);
+}
+
 type Convert = (v: unknown) => unknown;
 /** How to read a mismatched column: decode it as `read`, then `convert` the value. */
 interface Reading {

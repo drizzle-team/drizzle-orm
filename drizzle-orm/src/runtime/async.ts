@@ -2,7 +2,7 @@ import { DrizzleQueryError } from '~/errors.ts';
 import type { SQL } from '~/sql/sql.ts';
 import { hasTelemetry } from '~/tracing.ts';
 import type { MigrationRunner } from '~/up-migrations/utils.ts';
-import { type QueryProgram, type QueryRuntime, runProgram, tracedSpan } from './core.ts';
+import { type ProgramRuntime, type QueryProgram, type QueryRuntime, runProgram, tracedSpan } from './core.ts';
 
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
 	value !== null && typeof value === 'object' && typeof (value as PromiseLike<unknown>).then === 'function';
@@ -38,8 +38,14 @@ export const tracedAsyncQueryRuntime: QueryRuntime = {
 	span: hasTelemetry ? tracedSpan : undefined,
 };
 
+const asyncProgramRuntime: ProgramRuntime = {
+	...asyncQueryRuntime,
+	match: (first, onSuccess, onFailure) => isThenable(first) ? first.then(onSuccess, onFailure) : onSuccess(first),
+	fail: (error) => Promise.reject(error),
+};
+
 export const runAsyncProgram = <A>(body: () => QueryProgram<A>): Promise<A> =>
-	Promise.resolve(runProgram(asyncQueryRuntime, body) as A | Promise<A>);
+	Promise.resolve(runProgram(asyncProgramRuntime, body) as A | Promise<A>);
 
 export interface AsyncMigrationSession {
 	execute(query: SQL): unknown;

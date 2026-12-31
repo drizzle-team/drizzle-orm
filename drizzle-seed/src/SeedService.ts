@@ -815,105 +815,103 @@ export class SeedService {
 
 			// if table posts contains foreign key to table users, then rel.table === 'posts' and rel.refTable === 'users',
 			// because table posts has reference to table users.
-			if (filteredRelations.length !== 0) {
-				for (const rel of filteredRelations) {
-					if (
-						table.withFromTable[rel.refTable] !== undefined
-						&& table.withCount !== undefined
-					) {
-						tableCount = table.withCount;
-					}
+			for (const rel of filteredRelations) {
+				if (
+					table.withFromTable[rel.refTable] !== undefined
+					&& table.withCount !== undefined
+				) {
+					tableCount = table.withCount;
+				}
 
-					for (let colIdx = 0; colIdx < rel.columns.length; colIdx++) {
-						let refColumnValues: GeneratedValueType[];
-						let hasSelfRelation: boolean = false;
-						let repeatedValuesCount:
-								| number
-								| { weight: number; count: number | number[] }[]
-								| undefined,
-							weightedCountSeed: number | undefined;
-						let genObj: AbstractGenerator<any> | undefined;
+				for (let colIdx = 0; colIdx < rel.columns.length; colIdx++) {
+					let refColumnValues: GeneratedValueType[];
+					let hasSelfRelation: boolean = false;
+					let repeatedValuesCount:
+							| number
+							| { weight: number; count: number | number[] }[]
+							| undefined,
+						weightedCountSeed: number | undefined;
+					let genObj: AbstractGenerator<any> | undefined;
+
+					if (
+						rel.table === rel.refTable
+						&& tableGenerators[rel.columns[colIdx]!]?.wasRefined === false
+					) {
+						const refColName = rel.refColumns[colIdx] as string;
+						pRNGSeed = this.hashFromStringGenerator!.generate({
+							input: `${table.tableName}.${refColName}`,
+						});
+
+						const refColumnGenerator: typeof tableGenerators = {};
+						refColumnGenerator[refColName] = {
+							...tableGenerators[refColName]!,
+							pRNGSeed,
+						};
+
+						// a self relation draws its values from the very column it points at, so that column is
+						// generated once up front and then sampled
+						refColumnValues = [];
+						for (
+							const batch of this.generateRowBatches({
+								tableGenerators: refColumnGenerator,
+								count: tableCount,
+								batchSize: Math.max(1, tableCount ?? this.defaultCountForTable),
+							})
+						) {
+							for (const row of batch) refColumnValues.push(row[refColName]);
+						}
+
+						hasSelfRelation = true;
+						genObj = tableGenerators[rel.columns[colIdx]!]!.generator!;
+						genObj.updateParams({ columnName: rel.columns[colIdx]!, paramsToUpdate: { values: refColumnValues } });
+					} else if (
+						tableGenerators[rel.columns[colIdx]!]?.wasDefinedBefore === false
+						&& tableGenerators[rel.columns[colIdx]!]?.wasRefined === false
+					) {
+						refColumnValues = tablesValues
+							.find((val) => val.tableName === rel.refTable)!
+							.rows!.map((row) => row[rel.refColumns[colIdx]!]!);
 
 						if (
-							rel.table === rel.refTable
-							&& tableGenerators[rel.columns[colIdx]!]?.wasRefined === false
+							table.withFromTable[rel.refTable] !== undefined
+							&& table.withFromTable[rel.refTable]!.repeatedValuesCount
+								!== undefined
 						) {
-							const refColName = rel.refColumns[colIdx] as string;
-							pRNGSeed = this.hashFromStringGenerator!.generate({
-								input: `${table.tableName}.${refColName}`,
-							});
-
-							const refColumnGenerator: typeof tableGenerators = {};
-							refColumnGenerator[refColName] = {
-								...tableGenerators[refColName]!,
-								pRNGSeed,
-							};
-
-							// a self relation draws its values from the very column it points at, so that column is
-							// generated once up front and then sampled
-							refColumnValues = [];
-							for (
-								const batch of this.generateRowBatches({
-									tableGenerators: refColumnGenerator,
-									count: tableCount,
-									batchSize: Math.max(1, tableCount ?? this.defaultCountForTable),
-								})
-							) {
-								for (const row of batch) refColumnValues.push(row[refColName]);
-							}
-
-							hasSelfRelation = true;
-							genObj = tableGenerators[rel.columns[colIdx]!]!.generator!;
-							genObj.updateParams({ columnName: rel.columns[colIdx]!, paramsToUpdate: { values: refColumnValues } });
-						} else if (
-							tableGenerators[rel.columns[colIdx]!]?.wasDefinedBefore === false
-							&& tableGenerators[rel.columns[colIdx]!]?.wasRefined === false
-						) {
-							refColumnValues = tablesValues
-								.find((val) => val.tableName === rel.refTable)!
-								.rows!.map((row) => row[rel.refColumns[colIdx]!]!);
-
-							if (
-								table.withFromTable[rel.refTable] !== undefined
-								&& table.withFromTable[rel.refTable]!.repeatedValuesCount
-									!== undefined
-							) {
-								repeatedValuesCount = table.withFromTable[rel.refTable]!.repeatedValuesCount;
-								weightedCountSeed = table.withFromTable[rel.refTable]!.weightedCountSeed;
-							}
-
-							// TODO: revise maybe need to select version of generator here too
-							genObj = tableGenerators[rel.columns[colIdx]!]!.generator!;
-							genObj.updateParams({ columnName: rel.columns[colIdx]!, paramsToUpdate: { values: refColumnValues } });
-
-							// a column that is part of a composite unique key is generated together with the rest of the
-							// key, by walking the combinations of their values - which cannot also honour how many times
-							// each referenced value is meant to repeat
-							if (
-								repeatedValuesCount !== undefined
-								&& genObj.getEntityKind() === 'GenerateCompositeUniqueKey'
-							) {
-								console.warn(
-									`Column '${rel.columns[colIdx]}' of the '${table.tableName}' table is part of a composite`
-										+ ` unique key, so the number of rows per '${rel.refTable}' row asked for in the 'with'`
-										+ ` option cannot be applied to it.`,
-								);
-							}
-
-							genObj.notNull = tableGenerators[rel.columns[colIdx]!]!.notNull;
-							genObj.weightedCountSeed = weightedCountSeed;
-							genObj.maxRepeatedValuesCount = repeatedValuesCount;
+							repeatedValuesCount = table.withFromTable[rel.refTable]!.repeatedValuesCount;
+							weightedCountSeed = table.withFromTable[rel.refTable]!.weightedCountSeed;
 						}
 
-						if (genObj !== undefined) {
-							tableGenerators[rel.columns[colIdx]!]!.generator = genObj;
+						// TODO: revise maybe need to select version of generator here too
+						genObj = tableGenerators[rel.columns[colIdx]!]!.generator!;
+						genObj.updateParams({ columnName: rel.columns[colIdx]!, paramsToUpdate: { values: refColumnValues } });
+
+						// a column that is part of a composite unique key is generated together with the rest of the
+						// key, by walking the combinations of their values - which cannot also honour how many times
+						// each referenced value is meant to repeat
+						if (
+							repeatedValuesCount !== undefined
+							&& genObj.getEntityKind() === 'GenerateCompositeUniqueKey'
+						) {
+							console.warn(
+								`Column '${rel.columns[colIdx]}' of the '${table.tableName}' table is part of a composite`
+									+ ` unique key, so the number of rows per '${rel.refTable}' row asked for in the 'with'`
+									+ ` option cannot be applied to it.`,
+							);
 						}
-						tableGenerators[rel.columns[colIdx]!] = {
-							...tableGenerators[rel.columns[colIdx]!]!,
-							hasSelfRelation,
-							hasRelation: true,
-						};
+
+						genObj.notNull = tableGenerators[rel.columns[colIdx]!]!.notNull;
+						genObj.weightedCountSeed = weightedCountSeed;
+						genObj.maxRepeatedValuesCount = repeatedValuesCount;
 					}
+
+					if (genObj !== undefined) {
+						tableGenerators[rel.columns[colIdx]!]!.generator = genObj;
+					}
+					tableGenerators[rel.columns[colIdx]!] = {
+						...tableGenerators[rel.columns[colIdx]!]!,
+						hasSelfRelation,
+						hasRelation: true,
+					};
 				}
 			}
 

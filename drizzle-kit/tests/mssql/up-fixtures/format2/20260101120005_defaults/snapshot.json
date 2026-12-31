@@ -1,0 +1,245 @@
+{
+  "version": "2",
+  "dialect": "mssql",
+  "id": "862120c4-0507-4fd7-8d80-8b19487dd5ef",
+  "prevIds": [
+    "ca238bbc-8cff-4a0e-b6fd-a949dce871fa"
+  ],
+  "ddl": [
+    {
+      "name": "archive",
+      "entityType": "schemas"
+    },
+    {
+      "schema": "archive",
+      "name": "posts",
+      "entityType": "tables"
+    },
+    {
+      "schema": "dbo",
+      "name": "accounts",
+      "entityType": "tables"
+    },
+    {
+      "schema": "archive",
+      "table": "posts",
+      "name": "id",
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": {
+        "seed": 1,
+        "increment": 1
+      },
+      "entityType": "columns"
+    },
+    {
+      "schema": "archive",
+      "table": "posts",
+      "name": "authorId",
+      "type": "int",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "archive",
+      "table": "posts",
+      "name": "rank",
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "archive",
+      "table": "posts",
+      "name": "content",
+      "type": "text",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "archive",
+      "table": "posts",
+      "name": "status",
+      "type": "int",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "id",
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "code",
+      "type": "int",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "full_name",
+      "type": "text",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "age",
+      "type": "int",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "archive",
+      "table": "posts",
+      "name": "posts_pk",
+      "nameExplicit": true,
+      "columns": [
+        "id"
+      ],
+      "entityType": "pks"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "users_pkey",
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "entityType": "pks"
+    },
+    {
+      "schema": "archive",
+      "table": "posts",
+      "name": "posts_authorId_users_id_fk",
+      "columns": [
+        "authorId"
+      ],
+      "nameExplicit": false,
+      "schemaTo": "dbo",
+      "tableTo": "accounts",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "archive",
+      "table": "posts",
+      "name": "posts_author_idx",
+      "columns": [
+        {
+          "value": "authorId",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "entityType": "indexes"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "accounts_age_idx",
+      "columns": [
+        {
+          "value": "age",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "entityType": "indexes"
+    },
+    {
+      "schema": "archive",
+      "table": "posts",
+      "name": "posts_rank_unique",
+      "nameExplicit": true,
+      "columns": [
+        "rank"
+      ],
+      "entityType": "uniques"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "users_code_key",
+      "nameExplicit": false,
+      "columns": [
+        "code"
+      ],
+      "entityType": "uniques"
+    },
+    {
+      "schema": "archive",
+      "table": "posts",
+      "name": "posts_rank_check",
+      "value": "[posts].[rank] > 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "accounts_age_check",
+      "value": "[accounts].[age] > 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "archive",
+      "table": "posts",
+      "name": "posts_status_default",
+      "column": "status",
+      "nameExplicit": false,
+      "default": "((0))",
+      "entityType": "defaults"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "accounts_full_name_default",
+      "column": "full_name",
+      "nameExplicit": false,
+      "default": "('nobody')",
+      "entityType": "defaults"
+    },
+    {
+      "schema": "archive",
+      "name": "current_users",
+      "definition": "select 1 as [id]",
+      "encryption": false,
+      "schemaBinding": false,
+      "viewMetadata": false,
+      "checkOption": false,
+      "entityType": "views"
+    }
+  ],
+  "renames": []
+}

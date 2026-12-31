@@ -35,7 +35,7 @@ const pgAsyncBuilders: PgDatabaseBuilders = {
 	relationalQuery: PgAsyncRelationalQuery,
 };
 
-/** The query builders of {@link BasePgAsyncDatabase.with}: they run with it's CTEs */
+/** The query builders of {@link BasePgAsyncDatabase.with}: they run with its CTEs */
 export type PgAsyncWithBuilders<TQueryResult extends PgQueryResultHKT> = Pick<
 	BasePgAsyncDatabase<TQueryResult, any>,
 	'select' | 'selectDistinct' | 'selectDistinctOn' | 'update' | 'insert' | 'delete'
@@ -130,7 +130,7 @@ export interface BasePgAsyncDatabase<
 	 *   .from(cars)
 	 *   .orderBy(cars.brand);
 	 *
-	 * // Selects the first occurrence of each unique car brand along with it's color from the 'cars' table
+	 * // Selects the first occurrence of each unique car brand along with its color from the 'cars' table
 	 * await db.selectDistinctOn([cars.brand], { brand: cars.brand, color: cars.color })
 	 *   .from(cars)
 	 *   .orderBy(cars.brand, cars.color);
@@ -336,7 +336,7 @@ export interface BasePgAsyncDatabase<
 	/**
 	 * Calls a procedure declared with {@link procedure}: `CALL "name"(p_a => $1, ...)`.
 	 *
-	 * Resolves to the record the procedure body returns (one row of it's INOUT parameters), or
+	 * Resolves to the record the procedure body returns (one row of its INOUT parameters), or
 	 * `undefined` for procedures that return nothing. Values are returned as the driver produces
 	 * them: no codecs run on `CALL` results, so `numeric`/`bigint` fields typically arrive as strings.
 	 *

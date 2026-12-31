@@ -152,7 +152,7 @@ export const schemaSquashed = object({
 	dialect: dialect,
 	tables: record(string(), tableSquashed),
 	views: record(string(), view),
-	enums: any(),
+	enums: any().optional(),
 }).strict();
 
 export type Dialect = TypeOf<typeof dialect>;

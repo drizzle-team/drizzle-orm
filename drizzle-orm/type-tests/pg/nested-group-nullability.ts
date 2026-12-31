@@ -53,10 +53,23 @@ const e4 = db.select({ n: users.name, c: { state: cities.state, zip: cities.zip 
 	.leftJoin(cities, eq(users.cityId, cities.id));
 Expect<Equal<Group<typeof e4, 'c'>, { state: string | null; zip: string | null } | null>>();
 
-// E5 — nullable-join column + a non-null SQL field -> still folded (the join column drives it)
-const e5 = db.select({ n: users.name, c: { state: cities.state, up: sql<number>`3` } }).from(users)
+// E5 — nullable-join column + an SQL field built in place -> still folded (the join column drives it)
+const e5 = db.select({ n: users.name, c: { state: cities.state, name: cities.name, up: sql<number>`3` } }).from(users)
 	.leftJoin(cities, eq(users.cityId, cities.id));
-Expect<Equal<Group<typeof e5, 'c'>, { state: string | null; up: number } | null>>();
+Expect<Equal<Group<typeof e5, 'c'>, { state: string | null; name: string; up: number } | null>>();
+
+// E5b — same with a nullable SQL field -> the field keeps its own nullability
+const e5b = db.select({ n: users.name, c: { name: cities.name, up: sql<number | null>`null` } }).from(users)
+	.leftJoin(cities, eq(users.cityId, cities.id));
+Expect<Equal<Group<typeof e5b, 'c'>, { name: string; up: number | null } | null>>();
+
+// E5c — same as E5 with an aliased in-place SQL field, and INNER-joined -> plain fields
+const e5c = db.select({ n: users.name, c: { name: cities.name, up: sql<number>`3`.as('up') } }).from(users)
+	.leftJoin(cities, eq(users.cityId, cities.id));
+Expect<Equal<Group<typeof e5c, 'c'>, { name: string; up: number } | null>>();
+const e5d = db.select({ n: users.name, c: { name: cities.name, up: sql<number>`3` } }).from(users)
+	.innerJoin(cities, eq(users.cityId, cities.id));
+Expect<Equal<Group<typeof e5d, 'c'>, { name: string; up: number }>>();
 
 // E7 — same shape as E4 but INNER-joined (not-null) -> NOT folded
 const e7 = db.select({ n: users.name, c: { state: cities.state, zip: cities.zip } }).from(users)

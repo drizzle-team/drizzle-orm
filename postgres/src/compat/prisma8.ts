@@ -74,9 +74,9 @@ export class PrismaPgClient {
 		const name = typeof config === 'string' ? undefined : config.name;
 		if (name) opts.name = name;
 		const held = this.#held;
-		if (held) return held.conn.query(text, params, opts) as Promise<never>;
-		if (BEGINS.test(text)) return this.#hold().then((h) => h.conn.query(text, params, opts) as Promise<never>);
-		return this.#pool.query(text, params, opts) as unknown as Promise<PrismaPgResult>; // a PoolQuery: then/catch/finally
+		if (held) return held.conn.execute(text, params, opts) as Promise<never>;
+		if (BEGINS.test(text)) return this.#hold().then((h) => h.conn.execute(text, params, opts) as Promise<never>);
+		return this.#pool.execute(text, params, opts) as unknown as Promise<PrismaPgResult>;
 	}
 
 	/** Return the lease. `destroy` (Prisma passes it for a connection it gave up on) closes a held connection
@@ -97,15 +97,15 @@ export class PrismaPgClient {
 
 	/** pg clients are EventEmitters; Prisma subscribes to 'error' and 'end', which a lease never emits (its
 	 *  failures arrive as rejected queries). */
-	on(): this {
+	on(_event?: string, _listener?: (...args: any[]) => void): this {
 		return this;
 	}
 
-	off(): this {
+	off(_event?: string, _listener?: (...args: any[]) => void): this {
 		return this;
 	}
 
-	removeListener(): this {
+	removeListener(_event?: string, _listener?: (...args: any[]) => void): this {
 		return this;
 	}
 
@@ -155,16 +155,18 @@ export class PrismaPgPool {
 		return this.pool.end();
 	}
 
-	on(): this {
+	on(_event?: string, _listener?: (...args: any[]) => void): this {
 		return this;
 	}
 }
 
+export type PrismaPgPoolConfig = Omit<PoolConfig, 'textValues' | 'temporal' | 'int8' | 'types' | 'jsonBigints'>;
+
 /** Create a pool for Prisma 8's `postgres({ binding: { kind: 'pgPool', pool } })`. Accepts a config or a
  *  `postgres://…` connection string. Every value decodes to server text, and every session starts with
  *  Prisma's settings (DateStyle=ISO is the driver's default; lc_monetary=C is added to `options`). */
-export function createPool(config: string | PoolConfig = {}): PrismaPgPool {
-	const c = resolveUrl(typeof config === 'string' ? { url: config } : config); // a url's own options count too
+export function createPool(config: string | PrismaPgPoolConfig = {}): PrismaPgPool {
+	const c = resolveUrl(typeof config === 'string' ? { url: config } : config as PoolConfig); // a url's own options count too
 	const options = c.options && /lc_monetary/i.test(c.options)
 		? c.options
 		: [c.options, '-c lc_monetary=C'].filter(Boolean).join(' ');

@@ -1,7 +1,7 @@
 // Unit tests for BINARY wire-format decoding (decode2, opt-in per column via format:'binary'). Each
 // value is encoded to the exact bytes PostgreSQL sends in binary result format (wire.bin.*), wrapped
 // in a DataRow, and decoded by the codegen binary path — asserting the round-trip. (The live server
-// agrees: test/integration/binary-golden.test.ts requests binary from real PG and decodes the same way.)
+// agrees: 'binary-golden' in test/common/index.ts requests binary from real PG and decodes the same way.)
 import { describe, expect, test } from 'bun:test';
 import { compileRow } from '../../src/decode.ts';
 import type { CodegenCol } from '../../src/decode.ts';

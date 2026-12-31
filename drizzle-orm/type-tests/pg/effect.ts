@@ -13,6 +13,7 @@ import { makeWithDefaults as makePgliteWithDefaults } from '~/effect-pglite/inde
 import type { EffectPgDatabase, EffectPgQueryResult } from '~/effect-postgres/index.ts';
 import { make, makeWithDefaults } from '~/effect-postgres/index.ts';
 import { migrate } from '~/effect-postgres/migrator.ts';
+import type { MigrateError } from '~/errors.ts';
 import { PgEffectDatabase } from '~/pg-core/effect/db.ts';
 import { PgQueryResultHKT } from '~/pg-core/session.ts';
 import { makeWithDefaults as makeDrizzlePostgresWithDefaults } from '~/postgres/effect/index.ts';
@@ -224,7 +225,7 @@ declare const db: EffectPgDatabase<Record<string, never>>;
 	Expect<
 		Equal<
 			MigrateEffect,
-			Effect.Effect<undefined, SqlError | EffectDrizzleQueryError | MigratorInitError, never>
+			Effect.Effect<undefined, SqlError | EffectDrizzleQueryError | MigratorInitError | MigrateError, never>
 		>
 	>;
 }

@@ -36,3 +36,15 @@ It prints the median time of each case for 100, 200 and 400 tables. Options:
 - `DDL_DIFF_PROFILE=ddl-diff.cpuprofile` also writes a CPU profile of one "empty -> full" diff of the largest size. Open it in Chrome DevTools (Performance tab) or in VS Code.
 
 Compare times between runs on the same machine only.
+
+`introspect-bench.test.ts` times introspection of an existing database: `fromDatabase` as `pull` and `push` run it. It is skipped unless `INTROSPECT_BENCH_URL` is set. Run it from `drizzle-kit`:
+
+```sh
+INTROSPECT_BENCH_URL=postgres://user:password@localhost:5432/db pnpm vitest run tests/postgres/introspect-bench.test.ts
+```
+
+It prints the server version, then the median total time, the number of queries per run, the number of entities it found and the median time of each catalog query, slowest first. Options:
+
+- `INTROSPECT_BENCH_RUNS=10` sets the runs (5 by default, after one warm-up run).
+- `INTROSPECT_BENCH_POOL=16` sets the connections (1 by default). drizzle-kit connects with one connection, so the queries of one introspection run one after another and the total is close to their sum. With more connections, the queries that do not wait for each other run at the same time.
+- `INTROSPECT_BENCH_TABLE=public.users` introspects only that table (`users` alone means `public.users`), through a filter of `fromDatabase`.

@@ -2072,7 +2072,10 @@ export class MyDurableObject extends DurableObject {
 				.all();
 
 			Expect<
-				Equal<{ userId: number; name: string; userCity: string; cityId: number; cityName: string }[], typeof result>
+				Equal<
+					{ userId: number; name: string; userCity: string; cityId: number | null; cityName: string | null }[],
+					typeof result
+				>
 			>;
 
 			expect(result).deep.equal([{ userId: 1, name: 'John', userCity: 'New York', cityId: 1, cityName: 'Paris' }]);

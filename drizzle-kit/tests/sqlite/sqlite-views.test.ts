@@ -1,5 +1,5 @@
-import { gt, sql } from 'drizzle-orm';
-import { int, integer, sqliteTable, sqliteView } from 'drizzle-orm/sqlite-core';
+import { eq, gt, sql } from 'drizzle-orm';
+import { alias, int, integer, sqliteTable, sqliteView } from 'drizzle-orm/sqlite-core';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { diff, prepareTestDatabase, push, TestDatabase } from './mocks';
 
@@ -399,4 +399,30 @@ test('topological sort test. drop 2 dependent views', async () => {
 	];
 	expect(st1).toStrictEqual(expectedSt1);
 	expect(pst1).toStrictEqual(expectedSt1);
+});
+
+// joined and aliased views are found as dependencies, dependents come first by name and by key
+test('topological sort test. joined and aliased views are created after views they read', async () => {
+	const t = sqliteTable('t', { id: integer() });
+	const zBase = sqliteView('z_base').as((qb) => qb.select({ id: t.id }).from(t));
+	const aliased = alias(zBase, 'x');
+	const aJoined = sqliteView('a_joined').as((qb) =>
+		qb.select({ id: t.id }).from(t).leftJoin(zBase, eq(zBase.id, t.id))
+	);
+	const bAliased = sqliteView('b_aliased').as((qb) => qb.select({ id: aliased.id }).from(aliased));
+	const cAliasedJoined = sqliteView('c_aliased_joined').as((qb) =>
+		qb.select({ id: t.id }).from(t).leftJoin(aliased, eq(aliased.id, t.id))
+	);
+	const to = { aJoined, bAliased, cAliasedJoined, zBase, t };
+
+	// would throw if a dependent were created before its dependency
+	const { sqlStatements: pst } = await push({ db, to });
+
+	expect(pst).toStrictEqual([
+		'CREATE TABLE `t` (\n\t`id` integer\n);\n',
+		'CREATE VIEW `z_base` AS select "id" from "t";',
+		'CREATE VIEW `a_joined` AS select "t"."id" from "t" left join "z_base" on "z_base"."id" = "t"."id";',
+		'CREATE VIEW `b_aliased` AS select "id" from "z_base" "x";',
+		'CREATE VIEW `c_aliased_joined` AS select "t"."id" from "t" left join "z_base" "x" on "x"."id" = "t"."id";',
+	]);
 });

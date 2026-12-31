@@ -1,4 +1,5 @@
 import type { BatchMetrics, Connection, Pool, QueryResult, ShapeSpec } from '#postgres';
+import { isBrand } from '#postgres/brand';
 import type { BatchItem, SettledQueryResult } from '~/batch.ts';
 import type { GetColumnData } from '~/column.ts';
 import { entityKind } from '~/entity.ts';
@@ -25,7 +26,7 @@ import type { AnyRelations } from '~/relations.ts';
 import type { Query } from '~/sql/sql.ts';
 import type { InferInsertModel } from '~/table.ts';
 import type { Simplify } from '~/utils.ts';
-import { batchItemParams, buildBulkInsert, buildBulkUpdate, buildPoolQueries } from './utils.ts';
+import { batchItemParams, buildBulkInsert, buildBulkUpdate, buildMultiQueries } from './utils.ts';
 
 export type PostgresClient = Pool | Connection;
 
@@ -62,12 +63,12 @@ export type PostgresBulkUpdateValue<TTable extends PgTable, TBy> = Simplify<
 	}
 >;
 
-export type PostgresBulkResult = Omit<QueryResult<never>, 'metrics' | 'debug'>;
+export type PostgresBulkResult = Omit<QueryResult<unknown>, 'metrics' | 'debug'>;
 
 export type PostgresBatchOptions = PostgresBatchTransactionOptions & {
 	/**
 	 * Return the batch's telemetry from the driver as `response.metrics`: each query's metrics plus what the batch
-	 * did as a whole, such as it's network round trips and how many statements the server parsed or reused.
+	 * did as a whole, such as its network round trips and how many statements the server parsed or reused.
 	 * `true` gives milliseconds as floats, `'ms'` whole milliseconds, `'us'` whole microseconds.
 	 */
 	metrics?: boolean | 'ms' | 'us';
@@ -97,7 +98,7 @@ export type PostgresBatchTransactionOptions =
  */
 export type PostgresBatchItem = BatchItem<'pg'> | PgAsyncPreparedQuery<any> | PgAsyncBoundQuery<any>;
 
-/** What one {@link PostgresBatchItem} resolves to, the same value awaiting it on it's own would give. */
+/** What one {@link PostgresBatchItem} resolves to, the same value awaiting it on its own would give. */
 export type PostgresBatchItemResult<TItem> = TItem extends { readonly _: { readonly result: infer TResult } } ? TResult
 	: TItem extends { readonly prepared: { execute(...args: any[]): Promise<infer TResult> } } ? TResult
 	: TItem extends { execute(...args: any[]): Promise<infer TResult> } ? TResult
@@ -159,17 +160,11 @@ export class PostgresSession<
 			: undefined;
 
 		const executor = async (params?: unknown[]) => {
-			const q = mode === 'arrays'
-				? this.client.query(
-					query.sql,
-					params ?? [],
-					{ name: queryName, mode: 'array', shape },
-				)
-				: this.client.query(
-					query.sql,
-					params ?? [],
-					{ name: queryName, mode: 'object', shape },
-				);
+			const q = this.client.execute(query.sql, params, {
+				name: queryName,
+				mode: mode === 'arrays' ? 'array' : 'object',
+				shape,
+			});
 
 			if (mode === 'raw') return q;
 			return q.then((r) => r.rows);
@@ -187,13 +182,16 @@ export class PostgresSession<
 		);
 	}
 
-	/** Atomic: runs all queries in one transaction on a single pooled connection */
+	/**
+	 * Atomic: runs all queries in one transaction on a single connection. Inside a transaction, a savepoint on its
+	 * connection
+	 */
 	async batch<U extends PostgresBatchItem, T extends Readonly<[U, ...U[]]>>(
 		queries: T,
 		options?: PostgresBatchOptions,
 	): Promise<any[]> {
-		const { pool, prepared, built } = this.buildMulti('batch', queries);
-		return pool.batch(built, options).catch((e) => {
+		const { prepared, built } = buildMultiQueries(queries, this.logger);
+		return this.client.batch(built, options).catch((e) => {
 			const index = (e as { failedQueryIndex?: unknown } | null)?.failedQueryIndex;
 			const query = typeof index === 'number' ? prepared[index] : undefined;
 			if (!query) throw e;
@@ -207,15 +205,15 @@ export class PostgresSession<
 	}
 
 	/**
-	 * Non-atomic: pipelines all queries on a single pooled connection, each in it's own autocommit
+	 * Non-atomic: pipelines all queries on a single connection, each in its own autocommit
 	 *
 	 * Never throws on a query failure: resolves with one `PromiseSettledResult` per query, in input order
 	 */
 	async pipeline<U extends PostgresBatchItem, T extends Readonly<[U, ...U[]]>>(
 		queries: T,
 	): Promise<SettledQueryResult<any>[]> {
-		const { pool, prepared, built } = this.buildMulti('pipeline', queries);
-		return pool.pipeline(built).then((results) =>
+		const { prepared, built } = buildMultiQueries(queries, this.logger);
+		return this.client.pipeline(built).then((results) =>
 			mapSettledResults(prepared, results, (i, cause) => this.queryError(prepared[i]!, cause, queries[i]!))
 		);
 	}
@@ -228,7 +226,9 @@ export class PostgresSession<
 	async parallel<U extends PostgresBatchItem, T extends Readonly<[U, ...U[]]>>(
 		queries: T,
 	): Promise<SettledQueryResult<any>[]> {
-		const { pool, prepared, built } = this.buildMulti('parallel', queries);
+		const pool = this.client;
+		if (!isBrand<Pool>(pool, 'Pool')) throw new Error('`parallel` method is only supported on connection pools!');
+		const { prepared, built } = buildMultiQueries(queries, this.logger);
 		return pool.parallel(built).then((results) =>
 			mapSettledResults(prepared, results, (i, cause) => this.queryError(prepared[i]!, cause, queries[i]!))
 		);
@@ -267,16 +267,6 @@ export class PostgresSession<
 		);
 	}
 
-	private buildMulti(method: 'batch' | 'pipeline' | 'parallel', queries: Readonly<PostgresBatchItem[]>) {
-		const { pool, prepared, built } = buildPoolQueries(
-			this.client,
-			method,
-			queries,
-			(sql, params) => this.logger.logQuery(sql, params),
-		);
-		return { pool, prepared: prepared as PgAsyncPreparedQuery<any>[], built };
-	}
-
 	override async transaction<T>(
 		transaction: (tx: PostgresTransaction<TRelations>) => Promise<T>,
 		config?: PgTransactionConfig | undefined,
@@ -284,7 +274,7 @@ export class PostgresSession<
 		return this.client.transaction({
 			deferrable: config?.deferrable,
 			isolation: config?.isolationLevel,
-			readOnly: config?.accessMode === 'read only',
+			readOnly: config?.accessMode === undefined ? undefined : config.accessMode === 'read only',
 		}, async (clTx) => {
 			const session = new PostgresSession(clTx, this.dialect, this.relations, this.options);
 			const tx = new PostgresTransaction<TRelations>(
@@ -311,6 +301,28 @@ export class PostgresTransaction<
 
 	/** @internal */
 	declare session: PostgresSession<TRelations>;
+
+	/**
+	 * Runs multiple queries at once in a savepoint of this transaction, as `db.batch` runs them in a transaction of
+	 * their own: pipelined on the transaction's connection, all or nothing
+	 *
+	 * A failing query rolls back to the savepoint and throws its error; the transaction goes on, as after a nested
+	 * `tx.transaction` that threw
+	 *
+	 * ```ts
+	 * await db.transaction(async (tx) => {
+	 * 	const [inserted, allUsers] = await tx.batch([
+	 * 		tx.insert(users).values({ name: 'John' }).returning(),
+	 * 		tx.select().from(users),
+	 * 	]);
+	 * });
+	 * ```
+	 */
+	async batch<U extends PostgresBatchItem, T extends Readonly<[U, ...U[]]>>(
+		batch: T,
+	): Promise<PostgresBatchResponse<T>> {
+		return this.session.batch(batch) as Promise<PostgresBatchResponse<T>>;
+	}
 
 	/**
 	 * Inserts rows in bulk as multi-row `values` statements, filling `$defaultFn` / `$onUpdateFn` like `tx.insert(...)`

@@ -1,4 +1,4 @@
-import { aliasedTable, getOriginalColumnFromAlias } from '~/alias.ts';
+import { aliasedTable, aliasedTableSQL, aliasedViewSQL, getOriginalColumnFromAlias } from '~/alias.ts';
 import { CockroachColumn } from '~/cockroach-core/columns/index.ts';
 import type {
 	AnyCockroachSelectQueryBuilder,
@@ -9,12 +9,12 @@ import type {
 } from '~/cockroach-core/query-builders/index.ts';
 import type { CockroachSelectConfig, SelectedFieldsOrdered } from '~/cockroach-core/query-builders/select.types.ts';
 import { CockroachTable } from '~/cockroach-core/table.ts';
-import { CodecsCollection } from '~/codecs.ts';
+import { type CodecIdentifier, CodecsCollection, jsonObjectCodecs } from '~/codecs.ts';
 import { Column } from '~/column.ts';
 import { entityKind, is } from '~/entity.ts';
 import { DrizzleError } from '~/errors.ts';
-import type { MigrationConfig, MigrationMeta, MigratorInitFailResponse } from '~/migrator.ts';
-import { getMigrationsToRun } from '~/migrator.utils.ts';
+import type { MigrationConfig, MigratorInitFailResponse } from '~/migrator.ts';
+import { getMigrationsToRun, type MigrationMeta } from '~/migrator.utils.ts';
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
 import type {
 	AnyOne,
@@ -35,17 +35,24 @@ import {
 	relationExtrasToSQL,
 	relationsOrderToSQL,
 	relationToSQL,
+	type RqbCustomColumn,
 } from '~/relations.ts';
 import { commonStringChunks, StringChunk } from '~/sql/common-chunks.ts';
+import type { JsonArray, JsonObject, JsonObjectSelectionField } from '~/sql/sql.ts';
 import { type Name, type Query, SQL, sql, type SQLChunk, ValueRows } from '~/sql/sql.ts';
-import { chunkKindOf, chunkKinds, isChunk, unqualifyColumns } from '~/sql/sql.ts';
+import { chunkKindOf, chunkKinds, isChunk, isSQLWrapper, unqualifyColumns } from '~/sql/sql.ts';
 import type { Subquery } from '~/subquery.ts';
 import { getTableName, Qualifier, Table, TableColumns } from '~/table.ts';
 import { upgradeIfNeeded } from '~/up-migrations/cockroach.ts';
 import {
+	assertUnreachable,
+	describeUnknown,
+	firstFieldOf,
+	getColumnFromDecoder,
 	makeDefaultQueryMapper,
 	makeJitQueryMapper,
 	memoizeEscape,
+	memoizeStringChunk,
 	type RowsMapperGenerator,
 	type UpdateSet,
 } from '~/utils.ts';
@@ -63,12 +70,15 @@ export interface CockroachDialectConfig {
 
 const escapeCockroachName = memoizeEscape((name) => `"${name.replace(/"/g, '""')}"`);
 // Stored separately - differ per dialect
-const rqbChunks = {
+const cockroachCommonStringChunks = {
 	relationField: new StringChunk('."r" as '),
 	joinOne: new StringChunk(' left join lateral(select row_to_json("t".*) "r" from ('),
 	joinMany: new StringChunk(` left join lateral(select coalesce(json_agg(row_to_json("t".*)), '[]') as "r" from (`),
 	joinClose: new StringChunk(') as "t") as '),
 	onTrue: new StringChunk(' on true'),
+	jsonObjectOpen: new StringChunk('json_build_object('),
+	jsonArrayOpen: new StringChunk('coalesce(json_agg('),
+	jsonArrayClose: new StringChunk(`), '[]')`),
 } as const;
 
 export class CockroachDialect {
@@ -84,7 +94,7 @@ export class CockroachDialect {
 	};
 
 	constructor(config?: CockroachDialectConfig) {
-		this.codecs = new CodecsCollection<CockroachType>(resolveCockroachTypeAlias, config?.codecs);
+		this.codecs = new CodecsCollection<CockroachType>('cockroach', resolveCockroachTypeAlias, config?.codecs);
 		this.mapperGenerators = config?.useJitMappers
 			? {
 				rows: makeJitQueryMapper,
@@ -175,8 +185,8 @@ export class CockroachDialect {
 			localMigrations: migrations,
 			dbMigrations,
 		});
-		await session.transaction(async (tx) => {
-			for await (const migration of migrationsToRun) {
+		for await (const migration of migrationsToRun) {
+			await session.transaction(async (tx) => {
 				for (const stmt of migration.sql) {
 					await tx.execute(sql.raw(stmt));
 				}
@@ -187,8 +197,8 @@ export class CockroachDialect {
 						)
 					} ("hash", "created_at", "name") values(${migration.hash}, ${migration.folderMillis}, ${migration.name})`,
 				);
-			}
-		});
+			});
+		}
 	}
 
 	escapeName(name: string): string {
@@ -202,6 +212,100 @@ export class CockroachDialect {
 	escapeString(str: string): string {
 		return `'${str.replace(/'/g, "''")}'`;
 	}
+
+	private collectJsonValue(
+		collectTo: SQLChunk[],
+		value: SQLChunk,
+		decoder: Column | CodecIdentifier | undefined,
+	): void {
+		if (!decoder) {
+			collectTo.push(value);
+			return;
+		}
+
+		const { jsonSelectIdentifier, dimensions } = decoder as Column & RqbCustomColumn;
+		// Codec bypass for custom columns with enabled legacy JSON api
+		collectTo.push(
+			jsonSelectIdentifier
+				? jsonSelectIdentifier.call(decoder as Column, new SQL([value]), sql, dimensions)
+				: this.codecs.apply(decoder, 'castInJson', value),
+		);
+	}
+
+	private buildJsonField(field: JsonObjectSelectionField, collectTo: SQLChunk[]): void {
+		const kind = chunkKindOf(field);
+		if (isChunk(field, kind, chunkKinds.column)) {
+			this.collectJsonValue(collectTo, field, field);
+		} else if (isChunk(field, kind, chunkKinds.sql)) {
+			this.collectJsonValue(collectTo, field, getColumnFromDecoder(field));
+		} else if (isChunk(field, kind, chunkKinds.aliased)) {
+			this.collectJsonValue(collectTo, field.isSelectionField ? field : field.sql, getColumnFromDecoder(field));
+		} else if (isChunk(field, kind, chunkKinds.subquery)) {
+			const value = field._.isWith
+				? field
+				: new SQL([commonStringChunks['('], field._.sql, commonStringChunks[')']]);
+			const innerField = firstFieldOf(field._.selectedFields);
+			const innerKind = chunkKindOf(innerField);
+
+			if (
+				isChunk(innerField, innerKind, chunkKinds.jsonObject) || isChunk(innerField, innerKind, chunkKinds.jsonArray)
+			) {
+				this.collectJsonValue(collectTo, value, jsonObjectCodecs.cockroach);
+				return;
+			}
+
+			this.collectJsonValue(
+				collectTo,
+				value,
+				isChunk(innerField, innerKind, chunkKinds.column)
+					? innerField
+					: isSQLWrapper(innerField)
+					? getColumnFromDecoder(innerField)
+					: undefined,
+			);
+		} else if (isChunk(field, kind, chunkKinds.jsonObject) || isChunk(field, kind, chunkKinds.jsonArray)) {
+			this.collectJsonValue(
+				collectTo,
+				field.origin !== undefined && field.alias !== undefined
+					? sql`${sql.identifier(field.origin)}.${sql.identifier(field.alias)}`
+					: new SQL(
+						isChunk(field, kind, chunkKinds.jsonObject) ? this.buildJsonObject(field) : this.buildJsonArray(field),
+					),
+				jsonObjectCodecs.cockroach,
+			);
+		} else if (isSQLWrapper(field)) {
+			this.collectJsonValue(collectTo, field, getColumnFromDecoder(field));
+		} else {
+			assertUnreachable(field, `Unknown JSON field type: ${describeUnknown(field)}`);
+		}
+	}
+
+	/** Key of JSON object with its separator */
+	private jsonKeyChunk = memoizeStringChunk((key) => `${this.escapeString(key)}, `);
+
+	buildJsonObject = (object: JsonObject, collectTo: SQLChunk[] = []): SQLChunk[] => {
+		const { selection } = object;
+
+		collectTo.push(cockroachCommonStringChunks.jsonObjectOpen);
+		let first = true;
+		for (const key in selection) {
+			if (first) first = false;
+			else collectTo.push(commonStringChunks[', ']);
+			collectTo.push(this.jsonKeyChunk(key));
+			this.buildJsonField(selection[key]!, collectTo);
+		}
+		collectTo.push(commonStringChunks[')']);
+
+		return collectTo;
+	};
+
+	buildJsonArray = (array: JsonArray, collectTo: SQLChunk[] = []): SQLChunk[] => {
+		collectTo.push(cockroachCommonStringChunks.jsonArrayOpen);
+		this.buildJsonField(array.item, collectTo);
+		collectTo.push(cockroachCommonStringChunks.jsonArrayClose);
+
+		return collectTo;
+	};
 
 	private buildWithCTE(queries: Subquery[] | undefined): SQL | undefined {
 		if (!queries?.length) return undefined;
@@ -281,15 +385,7 @@ export class CockroachDialect {
 	}: CockroachUpdateConfig): SQL {
 		const withSql = this.buildWithCTE(withList);
 
-		const tableName = table[CockroachTable.Symbol.Name];
-		const tableSchema = table[CockroachTable.Symbol.Schema];
-		const origTableName = table[CockroachTable.Symbol.OriginalName];
-		const alias = tableName === origTableName ? undefined : tableName;
-		const tableSql = sql`${tableSchema ? sql`${sql.identifier(tableSchema)}.` : undefined}${
-			sql.identifier(
-				origTableName,
-			)
-		}${alias && sql` ${sql.identifier(alias)}`}`;
+		const tableSql = table[Table.Symbol.IsAlias] ? aliasedTableSQL(table) : table;
 
 		const setSql = this.buildUpdateSet(table, set);
 
@@ -453,6 +549,25 @@ export class CockroachDialect {
 
 					break;
 				}
+				case 'JsonObject':
+				case 'JsonArray': {
+					if (field.origin !== undefined && field.alias !== undefined) {
+						const query = !isSingleTable
+							? sql`${sql.identifier(field.origin)}.${sql.identifier(field.alias)}`
+							: sql.identifier(field.alias);
+						chunks.push(query);
+						break;
+					}
+
+					if (fieldType === 'JsonObject') this.buildJsonObject(field, chunks);
+					else this.buildJsonArray(field, chunks);
+
+					if (field.alias !== undefined) chunks.push(commonStringChunks[' as '], sql.identifier(field.alias));
+					break;
+				}
+				default: {
+					assertUnreachable(fieldType, `Unknown selection field type: ${fieldType}`);
+				}
 			}
 
 			if (i < columnsLen - 1) {
@@ -481,24 +596,14 @@ export class CockroachDialect {
 			const onSql = joinMeta.on ? sql` on ${joinMeta.on}` : undefined;
 
 			if (is(table, CockroachTable)) {
-				const tableName = table[CockroachTable.Symbol.Name];
-				const tableSchema = table[CockroachTable.Symbol.Schema];
-				const origTableName = table[CockroachTable.Symbol.OriginalName];
-				const alias = tableName === origTableName ? undefined : joinMeta.alias;
 				joinsArray.push(
 					sql`${new StringChunk(joinMeta.joinType)} join${lateralSql} ${
-						tableSchema ? sql`${sql.identifier(tableSchema)}.` : undefined
-					}${sql.identifier(origTableName)}${alias && sql` ${sql.identifier(alias)}`}${onSql}`,
+						table[Table.Symbol.IsAlias] ? aliasedTableSQL(table) : table
+					}${onSql}`,
 				);
-			} else if (is(table, View)) {
-				const viewName = table[ViewBaseConfig].name;
-				const viewSchema = table[ViewBaseConfig].schema;
-				const origViewName = table[ViewBaseConfig].originalName;
-				const alias = viewName === origViewName ? undefined : joinMeta.alias;
+			} else if (is(table, View) && table[ViewBaseConfig].isAlias) {
 				joinsArray.push(
-					sql`${new StringChunk(joinMeta.joinType)} join${lateralSql} ${
-						viewSchema ? sql`${sql.identifier(viewSchema)}.` : undefined
-					}${sql.identifier(origViewName)}${alias && sql` ${sql.identifier(alias)}`}${onSql}`,
+					sql`${new StringChunk(joinMeta.joinType)} join${lateralSql} ${aliasedViewSQL(table)}${onSql}`,
 				);
 			} else {
 				joinsArray.push(
@@ -516,21 +621,9 @@ export class CockroachDialect {
 	private buildFromTable(
 		table: SQL | Subquery | CockroachViewBase | CockroachTable | undefined,
 	): SQL | Subquery | CockroachViewBase | CockroachTable | undefined {
-		if (is(table, Table) && table[Table.Symbol.IsAlias]) {
-			let fullName = sql`${sql.identifier(table[Table.Symbol.OriginalName])}`;
-			if (table[Table.Symbol.Schema]) {
-				fullName = sql`${sql.identifier(table[Table.Symbol.Schema]!)}.${fullName}`;
-			}
-			return sql`${fullName} ${sql.identifier(table[Table.Symbol.Name])}`;
-		}
+		if (is(table, Table) && table[Table.Symbol.IsAlias]) return aliasedTableSQL(table);
 
-		if (is(table, View) && table[ViewBaseConfig].isAlias) {
-			let fullName = sql`${sql.identifier(table[ViewBaseConfig].originalName)}`;
-			if (table[ViewBaseConfig].schema) {
-				fullName = sql`${sql.identifier(table[ViewBaseConfig].schema)}.${fullName}`;
-			}
-			return sql`${fullName} ${sql.identifier(table[ViewBaseConfig].name)}`;
-		}
+		if (is(table, View) && table[ViewBaseConfig].isAlias) return aliasedViewSQL(table);
 
 		return table;
 	}
@@ -822,6 +915,8 @@ export class CockroachDialect {
 			escapeName: this.escapeName,
 			escapeParam: this.escapeParam,
 			escapeString: this.escapeString,
+			buildJsonObject: this.buildJsonObject,
+			buildJsonArray: this.buildJsonArray,
 			codecs: this.codecs,
 			invokeSource,
 		});
@@ -920,7 +1015,7 @@ export class CockroachDialect {
 
 			const key = sql.identifier(k);
 			if (selected++) collectTo.push(commonStringChunks[', ']);
-			collectTo.push(key, rqbChunks.relationField, key);
+			collectTo.push(key, cockroachCommonStringChunks.relationField, key);
 		}
 
 		if (!selected) {
@@ -969,7 +1064,7 @@ export class CockroachDialect {
 
 			const { filter, joinCondition } = relationToSQL(relation, table, targetTable, throughTable);
 
-			collectTo.push(isSingle ? rqbChunks.joinOne : rqbChunks.joinMany);
+			collectTo.push(isSingle ? cockroachCommonStringChunks.joinOne : cockroachCommonStringChunks.joinMany);
 			const innerSelection = this.collectRelationalQuery({
 				table: targetTable,
 				mode: isSingle ? 'first' : 'many',
@@ -984,7 +1079,7 @@ export class CockroachDialect {
 				through: throughTable ? { table: throughTable, condition: joinCondition! } : undefined,
 				nested: true,
 			}, collectTo);
-			collectTo.push(rqbChunks.joinClose, sql.identifier(k), rqbChunks.onTrue);
+			collectTo.push(cockroachCommonStringChunks.joinClose, sql.identifier(k), cockroachCommonStringChunks.onTrue);
 
 			selection.push({
 				field: targetTable,

@@ -24,6 +24,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import type { DsqlAsyncDatabase } from 'drizzle-orm/pg-core/async/dsql';
 import { expect, expectTypeOf } from 'vitest';
+import { assertJsonNodes } from '~/json-nodes';
 
 export const makeAllTypes = <TTable extends string>(tableName: TTable) => {
 	const allTypesTable = makeAllTypesTable(tableName);
@@ -90,6 +91,8 @@ export const makeAllTypesColumns = () => ({
 	smallint: smallint('smallint').notNull(),
 	smallserial: smallint('smallserial').notNull(),
 	text: text('text').notNull(),
+	textbom: text('textbom').notNull(),
+	textutf8: text('textutf8').notNull(),
 	time: time('time').notNull(),
 	timestamp: timestamp('timestamp', {
 		mode: 'date',
@@ -152,6 +155,8 @@ export type AllTypes = {
 	smallint: number;
 	smallserial: number;
 	text: string;
+	textbom: string;
+	textutf8: string;
 	time: string;
 	timestamp: Date;
 	timestampTz: Date;
@@ -191,6 +196,8 @@ export const allTypesData: AllTypes = {
 	smallint: 10,
 	smallserial: 15,
 	text: 'TEXT STRING',
+	textbom: '\uFEFFTEXT STRING',
+	textutf8: 'Zürich — 東京 🎉, inner \uFEFF BOM',
 	time: '13:59:28',
 	timestamp: new Date('2025-03-12 01:32:41.623'),
 	timestampTz: new Date('2025-03-12 01:32:41.623+00'),
@@ -1050,6 +1057,15 @@ export async function assertAllTypesBounds(
 			expect(
 				await run((<any> db).query.boundsTable.findMany({ orderBy: { id: 'asc' }, with: { self: true } })),
 			).toStrictEqual(boundsData.map((row) => ({ ...row, self: [row] })));
+
+			const objects = db.select({
+				object: sql.jsonObject(boundsTable),
+				nested: sql.jsonObject({ object: sql.jsonObject(boundsTable) }),
+			}).from(boundsTable).orderBy(boundsTable.id);
+			expectTypeOf<(typeof objects)['_']['result']>().toEqualTypeOf<
+				{ object: BoundsRow; nested: { object: BoundsRow } }[]
+			>();
+			await assertJsonNodes(db, boundsTable, boundsData, { run, maxFields: 45 });
 		}
 	} finally {
 		await run(db.execute(sql.raw(dropBounds())));
@@ -1281,6 +1297,17 @@ export async function assertAllTypesTemporalBounds(
 			expect(
 				await run((<any> db).query.temporalBoundsTable.findMany({ orderBy: { id: 'asc' }, with: { self: true } })),
 			).toStrictEqual(temporalBoundsData.map((row) => ({ ...row, self: [row] })));
+
+			const objects = db.select({
+				object: sql.jsonObject(temporalBoundsTable),
+				nested: sql.jsonObject({ object: sql.jsonObject(temporalBoundsTable) }),
+			}).from(temporalBoundsTable).orderBy(
+				temporalBoundsTable.id,
+			);
+			expectTypeOf<(typeof objects)['_']['result']>().toEqualTypeOf<
+				{ object: TemporalBoundsRow; nested: { object: TemporalBoundsRow } }[]
+			>();
+			await assertJsonNodes(db, temporalBoundsTable, temporalBoundsData, { run, maxFields: 45 });
 		}
 	} finally {
 		await run(db.execute(sql.raw(dropTemporalBounds())));

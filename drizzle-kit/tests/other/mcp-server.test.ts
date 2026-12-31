@@ -1,9 +1,10 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { rmSync, writeFileSync } from 'fs';
+import { cpSync, rmSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { afterAll, afterEach, describe, expect, test, vi } from 'vitest';
 import { createDrizzleMcpServer } from '../../src/mcp/server.js';
+import { rename } from '../postgres/migration-flow';
 import {
 	stageConflict,
 	stageGenerateMissingHints,
@@ -12,6 +13,7 @@ import {
 	writeDrizzleConfig,
 	writeUnreachablePullConfig,
 } from './mcp-fixtures';
+import { createFlow } from './migration-flow';
 import { stageUpNonLatest } from './up-fixtures';
 
 // The `pnpm test` script sets TEST_CONFIG_PATH_PREFIX=./tests/cli/ for the whole run.
@@ -103,6 +105,44 @@ describe('MCP server fix_conflicts tool', () => {
 
 			const r2 = await client.callTool({ name: 'fix_conflicts', arguments: { config } });
 			expect(r2.structuredContent).toMatchObject({ status: 'ok', deleted_migrations: folders });
+		} finally {
+			await client.close();
+			rmSync(out, { recursive: true, force: true });
+		}
+	});
+
+	test('fix_conflicts repairs an mssql folder where one branch renames a column and the other indexes it', async () => {
+		const flow = createFlow('mssql');
+		await flow.generate('main', { columns: ['id', 'name'] });
+		flow.branch('a', 'main');
+		flow.branch('b', 'main');
+		await flow.generate('a', { columns: ['id', 'full_name'] }, {
+			hints: [rename('column', 'dbo.users.name', 'dbo.users.full_name')],
+		});
+		await flow.generate('b', { columns: ['id', 'name'], indexOn: 'name' });
+		flow.merge('main', 'a', 'b');
+		const out = stageOut();
+		cpSync(flow.dirOf('main'), out, { recursive: true });
+		const schemaPath = resolve(join(out, 'schema.ts'));
+		writeFileSync(
+			schemaPath,
+			[
+				"import { int, mssqlTable, text } from 'drizzle-orm/mssql-core';",
+				'',
+				"export const users = mssqlTable('users', { id: int('id').primaryKey(), name: text('name'), email: text('email') });",
+			].join('\n'),
+		);
+		const config = writeDrizzleConfig(out, schemaPath, 'mssql');
+		const { client } = await connectPair();
+		try {
+			const r1 = await client.callTool({ name: 'fix_conflicts', arguments: { config } });
+			expect(r1.structuredContent).toMatchObject({
+				status: 'ok',
+				deleted_migrations: [expect.stringMatching(/20260101120002_a$/), expect.stringMatching(/20260101120003_b$/)],
+			});
+
+			const r2 = await client.callTool({ name: 'check', arguments: { config } });
+			expect(r2.structuredContent).toMatchObject({ status: 'ok' });
 		} finally {
 			await client.close();
 			rmSync(out, { recursive: true, force: true });

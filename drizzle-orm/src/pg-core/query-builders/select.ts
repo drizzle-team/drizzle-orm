@@ -85,7 +85,7 @@ export class PgSelectBuilder<
 	private dialect: PgDialect;
 	private withList: Subquery[] = [];
 	private distinct: boolean | { on: (PgColumn | SQLWrapper)[] } | undefined;
-	private tagged: boolean | undefined;
+	// private tagged: boolean | undefined; // TODO: bugged, to be remade
 
 	constructor(
 		config: {
@@ -593,7 +593,7 @@ export class PgSelectBase<
 	 * @example
 	 *
 	 * ```ts
-	 * // Pair each city with every row it's correlated subquery produces; cities with none are dropped
+	 * // Pair each city with every row its correlated subquery produces; cities with none are dropped
 	 * const sq = db.select({ userId: users.id }).from(users).where(eq(users.cityId, cities.id)).as('sq');
 	 *
 	 * const rows: { cities: City; sq: { userId: number } }[] = await db.select()

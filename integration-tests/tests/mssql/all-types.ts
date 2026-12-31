@@ -15,6 +15,7 @@ import {
 	int,
 	mssqlTable,
 	numeric,
+	nvarchar,
 	real,
 	smallint,
 	text,
@@ -25,6 +26,7 @@ import {
 	varchar,
 } from 'drizzle-orm/mssql-core';
 import { expect, expectTypeOf } from 'vitest';
+import { assertJsonNodes } from '~/json-nodes';
 
 export const makeAllTypes = <TTable extends string>(tableName: TTable) =>
 	mssqlTable(tableName, {
@@ -44,6 +46,8 @@ export const makeAllTypes = <TTable extends string>(tableName: TTable) =>
 		charCol: char('char_col', { length: 5 }).notNull(),
 		varcharCol: varchar('varchar_col', { length: 50 }).notNull(),
 		textCol: text('text_col').notNull(),
+		nvarcharBom: nvarchar('nvarchar_bom', { length: 'max' }).notNull(),
+		nvarcharUtf8: nvarchar('nvarchar_utf8', { length: 'max' }).notNull(),
 		binaryCol: binary('binary_col', { length: 5 }).notNull(),
 		varbinaryCol: varbinary('varbinary_col', { length: 50 }).notNull(),
 		dateCol: date('date_col', { mode: 'date' }).notNull(),
@@ -84,6 +88,8 @@ export type AllTypes = {
 	charCol: string;
 	varcharCol: string;
 	textCol: string;
+	nvarcharBom: string;
+	nvarcharUtf8: string;
 	binaryCol: Buffer;
 	varbinaryCol: Buffer;
 	dateCol: Date;
@@ -113,6 +119,8 @@ export const allTypesData: AllTypes = {
 	charCol: 'abc  ',
 	varcharCol: 'C4-',
 	textCol: 'TEXT STRING',
+	nvarcharBom: '\uFEFFTEXT STRING',
+	nvarcharUtf8: 'Zürich — 東京 🎉, inner \uFEFF BOM',
 	binaryCol: Buffer.from('BYTES'),
 	varbinaryCol: Buffer.from('BYTES'),
 	dateCol: new Date('2025-03-12T00:00:00Z'),
@@ -132,6 +140,7 @@ export const createAllTypes = (tableName: string) => `
 		[numeric_col] numeric(38,9),
 		[float_col] float not null, [real_col] real not null, [bit_col] bit not null,
 		[char_col] char(5) not null, [varchar_col] varchar(50) not null, [text_col] text not null,
+		[nvarchar_bom] nvarchar(max) not null, [nvarchar_utf8] nvarchar(max) not null,
 		[binary_col] binary(5) not null, [varbinary_col] varbinary(50) not null,
 		[date_col] date not null, [date_string] date not null, [datetime_col] datetime not null,
 		[datetime2_col] datetime2(3) not null, [datetime2_string] datetime2(3) not null,
@@ -541,6 +550,14 @@ export async function assertAllTypesBounds(
 			expect(
 				await run((<any> db).query.boundsTable.findMany({ orderBy: { id: 'asc' }, with: { self: true } })),
 			).toStrictEqual(boundsData.map((row) => ({ ...row, self: [row] })));
+			const objects = db.select({
+				object: sql.jsonObject(boundsTable),
+				nested: sql.jsonObject({ object: sql.jsonObject(boundsTable) }),
+			}).from(boundsTable);
+			expectTypeOf<(typeof objects)['_']['result']>().toEqualTypeOf<
+				{ object: BoundsRow; nested: { object: BoundsRow } }[]
+			>();
+			await assertJsonNodes(db, boundsTable, boundsData, { run });
 		}
 	} finally {
 		await run(db.execute(sql.raw(dropBounds())));
@@ -680,6 +697,14 @@ export async function assertAllTypesTemporalBounds(
 			expect(
 				await run((<any> db).query.temporalBoundsTable.findMany({ orderBy: { id: 'asc' }, with: { self: true } })),
 			).toStrictEqual(temporalBoundsData.map((row) => ({ ...row, self: [row] })));
+			const objects = db.select({
+				object: sql.jsonObject(temporalBoundsTable),
+				nested: sql.jsonObject({ object: sql.jsonObject(temporalBoundsTable) }),
+			}).from(temporalBoundsTable);
+			expectTypeOf<(typeof objects)['_']['result']>().toEqualTypeOf<
+				{ object: TemporalBoundsRow; nested: { object: TemporalBoundsRow } }[]
+			>();
+			await assertJsonNodes(db, temporalBoundsTable, temporalBoundsData, { run });
 		}
 	} finally {
 		await run(db.execute(sql.raw(dropTemporalBounds())));
@@ -716,6 +741,7 @@ export async function assertAllTypesTemporalBoundsInSessionDateFormats(
 							await (<any> tx).query.temporalBoundsTable.findMany({ orderBy: { id: 'asc' }, with: { self: true } }),
 							setting,
 						).toStrictEqual(temporalBoundsData.map((row) => ({ ...row, self: [row] })));
+						await assertJsonNodes(tx, temporalBoundsTable, temporalBoundsData, { label: setting });
 					}
 				} finally {
 					await tx.execute(sql.raw('set language us_english'));

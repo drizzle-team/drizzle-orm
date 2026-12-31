@@ -35,6 +35,18 @@ export class DrizzleQueryError extends Error {
 	}
 }
 
+export class MigrateError extends Error {
+	static readonly [entityKind]: string = 'MigrateError';
+	static override [Symbol.hasInstance](value: unknown): boolean {
+		return is(value, this);
+	}
+	readonly _tag = 'MigrateError';
+	constructor(message: string) {
+		super(message);
+		this.name = 'MigrateError';
+	}
+}
+
 export class TransactionRollbackError extends DrizzleError {
 	static override readonly [entityKind]: string = 'TransactionRollbackError';
 

@@ -1,12 +1,16 @@
-import { createPool, type NeonHttpClient, type NeonHttpConfig } from '#postgres/neon-http';
+import {
+	client as createClient,
+	type NeonHttpClient,
+	type NeonHttpConfig,
+	type NeonHttpQueryOptions,
+} from '#postgres/neon-http';
 import type { BatchItem, BatchResponse, SettledBatchResponse } from '~/batch.ts';
 import { entityKind } from '~/entity.ts';
 import { DefaultLogger } from '~/logger.ts';
 import { PgAsyncDatabase } from '~/pg-core/async/db.ts';
 import { PgDialect } from '~/pg-core/dialect.ts';
-import type { DrizzlePgConfig } from '~/pg-core/utils.ts';
+import type { DrizzlePostgresConfig } from '~/postgres/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
-import { jitCompatCheck } from '~/utils.ts';
 import type {
 	PostgresHttpBatchOptions,
 	PostgresHttpQueryResultHKT,
@@ -25,6 +29,20 @@ export class PostgresNeonHttpDatabase<
 	declare session: PostgresNeonHttpSession<TRelations>;
 
 	/**
+	 * A database whose queries send `token` as their bearer token, in place of the client's own `authToken`
+	 */
+	$withAuth(
+		token: NonNullable<NeonHttpQueryOptions['authToken']>,
+	): Omit<this, '$withAuth'> {
+		const session = new PostgresNeonHttpSession(this.session.client, this.dialect, this._.relations, {
+			...this.session.options,
+			authToken: token,
+		});
+
+		return new PostgresNeonHttpDatabase(this.dialect, session, this._.relations) as any;
+	}
+
+	/**
 	 * Runs multiple queries at once in transaction
 	 *
 	 * Failing query will throw, stop remaining queries and roll back entire batch
@@ -39,7 +57,7 @@ export class PostgresNeonHttpDatabase<
 	// No `pipeline`: Neon's multi-statement endpoint always wraps the set in a transaction (that is `batch`)
 
 	/**
-	 * Runs queries concurrently, each as it's own request, without a transaction
+	 * Runs queries concurrently, each as its own request, without a transaction
 	 *
 	 * Never throws because of a failing query
 	 *
@@ -58,14 +76,13 @@ function construct<
 	TClient extends NeonHttpClient = NeonHttpClient,
 >(
 	client: TClient,
-	config: DrizzlePgConfig<TRelations> = {},
+	config: DrizzlePostgresConfig<TRelations> = {},
 ): PostgresNeonHttpDatabase<TRelations> & {
 	$client: TClient;
 } {
 	const codecs = config.codecs ?? postgresCodecs;
 	const dialect = new PgDialect({
 		codecs,
-		useJitMappers: jitCompatCheck(config.jit),
 		shapeGenerator: createShapeGenerator(codecs),
 	});
 	let logger;
@@ -101,10 +118,10 @@ export function drizzle<
 		]
 		| [
 			string,
-			DrizzlePgConfig<TRelations>,
+			DrizzlePostgresConfig<TRelations>,
 		]
 		| [
-			& DrizzlePgConfig<TRelations>
+			& DrizzlePostgresConfig<TRelations>
 			& ({
 				client: TClient;
 			} | {
@@ -115,26 +132,26 @@ export function drizzle<
 	$client: TClient;
 } {
 	if (typeof params[0] === 'string') {
-		const instance = createPool({
+		const instance = createClient({
 			url: params[0],
 		});
 
 		return construct(
 			instance,
-			params[1] as DrizzlePgConfig<TRelations> | undefined,
+			params[1] as DrizzlePostgresConfig<TRelations> | undefined,
 		) as any;
 	}
 
 	const { connection, client, ...config } = params[0] as (
 		& ({ connection?: NeonHttpConfig | string; client?: TClient })
-		& DrizzlePgConfig<TRelations>
+		& DrizzlePostgresConfig<TRelations>
 	);
 
 	if (client) return construct(client, config) as any;
 
 	const instance = typeof connection === 'string'
-		? createPool({ url: connection })
-		: createPool(connection!);
+		? createClient({ url: connection })
+		: createClient(connection!);
 
 	return construct(instance, config) as any;
 }
@@ -143,7 +160,7 @@ export namespace drizzle {
 	export function mock<
 		TRelations extends AnyRelations = EmptyRelations,
 	>(
-		config?: DrizzlePgConfig<TRelations>,
+		config?: DrizzlePostgresConfig<TRelations>,
 	): PostgresNeonHttpDatabase<TRelations> & {
 		$client: '$client is not available on drizzle.mock()';
 	} {

@@ -7,7 +7,6 @@ import { makePgArray, parsePgArray } from '~/pg-core/array.ts';
 import {
 	arrayCompatNormalize,
 	arrayCompatNormalizeInput,
-	castToTextArr,
 	makeBoxArray,
 	makeGeometryArray,
 	parseGeometryArrayAndNormalize,
@@ -256,7 +255,6 @@ export const bunSqlPgCodecs = (client: SQL) => {
 			normalizeParamArray: (v) => makePgArray(v),
 		},
 		macaddr8: {
-			castArrayInJson: castToTextArr,
 			normalizeParamArray: (v) => makePgArray(v),
 		},
 		numeric: {

@@ -1,39 +1,26 @@
 import chalk from 'chalk';
+import { randomUUID } from 'crypto';
 import { writeFileSync } from 'fs';
 import type { TaskView } from 'hanji';
 import { render, renderWithTask } from 'hanji';
 import { join } from 'path';
 import { footprintsOf } from '../../dialects/postgres/commutativity';
-import type {
-	CheckConstraint,
-	Column,
-	Enum,
-	ForeignKey,
-	Index,
-	Policy,
-	PostgresEntities,
-	PrimaryKey,
-	Role,
-	Schema,
-	Sequence,
-	UniqueConstraint,
-	View,
-} from '../../dialects/postgres/ddl';
 import { createDDL, interimToDDL, postgresToRelationsPull } from '../../dialects/postgres/ddl';
 import { ddlDiff } from '../../dialects/postgres/diff';
-import { assertHistory, readEntries } from '../../dialects/postgres/folder';
+import { postgresFormat } from '../../dialects/postgres/format';
 import { fromDatabaseForDrizzle } from '../../dialects/postgres/introspect';
 import { splitPulledProcedures } from '../../dialects/postgres/procedures/model';
-import { toJsonBaseSnapshot } from '../../dialects/postgres/snapshot';
 import { ddlToTypeScript as postgresSchemaToTypeScript } from '../../dialects/postgres/typescript';
 import type { EntityFilter } from '../../dialects/pull-utils';
 import { prepareEntityFilter } from '../../dialects/pull-utils';
+import { baseSnapshot } from '../../migrations/delta-format';
+import { assertHistory, readEntries } from '../../migrations/history';
 import { originUUID } from '../../utils';
 import type { DB } from '../../utils';
 import type { preparePostgresDB } from '../connections';
 import { outputFormat } from '../context';
 import { CommandOutputCliError } from '../errors';
-import { resolver } from '../prompts';
+import { resolverOf } from '../prompts';
 import type { EntitiesFilterConfig } from '../validations/common';
 import type { Casing } from '../validations/common';
 import { withStyle } from '../validations/outputs';
@@ -57,7 +44,7 @@ export const handle = async (
 	db?: Awaited<ReturnType<typeof preparePostgresDB>>,
 ) => {
 	const entries = readEntries(out);
-	assertHistory(entries);
+	assertHistory(entries, postgresFormat);
 	const snapshots = entries.map((it) => it.path);
 
 	if (!db) {
@@ -123,24 +110,18 @@ export const handle = async (
 		const { sqlStatements, groupedStatements } = await ddlDiff(
 			createDDL(), // dry ddl
 			ddl2,
-			resolver<Schema>('schema'),
-			resolver<Enum>('enum'),
-			resolver<Sequence>('sequence'),
-			resolver<Policy>('policy'),
-			resolver<Role>('role'),
-			resolver<PostgresEntities['tables']>('table'),
-			resolver<Column>('column'),
-			resolver<View>('view'),
-			resolver<UniqueConstraint>('unique'),
-			resolver<Index>('index'),
-			resolver<CheckConstraint>('check'),
-			resolver<PrimaryKey>('primary_key'),
-			resolver<ForeignKey>('foreign key'),
+			resolverOf(),
 			'push',
 		);
 
 		({ snapshotPath, migrationPath } = writeResult({
-			snapshot: toJsonBaseSnapshot(ddl2, [originUUID], footprintsOf(groupedStatements)),
+			snapshot: baseSnapshot(
+				postgresFormat,
+				randomUUID(),
+				[originUUID],
+				footprintsOf(groupedStatements),
+				ddl2.entities.list(),
+			),
 			sqlStatements,
 			outFolder: out,
 			breakpoints,

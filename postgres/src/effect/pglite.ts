@@ -3,3 +3,4 @@
 import * as DrizzlePostgresClient from './pglite-client.ts';
 
 export { DrizzlePostgresClient };
+export * from './api-wire.ts';

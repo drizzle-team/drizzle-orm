@@ -1099,6 +1099,11 @@ export const pgTimestampTextFromUtcDate = (withTz: boolean) => (value: Date | nu
 	return year > 0 ? text : `${text} BC`;
 };
 
+export const pgTimestampTextFromJson = (value: string): string => value.replace('T', ' ');
+
+export const pgTimestamptzTextFromJson = (value: string): string =>
+	value.replace('T', ' ').replace(/([+-]\d\d):00(?=( BC)?$)/, '$1');
+
 /**
  * Shortest decimal that rounds to the same `float4` - matches PostgreSQL's text output of `real` values that a driver
  * decoded from the binary protocol as the exact single-precision value (`1.2345678` -> `1.2345677614212036`)
@@ -1183,12 +1188,6 @@ export const genericPgCodecs = {
 		normalizeInJson: BigInt,
 		normalizeArrayInJson: arrayCompatNormalize(BigInt),
 	},
-	'bigint:number': {
-		castInJson: castToText,
-		castArrayInJson: castToTextArr,
-		normalizeInJson: Number,
-		normalizeArrayInJson: arrayCompatNormalize(Number),
-	},
 	'bigint:string': {
 		castInJson: castToText,
 		castArrayInJson: castToTextArr,
@@ -1198,12 +1197,6 @@ export const genericPgCodecs = {
 		castArrayInJson: castToTextArr,
 		normalizeInJson: BigInt,
 		normalizeArrayInJson: arrayCompatNormalize(BigInt),
-	},
-	'bigserial:number': {
-		castInJson: castToText,
-		castArrayInJson: castToTextArr,
-		normalizeInJson: Number,
-		normalizeArrayInJson: arrayCompatNormalize(Number),
 	},
 	date: {
 		normalizeInJson: textToDate,
@@ -1222,18 +1215,11 @@ export const genericPgCodecs = {
 		normalizeInJson: parseGeometryTuple,
 		normalizeArrayInJson: arrayCompatNormalize(parseGeometryTuple),
 	},
-	interval: {
-		castArrayInJson: castToTextArr,
-	},
 	line: {
-		castInJson: castToText,
-		castArrayInJson: castToTextArr,
 		normalizeInJson: parseLineABC,
 		normalizeArrayInJson: arrayCompatNormalize(parseLineABC),
 	},
 	'line:tuple': {
-		castInJson: castToText,
-		castArrayInJson: castToTextArr,
 		normalizeInJson: parseLineTuple,
 		normalizeArrayInJson: arrayCompatNormalize(parseLineTuple),
 	},
@@ -1242,8 +1228,6 @@ export const genericPgCodecs = {
 		castArrayInJson: castToTextArr,
 	},
 	'numeric:number': {
-		castInJson: castToText,
-		castArrayInJson: castToTextArr,
 		normalizeInJson: Number,
 		normalizeArrayInJson: arrayCompatNormalize(Number),
 	},
@@ -1254,14 +1238,10 @@ export const genericPgCodecs = {
 		normalizeArrayInJson: arrayCompatNormalize(BigInt),
 	},
 	point: {
-		castInJson: castToText,
-		castArrayInJson: castToTextArr,
 		normalizeInJson: parsePointXY,
 		normalizeArrayInJson: arrayCompatNormalize(parsePointXY),
 	},
 	'point:tuple': {
-		castInJson: castToText,
-		castArrayInJson: castToTextArr,
 		normalizeInJson: parsePointTuple,
 		normalizeArrayInJson: arrayCompatNormalize(parsePointTuple),
 	},

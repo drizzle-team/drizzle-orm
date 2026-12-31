@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import type { MissingHint, MissingHintsResponse } from './hints';
+import { concurrentlyVerbs, type MissingHint, type MissingHintsResponse } from './hints';
 import { humanizeKind } from './views';
 
 const entityDisplay = (entity: readonly string[]): string => entity.join('.');
@@ -66,12 +66,34 @@ const renderConfirmDataLoss = (index: number, item: Extract<MissingHint, { type:
 	return [header, '   Add to --hints:', snippet];
 };
 
+// Asks the same question as the TTY prompt, and labels each snippet with the answer it gives.
+const renderConcurrently = (index: number, item: Extract<MissingHint, { type: 'concurrently' }>): string[] => {
+	const [Verb, verb] = concurrentlyVerbs[item.kind];
+	const header = `${index}. ${Verb} index concurrently?  ${chalk.gray('—')}  ${
+		chalk.bold.cyan(entityDisplay(item.entity))
+	}`;
+	const snippet = (value: boolean) =>
+		`     { "type": "concurrently", "kind": "${item.kind}", "entity": ${
+			entityToJsonArray(item.entity)
+		}, "value": ${value} }`;
+	return [
+		header,
+		'   Add to --hints:',
+		`${snippet(true)}   ${chalk.gray(`yes, ${verb} concurrently`)}`,
+		'     OR',
+		`${snippet(false)}  ${chalk.gray(`no, ${verb} as usual`)}`,
+	];
+};
+
 export const formatMissingHintsText = (env: MissingHintsResponse): string => {
 	const renameOrCreate = env.unresolved.filter(
 		(item): item is Extract<MissingHint, { type: 'rename_or_create' }> => item.type === 'rename_or_create',
 	);
 	const confirmDataLoss = env.unresolved.filter(
 		(item): item is Extract<MissingHint, { type: 'confirm_data_loss' }> => item.type === 'confirm_data_loss',
+	);
+	const concurrently = env.unresolved.filter(
+		(item): item is Extract<MissingHint, { type: 'concurrently' }> => item.type === 'concurrently',
 	);
 
 	const lines: string[] = [chalk.yellow.bold(`missing_hints: ${env.unresolved.length} unresolved decisions`)];
@@ -84,6 +106,10 @@ export const formatMissingHintsText = (env: MissingHintsResponse): string => {
 	}
 	for (const item of confirmDataLoss) {
 		itemBlocks.push(renderConfirmDataLoss(index, item));
+		index += 1;
+	}
+	for (const item of concurrently) {
+		itemBlocks.push(renderConcurrently(index, item));
 		index += 1;
 	}
 

@@ -34,7 +34,7 @@ const sqliteEffectBuilders: SQLiteDatabaseBuilders = {
 	relationalQuery: SQLiteEffectRelationalQuery,
 };
 
-/** The query builders of {@link SQLiteEffectDatabase.with}: they run with it's CTEs */
+/** The query builders of {@link SQLiteEffectDatabase.with}: they run with its CTEs */
 export type SQLiteEffectWithBuilders<TEffectHKT extends QueryEffectHKTBase, TRunResult> = Pick<
 	SQLiteEffectDatabase<TEffectHKT, TRunResult, any>,
 	'select' | 'selectDistinct' | 'update' | 'insert' | 'delete'

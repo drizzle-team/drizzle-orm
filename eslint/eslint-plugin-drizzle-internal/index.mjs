@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { definePlugin, defineRule } from 'oxlint';
+import { definePlugin, defineRule } from '@oxlint/plugins';
 
 export default definePlugin({
 	meta: { name: 'drizzle-internal' },

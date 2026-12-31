@@ -3,7 +3,15 @@ import { PGlite } from '@electric-sql/pglite';
 import { createClient as createLibsqlClient } from '@libsql/client';
 import BetterSqlite3 from 'better-sqlite3';
 import { sql } from 'drizzle-orm';
-import { integer as pgInteger, pgPolicy, pgSchema, pgTable, text as pgText } from 'drizzle-orm/pg-core';
+import {
+	check as pgCheck,
+	integer as pgInteger,
+	pgPolicy,
+	pgSchema,
+	pgTable,
+	pgView,
+	text as pgText,
+} from 'drizzle-orm/pg-core';
 import { check, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -72,6 +80,7 @@ const runPushPostgres = async (
 	schema: PreparedPostgresSchema,
 	hints: HintsHandler,
 	client: PGlite,
+	explain = false,
 ) => {
 	const pushPostgres = await import('../../src/cli/commands/push-postgres');
 	return runWithCliContext({ output: 'json', interactive: false }, () =>
@@ -81,7 +90,7 @@ const runPushPostgres = async (
 			{ driver: 'pglite', client } as never,
 			[] as never,
 			false,
-			false,
+			explain,
 			{ table: '__drizzle_migrations', schema: 'public' },
 			hints,
 		));
@@ -176,21 +185,23 @@ test('push postgres explain emits structured json payload in json mode', async (
 test('generate postgres explain emits structured json payload in json mode', async () => {
 	const schema = pgFromExports({ users: pgTable('users', { name: pgText().notNull() }) });
 
-	const generatePostgres = await import('../../src/cli/commands/generate-postgres');
+	const { generateMigration } = await import('../../src/cli/commands/generate-delta');
+	const { postgresFormat } = await import('../../src/dialects/postgres/format');
 
 	const tempDir = mkdtempSync(join(tmpdir(), 'drizzle-kit-generate-json-'));
 	const env = await runWithCliContext({ output: 'json', interactive: false }, () =>
-		generatePostgres.handle({
+		generateMigration({
 			out: tempDir,
 			filenames: ['schema.ts'],
 			schemaSource: PgSchemaSource.fromSchema(schema),
-			casing: undefined,
+			dialect: 'postgresql',
+			bundle: false,
 			custom: false,
 			name: undefined,
 			breakpoints: false,
 			explain: true,
 			hints: new HintsHandler(),
-		} as never));
+		}, postgresFormat));
 
 	if (env.status !== 'ok' || !('statements' in env)) {
 		throw new Error(`expected explain 'ok' envelope with statements, got '${env.status}'`);
@@ -210,19 +221,21 @@ test('generate postgres explain emits structured json payload in json mode', asy
 test('generate postgres explain emits no_changes for empty diff in json mode', async () => {
 	const schema = pgFromExports({});
 
-	const generatePostgres = await import('../../src/cli/commands/generate-postgres');
+	const { generateMigration } = await import('../../src/cli/commands/generate-delta');
+	const { postgresFormat } = await import('../../src/dialects/postgres/format');
 	const env = await runWithCliContext({ output: 'json', interactive: false }, () =>
-		generatePostgres.handle({
+		generateMigration({
 			out: mkdtempSync(join(tmpdir(), 'drizzle-kit-generate-noop-json-')),
 			filenames: ['schema.ts'],
 			schemaSource: PgSchemaSource.fromSchema(schema),
-			casing: undefined,
+			dialect: 'postgresql',
+			bundle: false,
 			custom: false,
 			name: undefined,
 			breakpoints: false,
 			explain: true,
 			hints: new HintsHandler(),
-		} as never));
+		}, postgresFormat));
 
 	expect(env).toStrictEqual({
 		status: 'no_changes',
@@ -315,10 +328,12 @@ test('generate writeResult emits json payload when a migration is written in jso
 });
 
 test('generate sqlite custom emits json payload in json mode', async () => {
-	const generateSqlite = await import('../../src/cli/commands/generate-sqlite');
+	const { generateMigration } = await import('../../src/cli/commands/generate-delta');
+	const { sqliteFormat } = await import('../../src/dialects/sqlite/format');
 	const tempDir = mkdtempSync(join(tmpdir(), 'drizzle-kit-custom-json-'));
 	const env = await runWithCliContext({ output: 'json', interactive: false }, () =>
-		generateSqlite.handle({
+		generateMigration({
+			dialect: 'sqlite',
 			out: tempDir,
 			filenames: ['schema.ts'],
 			schemaSource: SqliteSchemaSource.fromSchema(
@@ -328,7 +343,8 @@ test('generate sqlite custom emits json payload in json mode', async () => {
 			custom: true,
 			name: 'test',
 			breakpoints: false,
-		} as never));
+			hints: new HintsHandler(),
+		} as never, sqliteFormat));
 
 	expect(env).toStrictEqual({
 		status: 'ok',
@@ -432,6 +448,94 @@ test('push postgres orders rename hint resolves create_or_rename and applies cha
 	expect(tables.rows.map((r) => r.tablename)).toStrictEqual(['orders1']);
 
 	await returnPGlite(client);
+});
+
+// The database has the check `id > 1`, and the schema changes it to a text that does not parse.
+const idCheck = (condition: string) =>
+	pgFromExports({ base: pgTable('base', { id: pgInteger() }, () => [pgCheck('id_check', sql.raw(condition))]) });
+const idCheckWarning = {
+	entityType: 'checks',
+	schema: 'public',
+	table: 'base',
+	name: 'id_check',
+	field: 'value',
+	text: '(id > 2',
+	message: 'syntax error at end of input',
+	offset: 7,
+};
+
+test('push postgres gives a text that does not parse in `parseWarnings` in json mode', async () => {
+	const client = await borrowPGlite();
+	await client.query('CREATE TABLE base (id integer CONSTRAINT id_check CHECK (id > 1));');
+
+	const env = await runPushPostgres(idCheck('(id > 2'), new HintsHandler(), client, true);
+	const unchanged = await runPushPostgres(idCheck('id > 1'), new HintsHandler(), client, true);
+
+	expect(env).toStrictEqual({
+		status: 'ok',
+		dialect: 'postgresql',
+		statements: [expect.objectContaining({ type: 'alter_check' })],
+		hints: [],
+		parseWarnings: [idCheckWarning],
+	});
+	expect(unchanged).toStrictEqual({ status: 'no_changes', dialect: 'postgresql' });
+
+	await returnPGlite(client);
+});
+
+test('push postgres keeps a view with a query that does not parse and gives a warning in json mode', async () => {
+	const client = await borrowPGlite();
+	await client.query('CREATE TABLE base (id integer);');
+	await client.query('CREATE VIEW v AS SELECT id FROM base;');
+	const schema = pgFromExports({
+		base: pgTable('base', { id: pgInteger() }),
+		v: pgView('v', { id: pgInteger() }).as(sql.raw('select id from base where')),
+	});
+
+	const env = await runPushPostgres(schema, new HintsHandler(), client);
+
+	expect(env).toStrictEqual({
+		status: 'no_changes',
+		dialect: 'postgresql',
+		parseWarnings: [{
+			entityType: 'views',
+			schema: 'public',
+			table: null,
+			name: 'v',
+			field: 'definition',
+			text: 'select id from base where',
+			message: 'syntax error at end of input',
+			offset: 25,
+		}],
+	});
+
+	await returnPGlite(client);
+});
+
+test('generate postgres gives a text that does not parse in `parseWarnings` in json mode', async () => {
+	const { generateMigration } = await import('../../src/cli/commands/generate-delta');
+	const { postgresFormat } = await import('../../src/dialects/postgres/format');
+	const out = mkdtempSync(join(tmpdir(), 'drizzle-kit-parse-warnings-json-'));
+	const generate = (condition: string, explain: boolean) =>
+		runWithCliContext({ output: 'json', interactive: false }, () =>
+			generateMigration({
+				dialect: 'postgresql',
+				out,
+				filenames: ['schema.ts'],
+				schemaSource: PgSchemaSource.fromSchema(idCheck(condition)),
+				explain,
+				name: 'test',
+				breakpoints: false,
+				hints: new HintsHandler(),
+			} as never, postgresFormat));
+
+	const first = await generate('id > 1', false);
+	const explained = await generate('(id > 2', true);
+	const second = await generate('(id > 2', false);
+
+	expect(first).not.toHaveProperty('parseWarnings');
+	expect(explained).toMatchObject({ status: 'ok', parseWarnings: [idCheckWarning] });
+	expect(second).toMatchObject({ status: 'ok', parseWarnings: [idCheckWarning] });
 });
 
 describe('push postgres confirm_data_loss[view] in json mode', () => {
@@ -1124,8 +1228,8 @@ describe('check --output', () => {
 		};
 	};
 
-	const runCheck = async (out: string, opts: { ignoreConflicts?: boolean } = {}): Promise<CheckEnvelope> =>
-		(await sdkCheck({ dialect: 'postgresql', out, ...opts })) as unknown as CheckEnvelope;
+	const runCheck = async (out: string): Promise<CheckEnvelope> =>
+		(await sdkCheck({ dialect: 'postgresql', out })) as unknown as CheckEnvelope;
 
 	test('valid journal emits an ok envelope', async () => {
 		const result = await runCheck(await stageValid());
@@ -1246,19 +1350,6 @@ describe('check --output', () => {
 				expect(branch.target.schema).toBe('public');
 			}
 		}
-	});
-
-	test('postgresql rejects ignore-conflicts', async () => {
-		const result = await runCheck(await stageConflict(), { ignoreConflicts: true });
-		expect(result).toStrictEqual({
-			status: 'error',
-			error: {
-				code: 'unsupported_command_dialect_error',
-				command: 'check',
-				dialect: 'postgresql',
-				option: 'ignore-conflicts',
-			},
-		});
 	});
 });
 
