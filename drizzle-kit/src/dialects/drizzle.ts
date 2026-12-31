@@ -116,9 +116,12 @@ export const extractSqliteExisting = (
 	from/subqueries/CTEs/`${view}` interpolations are found,
 	names written as plain text inside raw sql (sql`select * from "v1"`, sql.raw) are not
 	`viewKey` returns a key for a view of the current dialect, null for anything else
+	Postgres does not use this function. It reads the views of a definition with its parser, see `viewsReadIn` in
+	postgres/diff.ts.
+
 	What it finds (see `view-dependencies` tests in each dialect tests folder):
 
-	| view query                                           | pg / cockroach | mssql | mysql | sqlite |
+	| view query                                           | cockroach      | mssql | mysql | sqlite |
 	| ---------------------------------------------------- | -------------- | ----- | ----- | ------ |
 	| .from(v1)                                            | ✅             | ✅    | ✅    | ✅     |
 	| subquery in where (inArray(…, qb.select().from(v2))) | ✅             | ✅    | ✅    | ✅     |

@@ -156,3 +156,4 @@ minimumReleaseAgeExclude:
   - '@oxlint/binding-win32-x64-msvc@1.99.0'
   - oxlint@1.99.0
   - '@oxlint/plugins@1.99.0'
+  - open-grammar@0.1.0

@@ -45,6 +45,7 @@ test('imports-issues', () => {
 			'env-paths',
 			'@js-temporal/polyfill',
 			'ohm-js',
+			'open-grammar/postgres/query',
 		],
 		entry: 'src/cli/index.ts',
 		logger: true,
@@ -88,7 +89,7 @@ test('check imports api-postgres', () => {
 	const issues = analyzeImports({
 		basePath: '.',
 		localPaths: ['src'],
-		whiteList: ['@js-temporal/polyfill', 'ohm-js'],
+		whiteList: ['@js-temporal/polyfill', 'ohm-js', 'open-grammar/postgres/query'],
 		entry: 'src/ext/api-postgres.ts',
 		logger: true,
 		ignoreTypes: true,
@@ -183,7 +184,7 @@ test('check imports postgres-studio', () => {
 	const issues = analyzeImports({
 		basePath: '.',
 		localPaths: ['src'],
-		whiteList: ['camelcase', 'ohm-js', '@js-temporal/polyfill'],
+		whiteList: ['camelcase', 'ohm-js', '@js-temporal/polyfill', 'open-grammar/postgres/query'],
 		entry: 'src/ext/studio-postgres.ts',
 		logger: true,
 		ignoreTypes: true,
@@ -240,7 +241,7 @@ test('check imports postgres-mover', () => {
 	const issues = analyzeImports({
 		basePath: '.',
 		localPaths: ['src'],
-		whiteList: ['camelcase', 'ohm-js', '@js-temporal/polyfill'],
+		whiteList: ['camelcase', 'ohm-js', '@js-temporal/polyfill', 'open-grammar/postgres/query'],
 		entry: 'src/ext/mover-postgres.ts',
 		logger: true,
 		ignoreTypes: true,

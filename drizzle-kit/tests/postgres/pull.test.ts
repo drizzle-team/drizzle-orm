@@ -48,6 +48,7 @@ import {
 import fs from 'fs';
 import { fromDatabase, fromDatabaseForDrizzle } from 'src/dialects/postgres/introspect';
 import { proceduresEnabled } from 'src/dialects/postgres/procedures/model';
+import { ddlToTypeScript } from 'src/dialects/postgres/typescript';
 import { prepareEntityFilter } from 'src/dialects/pull-utils';
 import {
 	fetchPartitions,
@@ -454,6 +455,19 @@ test('generated column: link to another jsonb column', async () => {
 // https://github.com/drizzle-team/drizzle-orm/issues/4730
 // https://github.com/drizzle-team/drizzle-orm/issues/4760
 // https://github.com/drizzle-team/drizzle-orm/issues/4916
+// Postgres prints the fraction .260 as .26, and the pulled file has a Date, which prints all three digits.
+test('introspect a default with a time zone whose milliseconds end in zero', async () => {
+	await db.query(`CREATE TABLE "t" (
+		"single" timestamptz DEFAULT '2026-01-01 10:00:00.260+00',
+		"list" timestamptz[] DEFAULT '{"2026-01-01 10:00:00.260+00"}'
+	);`);
+
+	const { pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'timestamptz-milliseconds');
+
+	expect(pushSqlStatements).toStrictEqual([]);
+	expect(generateSqlStatements).toStrictEqual([]);
+});
+
 test('introspect all column types', async () => {
 	const myEnum = pgEnum('my_enum', ['a', 'b', 'c']);
 	const schema = {
@@ -2576,6 +2590,40 @@ test('compound indexe', async () => {
 			with: '',
 		},
 	]);
+});
+
+test('introspect a check with NO INHERIT', async () => {
+	await db.query(`CREATE TABLE people (id integer, b integer, CONSTRAINT people_b CHECK (b <> 1) NO INHERIT);`);
+
+	const filter = prepareEntityFilter('postgresql', {
+		tables: undefined,
+		schemas: undefined,
+		entities: undefined,
+		extensions: undefined,
+	}, []);
+	const { checks } = await fromDatabaseForDrizzle(db, filter, () => {}, {
+		table: '__drizzle_migrations',
+		schema: 'drizzle',
+	});
+
+	expect(checks.map((it) => it.value)).toStrictEqual(['(b <> 1)']);
+});
+
+test('introspect a view with several spaces inside a string', async () => {
+	await db.query(`CREATE VIEW notes AS SELECT 'two  spaces; one' AS note, 1 AS id;`);
+
+	const filter = prepareEntityFilter('postgresql', {
+		tables: undefined,
+		schemas: undefined,
+		entities: undefined,
+		extensions: undefined,
+	}, []);
+	const { views } = await fromDatabaseForDrizzle(db, filter, () => {}, {
+		table: '__drizzle_migrations',
+		schema: 'drizzle',
+	});
+
+	expect(views.map((it) => it.definition)).toStrictEqual(["SELECT 'two  spaces; one'::text AS note, 1 AS id"]);
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/5193
@@ -4757,6 +4805,120 @@ test('introspect defaults next to generated columns that reference other columns
 	});
 
 	const { pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'defaults-next-to-generated');
+	expect(pushSqlStatements).toStrictEqual([]);
+	expect(generateSqlStatements).toStrictEqual([]);
+});
+
+test('introspect defaults that are expressions with a string or a cast inside', async () => {
+	await db.query(`CREATE TYPE "mood" AS ENUM ('sad', 'happy');`);
+	await db.query(`CREATE TABLE "t" (
+		"label" text DEFAULT CASE WHEN true THEN 'a'::text ELSE 'b'::text END,
+		"mood" "mood" DEFAULT COALESCE(NULL::"mood", 'sad'::"mood"),
+		"start" time DEFAULT ('10:00:00'::time + '01:00:00'::interval),
+		"start_tz" time with time zone DEFAULT ('10:00:00+00'::timetz + '01:00:00'::interval)
+	);`);
+
+	const { pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'defaults-expressions');
+	expect(pushSqlStatements).toStrictEqual([]);
+	expect(generateSqlStatements).toStrictEqual([]);
+});
+
+test('introspect vector defaults that are expressions', async () => {
+	await db.query(`CREATE TABLE "t" (
+		"vector" vector(3) DEFAULT array_fill(0, ARRAY[3])::vector,
+		"vector_sum" vector(3) DEFAULT ('[1,2,3]'::vector + '[1,1,1]'::vector),
+		"halfvec" halfvec(3) DEFAULT array_fill(0, ARRAY[3])::halfvec,
+		"sparsevec" sparsevec(3) DEFAULT '[1,0,3]'::vector::sparsevec
+	);`);
+
+	const { pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'vector-defaults-expressions');
+	expect(pushSqlStatements).toStrictEqual([]);
+	expect(generateSqlStatements).toStrictEqual([]);
+});
+
+test('introspect defaults of date arrays', async () => {
+	await db.query(`CREATE TABLE "t" (
+		"empty" date[] DEFAULT '{}',
+		"dates" date[] DEFAULT '{2025-05-23,2024-01-01}',
+		"nested" date[][] DEFAULT '{{2025-05-23},{2024-01-01}}',
+		"infinite" date[] DEFAULT '{2025-05-23,infinity}',
+		"before_christ" date[] DEFAULT '{"0044-03-15 BC"}'
+	);`);
+
+	const { ddlAfterPull, pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'date-arrays');
+	expect.soft(pushSqlStatements).toStrictEqual([]);
+	expect.soft(generateSqlStatements).toStrictEqual([]);
+
+	const { file } = ddlToTypeScript(ddlAfterPull, [], 'camel');
+	expect.soft(file).toContain('empty: date().array().default([])');
+	expect.soft(file).toContain("dates: date().array().default(['2025-05-23','2024-01-01'])");
+	expect.soft(file).toContain("default([['2025-05-23'],['2024-01-01']])");
+	expect.soft(file).toContain("infinite: date().array().default(sql`'{2025-05-23,infinity}'`)");
+});
+
+// Postgres stores a default array of any depth in a column, whatever its declared dimensions are.
+test('introspect array defaults with other dimensions than the column', async () => {
+	await db.query(`CREATE TABLE "t" (
+		"dates" date[] DEFAULT '{{2025-05-23}}',
+		"times" time[] DEFAULT '{{10:00:00}}',
+		"numbers" integer[] DEFAULT '{{1,2},{3,4}}',
+		"texts" text[] DEFAULT '{{a,b}}',
+		"flat" integer[][] DEFAULT '{1,2}',
+		"empty" date[][] DEFAULT '{}'
+	);`);
+
+	const { ddlAfterPull, pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'array-dimensions');
+	expect.soft(pushSqlStatements).toStrictEqual([]);
+	expect.soft(generateSqlStatements).toStrictEqual([]);
+
+	const { file } = ddlToTypeScript(ddlAfterPull, [], 'camel');
+	expect.soft(file).toContain("dates: date().array().default(sql`'{{2025-05-23}}'`)");
+	expect.soft(file).toContain("times: time().array().default(sql`'{{10:00:00}}'`)");
+	expect.soft(file).toContain("numbers: integer().array().default(sql`'{{1,2},{3,4}}'`)");
+	expect.soft(file).toContain("texts: text().array().default(sql`'{{a,b}}'`)");
+	expect.soft(file).toContain('flat: integer().array("[][]").default(sql`\'{1,2}\'`)');
+	expect.soft(file).toContain('empty: date().array("[][]").default([])');
+});
+
+test('introspect the order of an index column that is an expression', async () => {
+	await db.query(`CREATE TABLE "t" ("name" text, "score" integer);`);
+	await db.query(`CREATE INDEX "desc_last" ON "t" (lower("name") DESC NULLS LAST);`);
+	await db.query(`CREATE INDEX "desc_first" ON "t" (lower("name") DESC, ("score" + 1));`);
+	await db.query(`CREATE INDEX "asc_first" ON "t" (("score" + 1) NULLS FIRST);`);
+
+	const { ddlAfterPull, pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'index-order');
+	expect.soft(pushSqlStatements).toStrictEqual([]);
+	expect.soft(generateSqlStatements).toStrictEqual([]);
+
+	const { file } = ddlToTypeScript(ddlAfterPull, [], 'camel');
+	expect.soft(file).toContain('index("desc_last").using("btree", sql`lower(name) DESC NULLS LAST`)');
+	expect.soft(file).toContain('index("desc_first").using("btree", sql`lower(name) DESC`, sql`(score + 1)`)');
+	expect.soft(file).toContain('index("asc_first").using("btree", sql`(score + 1) NULLS FIRST`)');
+});
+
+test('introspect the operator class of an index column', async () => {
+	await db.query(`CREATE TABLE "t" ("name" text);`);
+	await db.query(`CREATE INDEX "expression" ON "t" (lower("name") text_pattern_ops DESC);`);
+	await db.query(`CREATE INDEX "expression_nulls" ON "t" (lower("name") text_pattern_ops NULLS FIRST);`);
+	await db.query(`CREATE INDEX "column" ON "t" ("name" text_pattern_ops DESC);`);
+
+	const { ddlAfterPull, pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'index-opclass');
+	expect.soft(pushSqlStatements).toStrictEqual([]);
+	expect.soft(generateSqlStatements).toStrictEqual([]);
+
+	const { file } = ddlToTypeScript(ddlAfterPull, [], 'camel');
+	expect.soft(file).toContain('index("expression").using("btree", sql`lower(name) text_pattern_ops DESC`)');
+	expect.soft(file).toContain(
+		'index("expression_nulls").using("btree", sql`lower(name) text_pattern_ops NULLS FIRST`)',
+	);
+	expect.soft(file).toContain('index("column").using("btree", table.name.desc().nullsFirst().op("text_pattern_ops"))');
+});
+
+test('introspect a domain whose name starts with the name of a built-in type', async () => {
+	await db.query(`CREATE DOMAIN "charge_state" AS text;`);
+	await db.query(`CREATE TABLE "t" ("state" "charge_state");`);
+
+	const { pushSqlStatements, generateSqlStatements } = await diffIntrospect(db, {}, 'domain-name');
 	expect(pushSqlStatements).toStrictEqual([]);
 	expect(generateSqlStatements).toStrictEqual([]);
 });
