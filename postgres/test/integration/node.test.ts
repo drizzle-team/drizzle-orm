@@ -506,17 +506,33 @@ function nodeTests(suite: Suite): void {
 		// The socket of the native cluster (test/setup-pg.sh); a server in Docker (compose/postgres.yml) has none.
 		const UNIX_SOCKET = `/tmp/postgres_sock/.s.PGSQL.${TEST_CONFIG.port}`;
 
-		// The first query outlives its timeout and ends normally before the delayed cancel arrives. Without
-		// protection, the cancel lands on whatever runs next on that backend and fails it with 57014.
+		// The first query outlives its timeout and ends normally before the delayed cancel arrives, so it resolves.
+		// Without protection, the cancel lands on whatever runs next on that backend and fails it with 57014.
 		describe('a cancel request that arrives after its query finished', () => {
 			test('the next query on the same connection succeeds', async () => {
 				const proxy = await delayCancelProxy(400);
 				const c = await testPooledConnect({ host: '127.0.0.1', port: proxy.port });
 				try {
-					const err = await caught(() => c.query('select pg_sleep(0.2)', [], { timeout: 50 }));
-					expect((err as { code?: string }).code).toBe('QUERY_TIMEOUT');
+					expect(cell(await c.query('select pg_sleep(0.2), 1', [], { timeout: 50 }), 1)).toBe(1);
 					const r = await c.query('select pg_sleep(0.5), 1');
 					expect(cell(r, 1)).toBe(1);
+				} finally {
+					await c.end();
+					await proxy.close();
+				}
+			}, 10000);
+
+			test('a batch that committed before its cancel arrived resolves, and its writes stay', async () => {
+				const proxy = await delayCancelProxy(400);
+				const c = await testPooledConnect({ host: '127.0.0.1', port: proxy.port });
+				try {
+					await c.query('create temp table late_batch (n int)');
+					const [, slept] = await c.batch([
+						c.query('insert into late_batch values (1)'),
+						c.query('select pg_sleep(0.2), 1'),
+					], { timeout: 50 });
+					expect(cell(slept, 1)).toBe(1);
+					expect((await c.query('select n from late_batch')).rows).toEqual([[1]]);
 				} finally {
 					await c.end();
 					await proxy.close();
@@ -527,7 +543,7 @@ function nodeTests(suite: Suite): void {
 				const proxy = await delayCancelProxy(400);
 				const pool = testPool({ host: '127.0.0.1', port: proxy.port, max: 1 });
 				try {
-					await caught(() => pool.query('select pg_sleep(0.2)', [], { timeout: 50 }));
+					await pool.query('select pg_sleep(0.2)', [], { timeout: 50 });
 					const r = await pool.query('select pg_sleep(0.5), 1');
 					expect(cell(r, 1)).toBe(1);
 				} finally {
@@ -542,7 +558,7 @@ function nodeTests(suite: Suite): void {
 					const proxy = await delayCancelProxy(null);
 					const c = await testPooledConnect({ host: '127.0.0.1', port: proxy.port, connectTimeout: 500 });
 					try {
-						await caught(() => c.query('select pg_sleep(0.2)', [], { timeout: 50 }));
+						await c.query('select pg_sleep(0.2)', [], { timeout: 50 });
 						const err = await caught(() => c.query('select 1'));
 						expect((err as PgError).code).not.toBe('57014');
 						expect(c.state).toBe('closed');
@@ -559,7 +575,7 @@ function nodeTests(suite: Suite): void {
 				const pool = testPool({ host: '127.0.0.1', port: proxy.port, max: 1, connectTimeout: 500 });
 				try {
 					const first = await pool.query('select pg_backend_pid()');
-					await caught(() => pool.query('select pg_sleep(0.2)', [], { timeout: 50 }));
+					await pool.query('select pg_sleep(0.2)', [], { timeout: 50 });
 					const r = await pool.query('select pg_backend_pid()');
 					expect(cell(r, 0)).not.toBe(cell(first, 0));
 				} finally {
@@ -568,14 +584,58 @@ function nodeTests(suite: Suite): void {
 				}
 			}, 10000);
 
+			test('`cancelTimeout` bounds the wait for the answer to a cancel, and a call takes its own', async () => {
+				const proxy = await delayCancelProxy(null);
+				const pool = testPool({ host: '127.0.0.1', port: proxy.port, max: 1, cancelTimeout: 300 });
+				try {
+					const waited = async (call: () => PromiseLike<unknown>) => {
+						const t0 = performance.now();
+						expect(isConnectionLost(await caught(call))).toBe(true);
+						return performance.now() - t0;
+					};
+					const ofPool = await waited(() => pool.query('select pg_sleep(3)', [], { timeout: 50 }));
+					expect(ofPool).toBeGreaterThanOrEqual(300);
+					expect(ofPool).toBeLessThan(1000);
+					const ofQuery = await waited(() =>
+						pool.query('select pg_sleep(3)', [], { timeout: 50, cancelTimeout: 1200 })
+					);
+					expect(ofQuery).toBeGreaterThanOrEqual(1200);
+					expect(ofQuery).toBeLessThan(2500);
+					const ofBatch = await waited(() =>
+						pool.batch([pool.query('select 1'), pool.query('select pg_sleep(3)')], {
+							timeout: 50,
+							cancelTimeout: 1200,
+						})
+					);
+					expect(ofBatch).toBeGreaterThanOrEqual(1200);
+					expect(ofBatch).toBeLessThan(2500);
+				} finally {
+					await pool.end();
+					await proxy.close();
+				}
+			}, 15000);
+
+			test('a `cancelTimeout` that is not a timer length throws', async () => {
+				expect(() => testPool({ cancelTimeout: 0 })).toThrow(/cancelTimeout/);
+				const pool = testPool({});
+				try {
+					for (const cancelTimeout of [-1, 2 ** 31, Number.NaN]) {
+						const err = await caught(() => pool.query('select 1', [], { timeout: 1000, cancelTimeout }));
+						expect((err as Error).message).toMatch(/cancelTimeout/);
+					}
+				} finally {
+					await pool.end();
+				}
+			});
+
 			test('a late cancel that stops a pipelined query marks its error and keeps the connection', async () => {
 				const proxy = await delayCancelProxy(400);
 				const c = await testPooledConnect({ host: '127.0.0.1', port: proxy.port });
 				try {
 					const pid = c.backendKey!.pid;
-					const first = caught(() => c.query('select pg_sleep(0.2)', [], { timeout: 50 }));
+					const first = c.execute('select pg_sleep(0.2), 1', [], { timeout: 50 });
 					const second = caught(() => c.query('select pg_sleep(0.5), 1'));
-					expect(((await first) as { code?: string }).code).toBe('QUERY_TIMEOUT');
+					expect(cell(await first, 1)).toBe(1);
 					const err = (await second) as PgError;
 					expect(err.code).toBe('57014');
 					expect(err.isLateCancel).toBe(true);

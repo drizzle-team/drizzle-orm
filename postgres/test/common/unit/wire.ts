@@ -288,7 +288,7 @@ function cancellation(suite: WireSuite): void {
 
 			test('aborting a QUEUED query drops it without a CancelRequest', async () => {
 				await withMock(async (m) => {
-					const c = await pooledConnection(m);
+					const c = await acquireFromOwnPool(variant.createPool(at(m, { max: 1, pipeline: false })));
 					m.setMode('hang');
 					const first = c.query('select 1').catch((e) => e); // occupies the connection
 					await tick(20);
@@ -298,6 +298,28 @@ function cancellation(suite: WireSuite): void {
 					expect(await queued).toBeInstanceOf(Error);
 					expect(m.cancelRequests).toBe(0); // a queued task never reached the wire
 					await c.end(); // settles the hung first query
+					await first;
+				});
+			});
+
+			test('aborting a query pipelined behind another waits for its turn, as it may run', async () => {
+				await withMock(async (m) => {
+					const c = await pooledConnection(m);
+					m.setMode('hang');
+					const first = c.query('select 1').catch((e) => e); // occupies the connection
+					await tick(20);
+					const ac = new AbortController();
+					let isSettled = false;
+					const piped = c.query('select 2', [], { signal: ac.signal }).catch((e) => e).finally(() => {
+						isSettled = true;
+					}); // sent behind `first`
+					await tick(20);
+					ac.abort();
+					await tick(20);
+					expect(isSettled).toBe(false);
+					expect(m.cancelRequests).toBe(0); // the cancel would stop `first`, which the server runs
+					await c.end(); // settles both
+					expect(await piped).toBeInstanceOf(Error);
 					await first;
 				});
 			});

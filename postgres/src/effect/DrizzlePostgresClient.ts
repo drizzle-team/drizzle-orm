@@ -176,7 +176,7 @@ export type BulkColumns = Readonly<Record<string, PgType>>;
 export type BulkRows = readonly (readonly unknown[] | Readonly<Record<string, unknown>>)[];
 
 /** A bulk call's options without the ones an interrupt replaces, with `onProgress` as an Effect. */
-type EffectBulkOptions<O, R> = Omit<O, 'signal' | 'timeout' | 'onProgress'> & {
+type EffectBulkOptions<O, R> = Omit<O, 'signal' | 'timeout' | 'cancelTimeout' | 'onProgress'> & {
 	/** Runs after each chunk is confirmed, one at a time and in chunk order. The call returns after the last one. */
 	readonly onProgress?: ((progress: BulkProgress) => Effect.Effect<void, never, R>) | undefined;
 };
@@ -208,9 +208,9 @@ addBrand(BulkPartialError, 'BulkPartialError');
 export type BulkError = SqlError | BulkInputError | BulkPartialError;
 
 /** `pool.query`'s options without the ones an interrupt replaces */
-export type QueryOptions = Omit<PostgresQueryOptions, 'signal' | 'timeout' | 'cancel' | 'trace'>;
+export type QueryOptions = Omit<PostgresQueryOptions, 'signal' | 'timeout' | 'cancel' | 'cancelTimeout' | 'trace'>;
 /** `pool.stream`'s options without the ones an interrupt replaces */
-export type StreamOptions = Omit<PostgresStreamOptions, 'signal' | 'timeout' | 'cancel' | 'trace'>;
+export type StreamOptions = Omit<PostgresStreamOptions, 'signal' | 'timeout' | 'cancel' | 'cancelTimeout' | 'trace'>;
 type Params = unknown[] | RawParams;
 
 // A `query` Effect's statement in object form, for `batch`, `pipeline` and `parallel` to send. One map for every
@@ -220,7 +220,8 @@ const queryStatements = new WeakMap<object, readonly [sql: string, params: Param
 
 /** A query option type of the async entry point without what an Effect has no use for: an interrupt replaces `timeout`,
  *  `signal` and `cancel`, and a failure's Cause keeps the caller's trace. */
-type EffectQueryOptions<O> = O extends unknown ? Omit<O, 'signal' | 'timeout' | 'cancel' | 'trace'> : never;
+type EffectQueryOptions<O> = O extends unknown ? Omit<O, 'signal' | 'timeout' | 'cancel' | 'cancelTimeout' | 'trace'>
+	: never;
 
 /** `query`: the row type follows `mode`, with the overloads of the async entry point's `query`. */
 export interface PostgresQuery {
@@ -270,6 +271,9 @@ export interface DrizzlePostgresClientConfig extends ClientSettings {
 	readonly username?: string | undefined;
 	readonly password?: Redacted.Redacted | undefined;
 	readonly connectTimeout?: Duration.Input | undefined;
+	/** How long an interrupted statement waits for the server's answer to its cancel (5 seconds by default). With none
+	 *  by then, the connection closes: the statement may have run. */
+	readonly cancelTimeout?: Duration.Input | undefined;
 	readonly idleTimeout?: Duration.Input | undefined;
 	readonly maxConnections?: number | undefined;
 	readonly applicationName?: string | undefined;

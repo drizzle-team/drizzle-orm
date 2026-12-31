@@ -188,6 +188,10 @@ export interface ConnectConfig extends DecodeConfig {
 	applicationName?: string;
 	/** Fail a connection attempt that hasn't finished startup and auth in this many ms (default 30000). */
 	connectTimeout?: number;
+	/** How long a query canceled by `timeout` or `signal` waits for the server's answer, in ms (default 5000). With
+	 *  none by then, the connection closes and the query rejects as a lost connection: it may have run. A query's own
+	 *  `cancelTimeout` takes precedence. */
+	cancelTimeout?: number;
 	/** Command-line options sent IN THE STARTUP PACKET (e.g. '-c search_path=app -c lock_timeout=2s'),
 	 *  like node-postgres' `options`. Server-applied at connection time, so `RESET ALL` RESTORES these
 	 *  values instead of wiping them — the fail-safe property session-level set_config lacks. */
@@ -326,7 +330,7 @@ export type BatchRunOptions = BatchOptions & {
 	metrics?: boolean | 'ms' | 'us';
 } & CallCancel;
 
-export type CallCancel = Pick<QueryOptions, 'timeout' | 'signal' | 'cancel'>;
+export type CallCancel = Pick<QueryOptions, 'timeout' | 'signal' | 'cancel' | 'cancelTimeout'>;
 
 /** The results of `pool.batch`, in input order. With `metrics` on, `metrics` holds the batch's telemetry. */
 export type BatchResult = QueryResult<unknown>[] & { metrics?: BatchMetrics };
@@ -463,8 +467,10 @@ export type CancelOptions<Config extends ConnectionTypeConfig = ConnectionTypeCo
 		timeout?: never;
 		/** Canceling a query needs a pooled connection. Create the connection with `createPool`. */
 		signal?: never;
+		/** Canceling a query needs a pooled connection. Create the connection with `createPool`. */
+		cancelTimeout?: never;
 	}
-	: Pick<QueryOptions, 'timeout' | 'signal'>;
+	: Pick<QueryOptions, 'timeout' | 'signal' | 'cancelTimeout'>;
 
 /** Call options `O` with `timeout`, `signal` and `cancel` as a connection of this kind takes them for a query. */
 export type CallCancelOptions<Config extends ConnectionTypeConfig, O = CallCancel> = Config['pooled'] extends false
@@ -480,8 +486,10 @@ export type QueryCancelOptions<Config extends ConnectionTypeConfig = ConnectionT
 		/** Canceling a query needs a pooled connection: create it with `createPool`, or pass `cancel: false`. */
 		signal?: never;
 		cancel?: boolean;
-	} | (Pick<QueryOptions, 'timeout' | 'signal'> & { cancel: false })
-	: Pick<QueryOptions, 'timeout' | 'signal' | 'cancel'>;
+		/** Canceling a query needs a pooled connection: create it with `createPool`. */
+		cancelTimeout?: never;
+	} | (Pick<QueryOptions, 'timeout' | 'signal'> & { cancel: false; cancelTimeout?: never })
+	: Pick<QueryOptions, 'timeout' | 'signal' | 'cancel' | 'cancelTimeout'>;
 
 /** A query's params: values to encode, or pre-encoded Bind values. */
 export type QueryParams = readonly unknown[] | RawParams;
@@ -581,19 +589,26 @@ export interface QueryOptions {
 	debug?: boolean;
 	/** Cancel the query (out-of-band CancelRequest) after this many milliseconds. On a pool the time runs from the
 	 *  call, the wait for a connection included. Needs a pooled connection: one from `connect()` rejects it with code
-	 *  `CANCEL_NEEDS_POOL`. If the query ends before the request arrives, the request can stop the next pipelined
-	 *  query. That query fails with 57014 and `isLateCancel: true`. */
+	 *  `CANCEL_NEEDS_POOL`. A query not sent yet rejects at once. One already sent settles with the server's answer:
+	 *  it rejects with code `QUERY_TIMEOUT` if it was canceled (by this cancel, `statement_timeout` or
+	 *  `pg_cancel_backend()`: it didn't run), with its own error if it failed, and resolves if it ended first. If no
+	 *  answer comes within `cancelTimeout`, the connection closes and the query rejects as a lost connection: it may
+	 *  have run. If the query ends before the request arrives, the request can stop the next pipelined query. That
+	 *  query fails with 57014 and `isLateCancel: true`. */
 	timeout?: number;
 	/** Cancel the query when this AbortSignal fires; on a pool, a query still waiting for a connection leaves the wait.
-	 *  Needs a pooled connection, and a late cancel can stop the next pipelined query, as described for `timeout`. */
+	 *  Needs a pooled connection. It settles as described for `timeout`, rejecting with the signal's reason, and a
+	 *  late cancel can stop the next pipelined query. */
 	signal?: AbortSignal;
 	/** `false`: when `signal` or `timeout` fires, don't send a CancelRequest. A query not yet sent is removed and
 	 *  never runs; one already sent runs to the end on the server, and its result is dropped. The query then
-	 *  rejects with the abort reason at once. A CancelRequest stops whatever its backend runs, so `pool.query`
+	 *  rejects with the abort reason at once, so a rejected write may have run. A CancelRequest stops whatever its backend runs, so `pool.query`
 	 *  gives a query that may send one a connection to itself, sent only after the queries it runs for other callers
 	 *  end; with `false` it can share a connection with other queries. Where the pool doesn't share connections, the
 	 *  query gets one to itself anyway, and is then canceled on the server as without this option. */
 	cancel?: boolean;
+	/** The connection's `cancelTimeout`, for this query. */
+	cancelTimeout?: number;
 	/** Repropagate error to preserve link to original call stack. The link goes through the caller's `await` on
 	 *  the statement's promise: `await execute(...)` keeps it, while awaiting a lazy `query(...)` runs the statement
 	 *  from its `then`, which drops the caller. */

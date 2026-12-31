@@ -79,6 +79,13 @@ socket can lead to a proxy or a bastion host. If the query has ended before the 
 nothing is sent. The type of a `pool.transaction()` callback argument is plain `Connection`, so that
 `transaction()` works on a `Pool | Connection` value.
 
+A query not sent yet rejects at once. One already sent settles with the server's answer. It rejects
+with the abort's reason (code `QUERY_TIMEOUT` for `timeout`) if it was canceled, by this cancel,
+`statement_timeout` or `pg_cancel_backend()`, so a write that rejects with that reason didn't run. It
+rejects with its own error if it failed, and resolves if it ended first. If no answer comes within
+`cancelTimeout` (5 seconds by default, set on the pool or per query), the connection closes and the
+query rejects as a lost connection (`isConnectionLost(error)`): then it may have run.
+
 ```js
 import { createPool } from '@drizzle-team/postgres'
 
@@ -87,7 +94,7 @@ await pool.query('select pg_sleep(10)', { timeout: 1000 }) // rejects with code 
 ```
 
 With `cancel: false`, an abort sends no cancel: a query not yet sent never runs, and one already sent
-runs to the end on the server while the caller rejects at once.
+runs to the end on the server while the caller rejects at once, so a write that rejects may have run.
 
 A single connection from `connect()` cannot cancel. Its types accept `timeout` and `signal` only with
 `cancel: false`, and a query that passes them anyway rejects before anything is sent, with code

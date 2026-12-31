@@ -29,7 +29,7 @@ import type { TxFn } from './connection.ts';
 import { Cursor, type CursorOptions } from './cursor.ts';
 import { markConnectFailed } from './errors.ts';
 import { LazyQuery, runElement } from './lazy-query.ts';
-import { abortReason, splitArgs, untilAborted, withTimeout } from './query-args.ts';
+import { abortReason, cancelTimeoutOf, splitArgs, untilAborted, withTimeout } from './query-args.ts';
 import type {
 	AnyQueryOptions,
 	AnyQueryResult,
@@ -189,6 +189,7 @@ export class Pool<Kind extends PoolKind = {}> {
 	constructor(config: string | PoolConfig = {}) {
 		const cfg = resolveUrl(typeof config === 'string' ? { url: config } : config); // string / url -> config
 		this.cfg = cfg;
+		cancelTimeoutOf(cfg.cancelTimeout); // its connections open later: throw here, not at the first query
 		this.max = cfg.max ?? 10;
 		const rc = cfg.reconnect;
 		this.rcEnabled = rc !== false;
@@ -1147,7 +1148,8 @@ export class Pool<Kind extends PoolKind = {}> {
 
 	/** Run `fn` inside a transaction on a reserved pool connection: checks out a connection, sends BEGIN
 	 *  (with optional isolation/mode options), runs the callback, then COMMITs (returning its value) or
-	 *  ROLLBACKs and rethrows — and always releases the connection. A nested `tx.begin(...)` uses a SAVEPOINT.
+	 *  ROLLBACKs and rethrows — and always releases the connection. Calls on `tx` reject once the callback has settled.
+	 *  A nested `tx.begin(...)` uses a SAVEPOINT.
 	 *  `transaction()` is an alias. Queries issued concurrently inside pipeline on the one reserved connection. */
 	begin<T>(fn: TxFn<T, ConnectionTypeConfig & Kind>): Promise<T>;
 	begin<T>(options: TxSettings<Kind>, fn: TxFn<T, ConnectionTypeConfig & Kind>): Promise<T>;

@@ -437,6 +437,7 @@ export class ReplicationConnection {
 			ssl: rc.ssl && rc.ssl !== 'disable' ? rc.ssl : false,
 			applicationName: rc.applicationName || 'postgres-replication',
 			connectTimeout: rc.connectTimeout ?? 30000,
+			cancelTimeout: 5000, // a replication connection sends no cancel
 			// startup-packet GUCs — e.g. '-c wal_sender_timeout=10s' bounds a stranded walsender when the
 			// consumer dies without end() (serverless eviction); NUL-checked here so it throws at construction
 			options: ((o) => {

@@ -444,6 +444,48 @@ function tests(suite: Suite): void {
 					await pool.end();
 				}
 			});
+
+			test('`tx` rejects statements once its callback has settled', async () => {
+				const t = name('basics_tx_ended');
+				const pool = testPool({ max: 1 });
+				const ended = /the transaction has ended/;
+				try {
+					await pool.query(`create table ${t} (id int)`);
+					// a statement of a branch that outlives the rollback
+					let late: Promise<unknown> | undefined;
+					await expect(pool.transaction(async (tx) => {
+						late = new Promise((r) => setTimeout(r, 50)).then(() => tx.execute(`insert into ${t} values (1)`));
+						throw new Error('roll back');
+					})).rejects.toThrow('roll back');
+					await expect(late).rejects.toThrow(ended);
+					// `tx` kept past its callback, while another transaction holds the connection
+					let kept: { query(sql: string): PromiseLike<unknown>; stream(sql: string): unknown } | undefined;
+					await pool.transaction(async (tx) => {
+						kept = tx;
+					});
+					await pool.transaction(async (tx) => {
+						await expect(Promise.resolve(kept!.query(`insert into ${t} values (2)`))).rejects.toThrow(ended);
+						await tx.query(`insert into ${t} values (3)`);
+					});
+					// a lazy query built in the callback and run after it, a stream and a nested transaction's `tx`
+					let lazy: PromiseLike<unknown> | undefined;
+					await pool.transaction(async (tx) => {
+						lazy = tx.query(`insert into ${t} values (4)`);
+						let inner: { query(sql: string): PromiseLike<unknown> } | undefined;
+						await tx.transaction(async (sp) => {
+							inner = sp;
+						});
+						await expect(Promise.resolve(inner!.query(`insert into ${t} values (5)`))).rejects.toThrow(ended);
+						await tx.query(`insert into ${t} values (6)`);
+					});
+					await expect(Promise.resolve(lazy)).rejects.toThrow(ended);
+					expect(() => kept!.stream('select 1')).toThrow(ended);
+					expect((await pool.query(`select id from ${t} order by id`)).rows as unknown).toEqual([[3], [6]]);
+				} finally {
+					await pool.query(`drop table if exists ${t}`);
+					await pool.end();
+				}
+			});
 		});
 
 		describe('pool', () => {
@@ -12195,29 +12237,29 @@ function tests(suite: Suite): void {
 					}
 				});
 
-				test('a pipeline `signal` rejects at once, and the server cancels the query it runs', async () => {
+				test('a pipeline `signal` cancels each query sent, and the pipeline gives what each one did', async () => {
 					const pool = testPool({ max: 1 });
 					try {
 						await pool.query('create table if not exists call_abort_pipeline (n int)');
 						await pool.query('truncate call_abort_pipeline');
 						const ac = new AbortController();
 						const started = performance.now();
-						const lazy = pool.query('insert into call_abort_pipeline values (2)');
-						const piped = caught(() =>
-							pool.pipeline([
-								pool.query('insert into call_abort_pipeline values (1)'),
-								pool.query('select pg_sleep(10)'),
-								lazy,
-							], { signal: ac.signal })
-						);
+						const lazy = pool.query('select pg_sleep(10)');
+						const piped = pool.pipeline([
+							pool.query('insert into call_abort_pipeline values (1)'),
+							pool.query('select pg_sleep(10)'),
+							lazy, // canceled once the server runs it
+						], { signal: ac.signal });
 						setTimeout(() => ac.abort(new Error('stop')), 100);
-						expect(((await piped) as Error).message).toBe('stop');
+						const [inserted, slept, queued] = await piped;
+						expect(inserted.status).toBe('fulfilled');
+						expect(slept).toMatchObject({ status: 'rejected', reason: { message: 'stop' } });
+						expect(queued).toMatchObject({ status: 'rejected', reason: { message: 'stop' } });
 						expect(((await caught(() => lazy)) as Error).message).toBe('stop');
-						// each query is its own: the sleep was canceled, and the inserts sent with it ran
-						expect(await count(pool, 'call_abort_pipeline')).toEqual([{ n: 2 }]);
+						expect(await count(pool, 'call_abort_pipeline')).toEqual([{ n: 1 }]);
 						expect(performance.now() - started).toBeLessThan(2000);
-						const timedOut = await caught(() => pool.pipeline([pool.query('select pg_sleep(10)')], { timeout: 100 }));
-						expect((timedOut as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						const [timedOut] = await pool.pipeline([pool.query('select pg_sleep(10)')], { timeout: 100 });
+						expect(timedOut).toMatchObject({ status: 'rejected', reason: { code: 'QUERY_TIMEOUT' } });
 						expect(performance.now() - started).toBeLessThan(4000);
 						const early = await caught(() =>
 							pool.pipeline([pool.query('select 1')], { signal: AbortSignal.abort(new Error('early')) })

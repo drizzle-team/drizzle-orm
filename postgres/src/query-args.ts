@@ -107,6 +107,14 @@ export const hasSettings = (options: TxOptions | BatchRunOptions | undefined): b
 		? options.trim() !== ''
 		: options !== undefined && Object.values(options).some((value) => value !== undefined);
 
+/** `cancelTimeout` as given: a timer longer than 2^31 - 1 ms, or not positive, would fire at once */
+export function cancelTimeoutOf(ms: number | undefined): number | undefined {
+	if (ms === undefined || (ms > 0 && ms <= 2147483647)) return ms;
+	throw new TypeError(
+		`@drizzle/postgres: cancelTimeout must be a number of milliseconds from 1 to 2147483647, got ${ms}`,
+	);
+}
+
 /** What an aborted query or call rejects with: the signal's reason */
 export const abortReason = (signal: AbortSignal): Error =>
 	(signal.reason as Error) ?? Object.assign(new Error('query aborted'), { name: 'AbortError' });

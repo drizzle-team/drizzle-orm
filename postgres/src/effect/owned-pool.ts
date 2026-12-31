@@ -23,6 +23,7 @@ export const toPoolConfig = (config: DrizzlePostgresClientConfig): PoolConfig =>
 	user: config.username,
 	password: config.password && Redacted.value(config.password),
 	connectTimeout: toMillis(config.connectTimeout),
+	cancelTimeout: toMillis(config.cancelTimeout),
 	idleTimeoutMillis: toMillis(config.idleTimeout),
 	acquireTimeoutMillis: toMillis(config.acquireTimeout),
 	max: config.maxConnections,

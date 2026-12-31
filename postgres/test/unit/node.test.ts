@@ -87,11 +87,12 @@ runWireUnitTests({
 					const c = await pool.acquire();
 					try {
 						m.setMode('hang');
-						const err = await c.query('select 1', [], { timeout: 50 }).then(() => null, (e) => e);
-						expect((err as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						const timedOut = c.query('select 1', [], { timeout: 50 });
+						await tick(80);
 						m.setMode('normal');
 						m.finishHung();
-						await tick();
+						// it ended before the cancel went out, so it settles as it ended
+						expect((await timedOut).rows).toEqual([[1]] as never);
 						openCancel();
 						await tick(50);
 						expect(m.cancelRequests).toBe(0);
