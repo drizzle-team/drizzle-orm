@@ -30,5 +30,16 @@
 	// test/cf runs only under @cloudflare/vitest-plugin (its own vitest + workerd types) and
 	// test/deno only under Deno (its own global types); keep both out of the project-wide `tsc --noEmit`
 	// so the core typecheck doesn't require those deps.
-	"exclude": ["test/cf", "test/deno", "dist", "infra"]
+	// The bench labs are experiments: prebuild and precompile run against drizzle-orm (not a dependency of this
+	// package), aot-lab uses types only Bun's AOT compiler has, and index-lab is a package of its own.
+	"exclude": [
+		"test/cf",
+		"test/deno",
+		"dist",
+		"infra",
+		"bench/prebuild",
+		"bench/precompile",
+		"bench/aot-lab",
+		"bench/index-lab"
+	]
 }
