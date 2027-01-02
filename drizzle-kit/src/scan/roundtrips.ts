@@ -23,7 +23,8 @@ type Module = Source;
 /** A change to a file that makes an action: `text` in place of `start`…`end` (character offsets) */
 export type Edit = { path: string; start: number; end: number; text: string };
 /** `edits`: the action as changes to the files, when it is mechanical: apply them all or none */
-export type Action = { rule: string; code: string; note?: string; edits?: Edit[] };
+/** `at` and `name`: the function the action changes, when it is one (a helper to return its query) */
+export type Action = { rule: string; code: string; note?: string; edits?: Edit[]; at?: string; name?: string };
 export type Answer = { answer: string; because?: string; do: Action[]; then?: Question[] };
 export type Question = { id: string; ask: string; answers: Answer[] };
 export type Finding = {
@@ -1604,6 +1605,8 @@ export function program(modules: Module[], resolveOnDisk: Resolve = createResolv
 				),
 				note: `${h.mod.file}:${lineOfNode(h.mod, h.node)}: return the query, not its result, so the call `
 					+ 'can go into db.batch / db.pipeline / db.parallel (callers that await it get the same rows)',
+				at: `${h.mod.file}:${lineOfNode(h.mod, h.node)}`,
+				name: h.name,
 			}));
 			// db.pipeline is right wherever the code runs: one connection, one round trip. db.parallel pays only with
 			// connections already open and to spare, and queries heavy enough for the server to gain by running them at once

@@ -11,8 +11,9 @@ import { loadParser, parseSource, type Source, specifiersOf } from './ast';
 import { MAX_FILES, sourceFiles } from './files';
 import { type Advice, advise, toText as indexText } from './indexes';
 import { loadSchemaTables, type QueryHint, readQueries, type SchemaTables } from './queries';
+import { DEFAULT_LIMIT, explainText, KINDS, ranked, roundtripsText, upgradeText } from './report';
 import { createResolver, type Resolve } from './resolve';
-import { analyze, type Finding as RoundtripFinding, toText as roundtripText } from './roundtrips';
+import { analyze, type Finding as RoundtripFinding } from './roundtrips';
 import { UPGRADE_NOTES, type UpgradeFinding, upgradeFindings } from './upgrade';
 
 export type { Advice, QueryHint, RoundtripFinding, UpgradeFinding };
@@ -144,25 +145,15 @@ export const hasFindings = (r: CodeReport): boolean =>
 
 const NOTES_SHOWN = 20;
 
-/** The report as text, by section */
-export function codeText(r: CodeReport): string {
+/**
+ * The report as text, by section: a line or three a finding, what repeats said once (report.ts). `limit`: the
+ * round-trip findings shown, the ones that save the most; `explain`: one place (file:line) or file, whole
+ */
+export function codeText(r: CodeReport, opts: { limit?: number; explain?: string } = {}): string {
+	if (opts.explain !== undefined) return explainText(r, opts.explain);
 	const out: string[] = [];
-	if (r.upgrade.length) {
-		const breaking = r.upgrade.filter((f) => f.breaking).length;
-		out.push(`Upgrade to drizzle v1: ${r.upgrade.length} place(s), ${breaking} of them break on v1`, '');
-		for (const f of r.upgrade) {
-			const tags = [f.breaking ? 'breaks' : 'deprecated', ...(f.exact ? [] : ['check it'])].join(', ');
-			out.push(`  ${f.file}:${f.line}:${f.column}  [${f.rule}]  (${tags})`);
-			out.push(`    now:   ${f.found}`);
-			out.push(`    write: ${f.instruction}`);
-			out.push(`    docs:  ${f.docs}`);
-		}
-		out.push('', '  Also:', ...(r.upgradeNotes ?? []).map((n) => `  - ${n}`), '');
-	}
-	if (r.roundtrips.length) {
-		out.push(`Round trips: ${r.roundtrips.length} finding(s)`, '');
-		out.push(...roundtripText(r.roundtrips).split('\n').map((l) => (l ? `  ${l}` : l)));
-	}
+	if (r.upgrade.length) out.push(...upgradeText(r.upgrade, r.upgradeNotes ?? []));
+	if (r.roundtrips.length) out.push(...roundtripsText(r.roundtrips, opts.limit ?? DEFAULT_LIMIT));
 	if (r.indexes?.tables.length) {
 		out.push(`Indexes: ${r.indexes.tables.length} table(s)`, '');
 		const shown = { ...r.indexes, notes: r.indexes.notes.slice(0, NOTES_SHOWN) };
@@ -174,14 +165,39 @@ export function codeText(r: CodeReport): string {
 	}
 	if (r.queries.length) {
 		out.push(`Queries: ${r.queries.length} to look at`, '');
+		// by what to do: the advice once, then its places
+		const groups = new Map<string, QueryHint[]>();
 		for (const q of r.queries) {
-			out.push(`  ${q.file}:${q.line}:${q.column}  [${q.rule}]`);
-			out.push(`    now:   ${q.found}`);
-			out.push(`    ${q.instruction}`);
+			groups.set(`${q.rule}\n${q.instruction}`, [...(groups.get(`${q.rule}\n${q.instruction}`) ?? []), q]);
+		}
+		for (const g of groups.values()) {
+			out.push(`  [${g[0]!.rule}]  ${g[0]!.instruction}`);
+			for (const q of g) out.push(`    ${q.file}:${q.line}:${q.column}  ${q.found}`);
 		}
 		out.push('');
 	}
 	out.push(`Scanned ${r.files} file(s) under ${r.root}.`);
 	for (const n of r.notes) out.push(`  ${n}`);
 	return out.join('\n');
+}
+
+export type CodeReportJson = CodeReport & {
+	/** the round-trip findings found, when `roundtrips` holds only the `limit` that save the most */
+	roundtripsTotal?: number;
+	/** what each kind of round-trip finding in `roundtrips` means and how to fix it */
+	kinds?: Record<string, { what: string; fix: string }>;
+};
+
+/** The report for --output json: the round-trip findings ranked and cut to `limit`, with their kinds explained */
+export function codeJson(r: CodeReport, limit = DEFAULT_LIMIT): CodeReportJson {
+	const roundtrips = ranked(r.roundtrips).slice(0, limit);
+	const kinds = Object.fromEntries(
+		[...new Set(roundtrips.map((f) => f.rule))].filter((k) => KINDS[k]).map((k) => [k, KINDS[k]!]),
+	);
+	return {
+		...r,
+		roundtrips,
+		...(roundtrips.length < r.roundtrips.length && { roundtripsTotal: r.roundtrips.length }),
+		...(roundtrips.length > 0 && { kinds }),
+	};
 }
