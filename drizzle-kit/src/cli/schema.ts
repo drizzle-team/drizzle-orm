@@ -638,6 +638,10 @@ export const check = command({
 			if (env.code) console.log(`${env.warnings ? '\n' : ''}${codeText(env.code)}`);
 			if (!env.warnings && !(env.code && hasFindings(env.code))) console.log("Everything's fine 🐶🔥");
 		}
+		// stdout to a pipe is written asynchronously, and process.exit drops what is still buffered: the code
+		// scan's report runs to hundreds of KB, so `check | less` got its first 64 KB. A write's callback runs once
+		// everything queued before it is written
+		await new Promise<void>((resolve) => process.stdout.write('', () => resolve()));
 		process.exit(statusToExitCode(env.status));
 	},
 });
