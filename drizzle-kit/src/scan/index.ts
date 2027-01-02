@@ -9,6 +9,7 @@ import type { Dialect } from '../utils/schemaValidator';
 import { prepareFilenames } from '../utils/utils-node';
 import { loadParser, parseSource, type Source, specifiersOf } from './ast';
 import { MAX_FILES, sourceFiles } from './files';
+import { applyIgnores, fingerprint, type IgnoreProblem, readIgnores } from './ignore';
 import { type Advice, advise, toText as indexText } from './indexes';
 import { loadSchemaTables, type QueryHint, readQueries, type SchemaTables } from './queries';
 import { DEFAULT_LIMIT, explainText, KINDS, ranked, roundtripsText, upgradeText } from './report';
@@ -26,6 +27,10 @@ export type CodeReport = {
 	/** upgrade changes with no place in the code: given when `upgrade` has a finding */
 	upgradeNotes?: string[];
 	roundtrips: RoundtripFinding[];
+	/** round-trip findings left by a `// drizzle-ignore <kind>#<hash> -- <why>` comment whose hash still matches */
+	ignored?: Array<{ at: string; rule: string; hash: string; reason: string }>;
+	/** drizzle-ignore comments that no longer hold: the code changed, no finding there, no hash or no reason */
+	ignoreProblems?: IgnoreProblem[];
 	indexes?: Advice;
 	queries: QueryHint[];
 	/** what the scan left out, and why */
@@ -82,7 +87,17 @@ export async function scanCode(opts: {
 	}
 
 	const pg = opts.dialect === 'postgresql';
-	if (pg) report.roundtrips = analyze([...sources, ...context.sources], resolveImport);
+	if (pg) {
+		const all = [...sources, ...context.sources];
+		const found = analyze(all, resolveImport);
+		fingerprint(found, all);
+		const { kept, ignored, problems } = applyIgnores(found, readIgnores(sources));
+		report.roundtrips = kept;
+		if (ignored.length) {
+			report.ignored = ignored.map(({ finding: f, reason }) => ({ at: f.at, rule: f.rule, hash: f.hash!, reason }));
+		}
+		if (problems.length) report.ignoreProblems = problems;
+	}
 
 	let schema: SchemaTables | undefined;
 	if (pg && opts.schema) {
@@ -141,7 +156,8 @@ export function importedFrom(
 }
 
 export const hasFindings = (r: CodeReport): boolean =>
-	r.upgrade.length > 0 || r.roundtrips.length > 0 || r.queries.length > 0 || (r.indexes?.tables.length ?? 0) > 0;
+	r.upgrade.length > 0 || r.roundtrips.length > 0 || r.queries.length > 0 || (r.indexes?.tables.length ?? 0) > 0
+	|| (r.ignoreProblems?.length ?? 0) > 0;
 
 const NOTES_SHOWN = 20;
 
@@ -153,7 +169,9 @@ export function codeText(r: CodeReport, opts: { limit?: number; explain?: string
 	if (opts.explain !== undefined) return explainText(r, opts.explain);
 	const out: string[] = [];
 	if (r.upgrade.length) out.push(...upgradeText(r.upgrade, r.upgradeNotes ?? []));
-	if (r.roundtrips.length) out.push(...roundtripsText(r.roundtrips, opts.limit ?? DEFAULT_LIMIT));
+	if (r.roundtrips.length || r.ignored?.length || r.ignoreProblems?.length) {
+		out.push(...roundtripsText(r.roundtrips, opts.limit ?? DEFAULT_LIMIT, r));
+	}
 	if (r.indexes?.tables.length) {
 		out.push(`Indexes: ${r.indexes.tables.length} table(s)`, '');
 		const shown = { ...r.indexes, notes: r.indexes.notes.slice(0, NOTES_SHOWN) };

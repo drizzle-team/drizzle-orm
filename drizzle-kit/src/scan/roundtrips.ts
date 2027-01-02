@@ -38,6 +38,10 @@ export type Finding = {
 	question?: Question;
 	/** why the suggestion is no mechanical change, when it is not */
 	manual?: string;
+	/** of its kind, round trips and steps' code: what a `// drizzle-ignore <kind>#<hash>` comment names (ignore.ts) */
+	hash?: string;
+	/** the hash of a drizzle-ignore comment for it that no longer matches: the code changed since it was left */
+	ignoredAs?: string;
 };
 
 type Kind =

@@ -112,12 +112,15 @@ export function tripsAt(s: string, items = ITEMS): number {
 
 export const saving = (f: Finding): number => tripsAt(f.trips.now) - tripsAt(f.trips.possible);
 
-/** first: the wrong driver (all the advice waits on it) and queries that never run (bugs); then by what they save */
+/**
+ * first: the wrong driver (all the advice waits on it) and queries that never run (bugs), then the ones left by a
+ * drizzle-ignore whose code changed since (someone decided on them once: they are asked again); then by what they save
+ */
 const FIRST = ['roundtrip.driver', 'roundtrip.never-runs'];
 export function ranked(fs: Finding[]): Finding[] {
 	const first = (f: Finding) => {
 		const i = FIRST.indexOf(f.rule);
-		return i < 0 ? FIRST.length : i;
+		return i >= 0 ? i : f.ignoredAs ? FIRST.length : FIRST.length + 1;
 	};
 	return [...fs].sort((a, b) =>
 		first(a) - first(b) || saving(b) - saving(a) || tripsAt(b.trips.now) - tripsAt(a.trips.now)
@@ -186,7 +189,11 @@ function brief(why: string): string {
 	return clip(i > 20 ? why.slice(0, i) : why, 120);
 }
 
-function roundtripsText(all: Finding[], limit: number): string[] {
+function roundtripsText(
+	all: Finding[],
+	limit: number,
+	{ ignored = [], ignoreProblems: problems = [] }: Pick<CodeReport, 'ignored' | 'ignoreProblems'> = {},
+): string[] {
 	const fs = ranked(all);
 	const shown = fs.slice(0, limit);
 	const helpers = helpersOf(all);
@@ -215,13 +222,16 @@ function roundtripsText(all: Finding[], limit: number): string[] {
 	if (shown.length < fs.length) {
 		out.push(`  The ${shown.length} that save the most; --limit=all lists all ${fs.length}`);
 	}
+	if (ignored.length) out.push(`  ${ignored.length} more left by a drizzle-ignore comment, not counted here`);
 	out.push(
-		`  Each line: where, kind, round trips now → possible. --explain <file:line> gives one whole, with its code`,
+		`  Each line: where, kind#hash, round trips now → possible. --explain <file:line> gives one whole, with its code.`,
+		`  To leave one, put above its line: // drizzle-ignore <kind#hash> -- <why it stays>`,
 		'',
 	);
 
 	for (const f of shown) {
-		out.push(`  ${f.at}  ${kind(f.rule)}  ${f.trips.now} → ${f.trips.possible}`);
+		out.push(`  ${f.at}  ${kind(f.rule)}${f.hash ? `#${f.hash}` : ''}  ${f.trips.now} → ${f.trips.possible}`);
+		if (f.ignoredAs) out.push(`    left as #${f.ignoredAs}, and the code changed since: look again`);
 		const extra: string[] = [];
 		if (f.steps.length > 1) extra.push(`steps ${stepsLine(f)}`);
 		const hs = [...new Set(actionsOf(f).map((a) => a.at && helperIds.get(a.at)).filter(Boolean))];
@@ -236,6 +246,18 @@ function roundtripsText(all: Finding[], limit: number): string[] {
 	}
 	if (shown.length < fs.length) out.push(`  … ${fs.length - shown.length} more: --limit=all`);
 	out.push('');
+
+	if (problems.length) {
+		const what = {
+			changed: (h?: string) => `the code changed since: look again, and if it stays, make it #${h}`,
+			unused: () => 'no such finding on the next line: take it out',
+			'no-hash': (h?: string) => `names no hash, so a change can't bring the finding back${h ? `: add #${h}` : ''}`,
+			'no-reason': () => 'says no reason: add -- <why it stays>',
+		};
+		out.push('  drizzle-ignore comments to fix:');
+		for (const p of problems) out.push(`    ${p.at}  ${clip(p.text, 80)}`, `      ${what[p.problem](p.hash)}`);
+		out.push('');
+	}
 
 	// the helpers the lines above name, and any that blocks more than one finding
 	const shownSet = new Set(shown);
@@ -372,7 +394,18 @@ export function explainText(r: CodeReport, place: string): string {
 	const out: string[] = [];
 	if (rts.length) {
 		out.push(`Round trips at ${place}: ${rts.length}`, '');
-		out.push(...fullText(ranked(rts)).split('\n').map((l) => (l ? `  ${l}` : l)));
+		for (const f of ranked(rts)) {
+			const lines = fullText([f]).split('\n').map((l) => (l ? `  ${l}` : l));
+			// the last line is blank: the comment to leave it goes before it
+			if (f.hash) {
+				lines.splice(
+					-1,
+					0,
+					`    to leave it, above ${f.at}: // drizzle-ignore ${kind(f.rule)}#${f.hash} -- <why it stays>`,
+				);
+			}
+			out.push(...lines);
+		}
 	}
 	for (const f of ups) {
 		out.push(`  ${f.file}:${f.line}:${f.column}  [${f.rule}]`, `    now:   ${f.found}`, `    write: ${f.instruction}`);
