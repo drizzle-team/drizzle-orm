@@ -29,7 +29,7 @@ import {
 	parseErrorFields,
 	PgError,
 } from './errors.ts';
-import { isEvalAvailable, type RowMapper, RowMappers, type ShapePlan } from './mapper.ts';
+import { isEvalAvailable, jitByDefault, type RowMapper, RowMappers, type ShapePlan } from './mapper.ts';
 import {
 	type ParamsEncoder,
 	parseCommandComplete,
@@ -264,15 +264,74 @@ export function bulkIsChunked(
 function bulkCasts(
 	names: readonly string[],
 	columns: Readonly<Record<string, string>>,
+	offset = 0, // params in front of the arrays (an on conflict clause's): the arrays are numbered after them
 ): { casts: string[]; oids: number[] } {
 	const casts: string[] = new Array(names.length);
 	const oids: number[] = new Array(names.length);
 	for (let i = 0; i < names.length; i++) {
 		const alias = columns[names[i]!]!;
 		oids[i] = paramTypeOid(alias + '[]');
-		casts[i] = `$${i + 1}::${alias.toLowerCase()}[]`;
+		casts[i] = `$${offset + i + 1}::${alias.toLowerCase()}[]`;
 	}
 	return { casts, oids };
+}
+
+/** The `on conflict` of a bulkInsert: the text after `on conflict`, the params it refers to as `$1`…, and the
+ *  conflict target's columns, which `do update` needs unique within a statement */
+export interface BulkOnConflict {
+	sql: string;
+	params?: readonly unknown[];
+	key?: readonly string[];
+}
+
+// one key cell as text: equal values give equal text
+const keyPart = (v: unknown): string => {
+	if (v instanceof Uint8Array) {
+		let h = 'b';
+		for (const b of v) h += (b < 16 ? '0' : '') + b.toString(16);
+		return h;
+	}
+	if (typeof v === 'object') {
+		try {
+			return 'o' + JSON.stringify(v);
+		} catch {
+			return 'o' + String(v);
+		}
+	}
+	return 'v' + String(v);
+};
+
+/** The rows without the earlier ones of a repeated key: of the rows that share a key (none of its cells null or
+ *  undefined, which never conflict), the last, where it stood. `do update` can't change one row twice in a
+ *  statement, and upserting the rows one by one leaves the last one's values. */
+function lastPerKey(
+	rows: readonly (readonly unknown[] | Readonly<Record<string, unknown>>)[],
+	names: readonly string[],
+	at: readonly number[],
+): readonly (readonly unknown[] | Readonly<Record<string, unknown>>)[] {
+	const keys: (string | undefined)[] = new Array(rows.length);
+	const last = new Map<string, number>();
+	let keyed = 0;
+	for (let r = 0; r < rows.length; r++) {
+		const row = rows[r]!;
+		const isArr = Array.isArray(row);
+		let k = '';
+		let whole = true;
+		for (const c of at) {
+			const v = isArr ? (row as readonly unknown[])[c] : (row as Record<string, unknown>)[names[c]!];
+			if (v === null || v === undefined) {
+				whole = false;
+				break;
+			}
+			k += keyPart(v) + '\u0000';
+		}
+		if (!whole) continue;
+		keys[r] = k;
+		last.set(k, r);
+		keyed++;
+	}
+	if (last.size === keyed) return rows; // no key repeats
+	return rows.filter((_, r) => keys[r] === undefined || last.get(keys[r]!) === r);
 }
 
 // pivot a [start,end) row range -> one array per column (unnest is column-major). Shared by the
@@ -905,7 +964,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		};
 		this.instrumented = this.cfg.plugins.length > 0;
 		const hasEval = isEvalAvailable();
-		// 'auto' (default): jit where eval available, else interpreted
+		// 'auto' (default): jit where eval is available and JIT-compiled (not in a Bun AOT executable), else interpreted
 		this.rowMappers = decode?.rowMappers ?? new RowMappers(config.decode, this.cfg.decoders, hasEval);
 		const encMode = config.encode ?? 'auto';
 		if (encMode === 'jit' && !hasEval) {
@@ -913,7 +972,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 				"@drizzle/postgres: encode:'jit' needs eval (new Function), which this runtime disallows — use encode:'interpreted' or 'auto'",
 			);
 		}
-		this.jitEncode = encMode === 'interpreted' ? false : encMode === 'jit' ? true : hasEval;
+		this.jitEncode = encMode === 'interpreted' ? false : encMode === 'jit' ? true : jitByDefault(hasEval);
 		// keep the password out of console.log / JSON / inspection of the connection
 		Object.defineProperty(this.cfg, 'password', {
 			value: this.cfg.password,
@@ -2605,13 +2664,21 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	 *  there is no single immutable statement to prepare: a text goes out unnamed the first time and is
 	 *  prepared under a name once it repeats, and the named ones of a connection are kept within a memory
 	 *  budget, the least recently used closed on the server (see valuesStatement). Params go out text-encoded with server type inference (no declared OIDs); every other option
-	 *  (chunking, atomic/WAL, returning, onProgress) behaves the same. */
+	 *  (chunking, atomic/WAL, returning, onProgress) behaves the same.
+	 *
+	 *  `onConflict` makes it an upsert: ` on conflict ${sql}` ends every chunk's statement, `sql` being for example
+	 *  `("id") do update set "name" = excluded."name"`, where `$1`… are `onConflict.params` (the rows' params are
+	 *  numbered after them). With `onConflict.key`, the conflict target's columns, rows that share a key are sent
+	 *  once, the last of them where it stood: `do update` can't change one row twice in a statement, and upserting
+	 *  the rows one by one would leave the last one's values. `rowCount` and `returning` are then those of the rows
+	 *  sent. */
 	bulkInsert(
 		table: string,
 		columns: Readonly<Record<string, PgType>>,
 		rows: readonly (readonly unknown[] | Readonly<Record<string, unknown>>)[],
 		opts: {
 			returning?: string;
+			onConflict?: BulkOnConflict;
 			name?: string;
 			chunk?: number;
 			atomic?: OutsideTransaction<Config, boolean, true>;
@@ -2622,12 +2689,23 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	): Promise<QueryResult<unknown>> {
 		const names = Object.keys(columns);
 		if (names.length === 0) return Promise.reject(new Error('bulkInsert: columns must not be empty'));
+		const conflict = opts.onConflict;
+		if (conflict?.key?.length) {
+			const at = conflict.key.map((k) => names.indexOf(k));
+			const missing = conflict.key.find((_, i) => at[i] === -1);
+			if (missing !== undefined) {
+				return Promise.reject(new Error(`bulkInsert: onConflict key column "${missing}" is not in columns`));
+			}
+			rows = lastPerKey(rows, names, at);
+		}
+		const head = conflict?.params ?? [];
+		const onConflict = conflict ? ` on conflict ${conflict.sql}` : '';
 		if (opts.defaults) {
 			// VALUES codegen: undefined cell -> literal DEFAULT, null -> SQL NULL, value -> $n param.
 			const prefix = `insert into ${quoteTable(table)} (${names.map(quoteIdent).join(',')}) values `;
-			const suffix = opts.returning ? ` returning ${opts.returning}` : '';
+			const suffix = onConflict + (opts.returning ? ` returning ${opts.returning}` : '');
 			const makeChunk = (start: number, end: number) => {
-				const params: unknown[] = [];
+				const params: unknown[] = [...head];
 				const tuples: string[] = new Array(end - start);
 				for (let r = start; r < end; r++) {
 					const row = rows[r]!;
@@ -2650,26 +2728,29 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			return this.runBulk('bulkInsert', names, rows, opts, 'insertedRows', makeChunk);
 		}
 		const key = 'I\u0000' + table + '\u0000' + names.join('\u0000') + '\u0000'
-			+ names.map((n) => columns[n]).join('\u0000') + (opts.returning ? '\u0000' + opts.returning : '');
+			+ names.map((n) => columns[n]).join('\u0000') + (opts.returning ? '\u0000' + opts.returning : '')
+			+ (conflict ? '\u0000' + head.length + '\u0000' + onConflict : '');
 		let meta = this.insertMeta.get(key);
 		if (!meta) {
-			const { casts, oids } = bulkCasts(names, columns);
+			const { casts, oids } = bulkCasts(names, columns, head.length);
 			const sql =
 				`insert into ${quoteTable(table)} (${names.map(quoteIdent).join(',')}) select * from unnest(${casts.join(',')})`
-				+ (opts.returning ? ` returning ${opts.returning}` : '');
-			meta = { sql, oids, name: '_im' + this.insertMeta.size };
+				+ onConflict + (opts.returning ? ` returning ${opts.returning}` : '');
+			// the clause's params have no declared type: text, typed by the server from where they stand
+			meta = { sql, oids: [...new Array<number>(head.length).fill(0), ...oids], name: '_im' + this.insertMeta.size };
 			this.insertMeta.set(key, meta);
 		}
 		const m = meta;
+		const input = rows;
 		return this.runBulk(
 			'bulkInsert',
 			names,
-			rows,
+			input,
 			opts,
 			'insertedRows',
 			(start, end) => ({
 				sql: m.sql,
-				params: pivotRows(names, rows, start, end),
+				params: head.length ? [...head, ...pivotRows(names, input, start, end)] : pivotRows(names, input, start, end),
 				name: opts.name ?? m.name,
 				oids: m.oids,
 			}),

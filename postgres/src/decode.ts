@@ -910,6 +910,41 @@ export function compileRow(cols: CodegenCol[], mode: 'array' | 'object', map: Ma
 	return fn;
 }
 
+/** A row builder compiled ahead of time from {@link rowBuilderSource} text: called with what `new Function`
+ *  would get (the column helpers, POW10, the transforms), it returns the builder. */
+export type PrecompiledRow = (
+	d: AtDecoder[],
+	P: readonly number[],
+	X: Array<(v: unknown) => unknown>,
+) => (b: Buffer, s: number) => unknown;
+
+// Keyed by the exact source text compileRow would evaluate: a hit is the same code, compiled at build time
+// (so a Bun AOT executable runs it as machine code, and a no-eval runtime gets a jit-shaped mapper). Any
+// difference in columns, mode or decoder overrides changes the text, so a stale entry is never used.
+// Process-wide is safe: per-client decoders reach the code only through `d`.
+const precompiledRows = new Map<string, PrecompiledRow>();
+
+/** Registers build-time compiled row builders, keyed by their source text (see `precompile.ts`). */
+export function registerPrecompiledMappers(entries: Record<string, PrecompiledRow>): void {
+	for (const source in entries) precompiledRows.set(source, entries[source]!);
+}
+
+/** The registered precompiled builder for these columns, or undefined. Costs one source generation per miss of
+ *  the caller's mapper cache, and nothing while no builder is registered. */
+export function precompiledRow(
+	cols: CodegenCol[],
+	mode: 'array' | 'object',
+	map: Map<number, Decoder>,
+): RowBuilder | undefined {
+	if (precompiledRows.size === 0) return undefined;
+	const { source, helperCols, xforms } = rowBuilderSource(cols, mode, customOidsOf(map));
+	const pre = precompiledRows.get(source);
+	if (pre === undefined) return undefined;
+	const fn = pre(helperCols.map((col) => helperForCol(col, map)), POW10, xforms) as RowBuilder;
+	Object.defineProperty(fn, 'source', { value: source, enumerable: false });
+	return fn;
+}
+
 export type ResultSetMapper = ((rows: Buffer[]) => unknown[]) & { source: string };
 
 /** Compile a cached, monomorphic WHOLE-RESULT-SET mapper (v2). */
@@ -1050,9 +1085,10 @@ const rd64 = (b: Buffer, o: number) => {
 	return hi * 4294967296 + lo;
 };
 const binBool: CellDecoder = (b, o) => b[o] === 1;
-const binInt2: CellDecoder = (b, o) => b.readInt16BE(o);
-const binInt4: CellDecoder = (b, o) => b.readInt32BE(o);
-const binOid: CellDecoder = (b, o) => b.readUInt32BE(o);
+// byte math, not b.readInt32BE: a Bun AOT build looks the method up by name on every cell
+const binInt2: CellDecoder = (b, o) => ((b[o]! << 24) | (b[o + 1]! << 16)) >> 16;
+const binInt4: CellDecoder = (b, o) => (b[o]! << 24) | (b[o + 1]! << 16) | (b[o + 2]! << 8) | b[o + 3]!;
+const binOid: CellDecoder = (b, o) => ((b[o]! << 24) | (b[o + 1]! << 16) | (b[o + 2]! << 8) | b[o + 3]!) >>> 0;
 const binFloat4: CellDecoder = (b, o) => b.readFloatBE(o);
 const binFloat8: CellDecoder = (b, o) => b.readDoubleBE(o);
 const binInt8Num: CellDecoder = (b, o) => rd64(b, o);

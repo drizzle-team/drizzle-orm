@@ -47,6 +47,10 @@
 			"types": "./dist/core.d.ts",
 			"default": "./dist/core.js"
 		},
+		"./precompile": {
+			"types": "./dist/precompile.d.ts",
+			"default": "./dist/precompile.js"
+		},
 		"./node": {
 			"types": "./dist/node.d.ts",
 			"default": "./dist/node.js"

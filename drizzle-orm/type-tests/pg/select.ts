@@ -29,6 +29,7 @@ import {
 	notLike,
 	or,
 } from '~/sql/expressions/index.ts';
+import { avg, avgDistinct, count, countDistinct, sum, sumDistinct } from '~/sql/functions/aggregate.ts';
 import { type SQL, sql } from '~/sql/sql.ts';
 import type { InferViewSelectModel } from '~/view.ts';
 
@@ -1607,5 +1608,33 @@ await db
 				| undefined;
 			id: number | null;
 		}[]>
+	>;
+}
+
+{
+	const result = await db.select({
+		count: count(),
+		countNum: count.num(),
+		countBig: count.big(users.id),
+		distinctBig: countDistinct.big(users.id),
+		sum: sum(users.id),
+		sumNum: sum.num(users.id),
+		sumBig: sumDistinct.big(users.id),
+		avg: avg(users.id),
+		avgNum: avgDistinct.num(users.id),
+	}).from(users);
+
+	Expect<
+		Equal<{
+			count: number;
+			countNum: number;
+			countBig: bigint;
+			distinctBig: bigint;
+			sum: string | null;
+			sumNum: number | null;
+			sumBig: bigint | null;
+			avg: string | null;
+			avgNum: number | null;
+		}[], typeof result>
 	>;
 }

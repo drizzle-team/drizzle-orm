@@ -5,7 +5,7 @@ export * from './api-shared.ts';
 export type { TransactionConnection, TxFn } from './connection.ts';
 export { Cursor } from './cursor.ts';
 export type { CursorOptions } from './cursor.ts';
-export type { CodegenCol } from './decode.ts';
+export { type CodegenCol, type PrecompiledRow, registerPrecompiledMappers } from './decode.ts';
 export { isRawParams, type RawParams, rawParams } from './encode.ts';
 export { ConnectTimeoutError, isConnectFailed, isConnectionLost, rollbackError } from './errors.ts';
 export { LazyQuery } from './lazy-query.ts';

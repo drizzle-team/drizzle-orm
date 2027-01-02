@@ -152,14 +152,18 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
 	 * @example
 	 * ```ts
 	 * yield* db.bulkInsert(users, [{ name: 'John' }, { name: 'Jane' }]);
+	 *
+	 * yield* db.bulkInsert(users, rows, {
+	 *   onConflictDoUpdate: { target: users.id, set: { name: sql`excluded.name` } },
+	 * });
 	 * ```
 	 */
 	bulkInsert<TTable extends PgTable, R = never>(
 		table: TTable,
 		rows: readonly PostgresBulkInsertValue<TTable>[],
-		options?: EffectPostgresBulkInsertOptions<R>,
+		options?: EffectPostgresBulkInsertOptions<R, TTable>,
 	) {
-		return this.session.bulkInsert(table, rows, options);
+		return this.session.bulkInsert(table, rows, options as EffectPostgresBulkInsertOptions<R>);
 	}
 
 	/**

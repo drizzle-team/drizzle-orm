@@ -1,0 +1,932 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drizzle advice cases</title>
+<meta name="claude:search" content="A catalogue of the advice a build-time analyzer gives for Drizzle ORM code on Postgres: round trips, transactions, loops, indexes and a lint rule. Each case shows the code as written, what the analyzer suggests and asks, and the code after. Reads like a long reference article with before and after code panels.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,600&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#10191e);--ink:light-dark(#121212,#e9eef1);--mute:light-dark(#4a5258,#a9b5bc);--red:light-dark(#e3120b,#ff5a4f);--slate:light-dark(#2e6f8e,#7fbad6);--panel:light-dark(#e3ecf0,#17252d);--code:light-dark(#f4f7f9,#0b1216);--rule:light-dark(#c9d3d8,#2a3a43)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:"Source Serif 4",Georgia,serif;font-weight:600;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,5vw,52px);max-width:22ch}
+h2{font-size:clamp(26px,3.2vw,36px);margin-bottom:8px}
+h3{font-size:22px;line-height:1.2}
+p{margin:0 0 12px;max-width:70ch}
+.tab{display:inline-block;background:var(--red);color:#fff;font-weight:600;font-size:14px;padding:4px 10px;margin-bottom:18px}
+.lead{font-size:18px;color:var(--mute);margin-top:16px;max-width:62ch}
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:clamp(24px,4vw,56px);align-items:start}
+@media(max-width:900px){.top{grid-template-columns:minmax(0,1fr)}}
+.do{border-top:1px solid var(--rule);margin-top:20px;padding-top:14px}
+.do li{margin-bottom:6px}
+.trips{background:var(--panel);padding:20px}
+.trips h3{font-size:18px;margin-bottom:12px}
+.tr{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr);gap:4px 12px;align-items:center;margin-bottom:9px;font-size:14px}
+.tr span{color:var(--mute)}
+.bars{display:grid;gap:3px}
+.b{height:12px;background:var(--slate);display:flex;align-items:center}
+.b.a{background:var(--red)}
+.b i{font-style:normal;font-size:12px;line-height:1;padding-left:calc(100% + 6px);white-space:nowrap;color:var(--ink)}
+.key{font-size:13px;color:var(--mute);margin-top:10px}
+.key b{display:inline-block;width:10px;height:10px;margin-right:4px;vertical-align:-1px}
+nav{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--rule)}
+nav .scroll{display:flex;gap:4px;padding:6px max(5vw,16px);max-width:calc(1240px + 10vw);margin:0 auto}
+nav a{color:var(--ink);text-decoration:none;padding:12px 10px;font-weight:600;font-size:15px;white-space:nowrap}
+nav a:hover,nav a:focus-visible{color:var(--red)}
+@media(max-width:900px){nav{position:static}}
+.scroll{overflow-x:auto}.scroll a{flex:none}
+section.group{border-top:4px solid var(--ink)}
+section.group>.wrap>p{color:var(--mute)}
+article{border-top:1px solid var(--rule);padding-top:22px;margin-top:26px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline;margin:6px 0 10px;font-size:14px;color:var(--mute)}
+.meta code{color:var(--slate)}
+.n{font-weight:600;color:var(--red)}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;margin-top:12px}
+@media(max-width:820px){.cols{grid-template-columns:minmax(0,1fr)}}
+.pane{display:flex;flex-direction:column}
+.ph{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600;color:var(--mute);margin-bottom:4px}
+.ph button{font:600 13px Inter,sans-serif;color:var(--slate);background:none;border:1px solid var(--rule);padding:0 12px;min-height:36px;cursor:pointer}
+.ph button:focus-visible{outline:2px solid var(--slate);outline-offset:2px}
+pre{margin:0;background:var(--code);border:1px solid var(--rule);padding:12px 14px;overflow-x:auto;font:13.5px/1.5 "JetBrains Mono",ui-monospace,monospace;flex:1}
+.after pre{border-color:var(--slate)}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.9em;overflow-wrap:anywhere}
+pre code{font-size:inherit;overflow-wrap:normal}
+.sug{background:var(--panel);padding:14px 16px;margin-top:12px}
+.sug p:last-child{margin-bottom:0}
+.ask{font-weight:600;margin:10px 0 6px}
+.ask::before{content:"? ";color:var(--red)}
+.sug ul{margin:0;padding-left:20px}
+.sug li{margin-bottom:4px}
+.note{font-size:14px;color:var(--mute);margin-top:8px}
+table{border-collapse:collapse;font-size:15px;margin-top:8px}
+th,td{text-align:left;padding:6px 14px 6px 0;border-bottom:1px solid var(--rule)}
+th{font-weight:600}
+footer{color:var(--mute);font-size:14px}
+</style>
+</head>
+<body>
+
+<header class="band">
+<div class="wrap top">
+<div>
+<span class="tab">Prebuild advisor</span>
+<h1>Most round trips in a Drizzle app can be cut to one, read straight from the code</h1>
+<p class="lead">The analyzer reads the app's queries at build time, so it sees what Postgres can't: the next query was ready before the previous one answered. Every case below is code as written, the suggestion, and the code after.</p>
+<div class="do">
+<ul>
+<li><b>Independent queries</b> go into one <code>db.batch</code> (atomic) or <code>db.pipeline</code> (each on its own).</li>
+<li><b>Dependent queries in a transaction</b> become one statement with CTEs, else a <code>procedure()</code> in the schema.</li>
+<li><b>Loops</b> become one statement for all items, or one query per level.</li>
+<li>Where the right answer depends on the app, the advice <b>asks</b>, for a person or an LLM to answer.</li>
+<li>Every suggestion passes <b>values as parameters</b>, never as SQL text.</li>
+</ul>
+</div>
+</div>
+<div class="trips" aria-label="Round trips before and after, per case">
+<h3>Round trips per call, before and after</h3>
+<div id="tripbars"></div>
+<p class="key"><b style="background:var(--red)"></b>as written <b style="background:var(--slate);margin-left:12px"></b>after the suggestion · N = items in the loop, shown at 10</p>
+</div>
+</div>
+</header>
+
+<nav aria-label="Sections"><div class="scroll">
+<a href="#sequences">Sequences</a><a href="#transactions">Transactions</a><a href="#order">Order</a><a href="#one-statement">One statement</a><a href="#values">Values</a><a href="#injection">Injection</a><a href="#loops">Loops</a><a href="#indexes">Indexes</a><a href="#lint">Lint</a><a href="#planned">Planned</a>
+</div></nav>
+
+<!-- ================= SEQUENCES ================= -->
+<section class="band group" id="sequences"><div class="wrap">
+<h2>Sequences: queries that wait for each other when they needn't</h2>
+<p>A step depends on an earlier one when it reads a variable the earlier result flowed into, or follows an early exit that tested it. Round trips now is the sum; needed is the longest chain of dependent steps.</p>
+
+<article>
+<h3>Independent reads awaited one after another</h3>
+<div class="meta"><code>roundtrip.sequential</code><span class="n">3 → 1 round trip</span><span>app/roundtrips.ts:10</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>const user = await db.select().from(users).where(eq(users.id, userId));
+const recent = await db.select().from(posts).orderBy(desc(posts.id)).limit(10);
+const total = await db.$count(posts);</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>// yes: all or none, one transaction
+const [user, recent, total] = await db.batch([
+  db.select().from(users).where(eq(users.id, userId)),
+  db.select().from(posts).orderBy(desc(posts.id)).limit(10),
+  db.$count(posts),
+]);
+
+// no: each on its own, settled results
+const [user, recent, total] = await db.pipeline([ /* the same three */ ]);</code></pre></div>
+</div>
+<div class="sug">
+<p>None of the three uses another's result, but each waits for the one before.</p>
+<p class="ask">Must these succeed or fail together?</p>
+<ul>
+<li><b>Yes</b>: <code>db.batch</code> runs them in one transaction on one connection, pipelined: one round trip, all or none.</li>
+<li><b>No</b>: <code>db.pipeline</code> sends them on one connection, in this order, each committing on its own. Results come back settled: check each status.</li>
+</ul>
+<p class="note"><code>db.parallel</code> only in a note: on a long-running server with open connections to spare, it can be faster for heavy queries (3 × 6.6 ms: 11.6 ms against 21.7 ms pipelined), at the price of N backends busy per request; under load the gain shrinks (66 against 77 ms at 16 requests at once). For lookups it gains nothing. Behind a transaction pooler <code>db.pipeline</code> sends one query per round trip; <code>db.batch</code> still sends one.</p>
+</div>
+</article>
+
+<article>
+<h3>Helpers called one after another</h3>
+<div class="meta"><code>roundtrip.helper-returns-query</code><span class="n">3 → 1</span><span>app/roundtrips.ts:76, app/handlers.ts:7</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>async function postCount(authorId: number) {
+  return await db.$count(posts, eq(posts.authorId, authorId));
+}
+
+const left = await postCount(a);
+const right = await postCount(b);
+const owner = await userById(a);   // another module</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>function postCount(authorId: number) {
+  return db.$count(posts, eq(posts.authorId, authorId));
+}
+// userById likewise returns its query
+
+const [left, right, owner] = await db.batch([
+  postCount(a),
+  postCount(b),
+  userById(a),
+]);</code></pre></div>
+</div>
+<div class="sug">
+<p>Helpers are followed across modules. <code>db.batch</code>, <code>db.pipeline</code> and <code>db.parallel</code> take queries, not promises: a helper whose body returns one query fits once it returns the query itself. Callers that await it get the same rows. Then the same question as above. A helper making several queries gets "inline its queries".</p>
+</div>
+</article>
+
+<article>
+<h3>A write, then a read of the same rows</h3>
+<div class="meta"><code>roundtrip.write-then-read</code><span class="n">2 → 1</span><span>app/roundtrips.ts:84</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>await db.update(posts)
+  .set({ views: sql`${posts.views} + 1` })
+  .where(eq(posts.id, id));
+return await db.select().from(posts).where(eq(posts.id, id));</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>return await db.update(posts)
+  .set({ views: sql`${posts.views} + 1` })
+  .where(eq(posts.id, id))
+  .returning();</code></pre></div>
+</div>
+<div class="sug"><p><code>returning</code> gives the written rows back in the same statement, and nothing can change them in between. When the read filters other rows, the sequence advice applies instead, with <code>db.pipeline</code> only: a write before a read of its table must keep its order.</p></div>
+</article>
+
+<article>
+<h3>A statement that needs only what the previous one returned</h3>
+<div class="meta"><code>roundtrip.dependent</code><span class="n">2 → 1</span><span>app/roundtrips.ts:18</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>const [u] = await db.insert(users)
+  .values({ name, email, active: true, createdAt: new Date(), token })
+  .returning({ id: users.id });
+await db.insert(posts).values({ authorId: u!.id, title, views: 0 });</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>const u = db.$with('u').as(
+  db.insert(users)
+    .values({ name, email, active: true, createdAt: new Date(), token })
+    .returning({ id: users.id }),
+);
+await db.with(u).insert(posts)
+  .values({ authorId: sql`(select ${u.id} from ${u})`, title, views: 0 });</code></pre></div>
+</div>
+<div class="sug">
+<p class="ask">Does anything run between them besides passing the returned values on?</p>
+<ul>
+<li><b>No</b>: one statement with a data-modifying CTE, atomic, one round trip. The first insert returns one row, so the <a href="#one-statement"><code>.values()</code> form</a>.</li>
+<li><b>Yes</b> (a check, another service): a <code>procedure()</code> in the schema, called once.</li>
+</ul>
+<p class="note">Not offered when the second statement reads or writes a table the first wrote (app/handlers.ts:33 inserts a post, then deletes it): a CTE's parts share the snapshot from before the statement and would not see that row. Only the procedure then.</p>
+</div>
+</article>
+
+<article>
+<h3>Read, check, write</h3>
+<div class="meta"><code>roundtrip.check-then-act</code><span class="n">2 → 1</span><span>app/roundtrips.ts:49, :40</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>const [p] = await db.select({ id: posts.id })
+  .from(posts).where(eq(posts.id, id));
+if (p) await db.update(posts).set({ title }).where(eq(posts.id, id));
+else await db.insert(posts).values({ id, authorId: 1, title, views: 0 });</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>// update or insert
+await db.insert(posts)
+  .values({ id, authorId: 1, title, views: 0 })
+  .onConflictDoUpdate({ target: posts.id, set: { title } });
+
+// update if it exists (no row back: it didn't)
+const [p] = await db.update(posts).set({ title })
+  .where(eq(posts.id, id)).returning({ id: posts.id });</code></pre></div>
+</div>
+<div class="sug"><p>Without a transaction, another writer can change or delete the row between the read and the write: a race. Inside a transaction it still is, at read committed, unless the select has <code>.for('update')</code>; the advice says which. One statement is atomic either way.</p></div>
+</article>
+
+<article>
+<h3>A builder that is never awaited</h3>
+<div class="meta"><code>roundtrip.never-runs</code><span class="n">never runs</span><span>app/roundtrips.ts:90</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>db.insert(posts).values({ authorId, title: 'lost', views: 0 });
+return await db.select().from(posts).where(eq(posts.authorId, authorId));</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>await db.insert(posts).values({ authorId, title: 'lost', views: 0 });
+return await db.select().from(posts).where(eq(posts.authorId, authorId));</code></pre></div>
+</div>
+<div class="sug"><p>Drizzle builders are lazy: nothing runs until the builder is awaited, returned from an async function or executed. This insert never reaches the database.</p></div>
+</article>
+</div></section>
+
+<!-- ================= TRANSACTIONS ================= -->
+<section class="band group" id="transactions"><div class="wrap">
+<h2>Transactions: every await holds the locks</h2>
+<p>Each query of an interactive transaction is a round trip while its locks are held. Independent queries go into one <code>db.batch</code>; queries that wait on each other go into one statement when they fit, else into a procedure.</p>
+
+<article>
+<h3>A transaction of independent writes</h3>
+<div class="meta"><code>roundtrip.transaction-as-batch</code><span class="n">3 → 1</span><span>app/roundtrips.ts:32</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>await db.transaction(async (tx) =&gt; {
+  await tx.update(posts).set({ views: sql`${posts.views} - ${n}` })
+    .where(eq(posts.id, from));
+  await tx.update(posts).set({ views: sql`${posts.views} + ${n}` })
+    .where(eq(posts.id, to));
+});</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>await db.batch([
+  db.update(posts).set({ views: sql`${posts.views} - ${n}` })
+    .where(eq(posts.id, from)),
+  db.update(posts).set({ views: sql`${posts.views} + ${n}` })
+    .where(eq(posts.id, to)),
+]);</code></pre></div>
+</div>
+<div class="sug"><p><code>db.batch</code> is the same transaction, pipelined: one round trip where two statements and the commit take three. It pipelines behind a transaction pooler too, where queries issued together inside a transaction go one at a time.</p></div>
+</article>
+
+<article>
+<h3>Values passed from query to query: one statement</h3>
+<div class="meta"><code>roundtrip.interactive-transaction</code> → <code>transaction-cte</code><span class="n">4 → 1</span><span>app/roundtrips.ts:108</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>await db.transaction(async (tx) =&gt; {
+  const [u] = await tx.insert(users)
+    .values({ name, email, active: true, createdAt: new Date(), token })
+    .returning({ id: users.id });
+  const [p] = await tx.insert(posts)
+    .values({ authorId: u!.id, title, views: 0 })
+    .returning({ id: posts.id });
+  await tx.update(posts).set({ views: 1 }).where(eq(posts.id, p!.id));
+});</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>const u = db.$with('u').as(
+  db.insert(users)
+    .values({ name, email, active: true, createdAt: new Date(), token })
+    .returning({ id: users.id }),
+);
+const [post] = await db.with(u).insert(posts)
+  .values({ authorId: sql`(select ${u.id} from ${u})`, title, views: 1 })
+  .returning({ id: posts.id });</code></pre></div>
+</div>
+<div class="sug">
+<p>A statement is atomic on its own: one round trip, no transaction, nothing to migrate. The analyzer lists what has to change first:</p>
+<p class="ask">Can these change, so the transaction fits one statement?</p>
+<ul>
+<li>Line 116 writes <code>posts</code>, which line 115 wrote: in one statement it would not see that row. Fold it into the insert (<code>views: 1</code>).</li>
+</ul>
+<ul style="margin-top:8px">
+<li><b>Yes</b>: the statement above.</li>
+<li><b>No</b>: a <code>procedure()</code>, whose statements run in turn, each seeing the ones before.</li>
+</ul>
+</div>
+</article>
+
+<article>
+<h3>A check between the queries</h3>
+<div class="meta"><code>roundtrip.interactive-transaction</code><span class="n">4 → 1</span><span>app/roundtrips.ts:97</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>return await db.transaction(async (tx) =&gt; {
+  const [author] = await tx.select({ active: users.active })
+    .from(users).where(eq(users.id, authorId));
+  if (!author?.active) throw new Error('inactive author');
+  const [post] = await tx.insert(posts)
+    .values({ authorId, title, views: 0 })
+    .returning({ id: posts.id });
+  const total = await tx.$count(posts, eq(posts.authorId, authorId));
+  return { post, total };
+});</code></pre></div>
+<div class="pane after"><div class="ph">After: one statement<button type="button" class="copy">Copy</button></div><pre><code>const author = db.$with('author').as(
+  db.select({ id: users.id }).from(users)
+    .where(and(eq(users.id, authorId), eq(users.active, true))),
+);
+const post = db.$with('post').as(
+  db.insert(posts)
+    .select(db.select({ authorId: author.id, title: sql`${title}`, views: sql`0` }).from(author))
+    .returning({ id: posts.id }),
+);
+const [row] = await db.with(author, post).select({
+  postId: post.id,
+  // the count sees the table from before the statement: add the new post
+  total: sql&lt;number&gt;`(select count(*) from ${posts} where ${posts.authorId} = ${authorId}) + 1`,
+}).from(post);
+if (!row) throw new Error('inactive author'); // nothing was written</code></pre></div>
+</div>
+<div class="sug">
+<p class="ask">Can these change, so the transaction fits one statement?</p>
+<ul>
+<li>The check on line 98 becomes a filter (<code>… and active</code>); the app throws when no row comes back.</li>
+<li>Line 100 counts <code>posts</code>, which line 99 wrote: it would miss the new post, so add what the insert returned.</li>
+<li>Line 99 gives <code>post</code>, which the code returns: only the last query's rows come back, so the last query selects it.</li>
+</ul>
+<ul style="margin-top:8px">
+<li><b>Yes</b>: the statement above.</li>
+<li><b>No</b> → <span class="ask" style="display:inline">Can this logic run in the database?</span> Yes: the procedure below. No (it needs a JS library, another service, app state): the transaction stays.</li>
+</ul>
+</div>
+</article>
+
+<article>
+<h3>The same transaction as a procedure</h3>
+<div class="meta"><code>roundtrip.transaction-procedure</code><span class="n">4 → 1</span><span>when one statement can't hold it</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>// the transaction above, or one with relational queries,
+// helpers or queries inside branches</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>// schema.ts: drizzle-kit compiles it to PL/pgSQL and migrates it
+import { procedure, PgError, type int } from 'drizzle-orm/pg-core';
+
+export const publishPost = procedure(
+  'publish_post',
+  { authorId: 'int', title: 'text' },
+  ({ args, sql }) =&gt; {
+    const author = sql`select 1 as ok from ${users}
+      where id = ${args.authorId} and active for update`.maybeOne&lt;{ ok: int }&gt;();
+    if (!author.found) {
+      throw new PgError('P0001', 'inactive author');
+    }
+    const post = sql`insert into ${posts} (author_id, title, views)
+      values (${args.authorId}, ${args.title}, 0) returning id`.one&lt;{ id: int }&gt;();
+    const count = sql`select count(*)::int as n from ${posts}
+      where author_id = ${args.authorId}`.one&lt;{ n: int }&gt;();
+    return { postId: post.id, total: count.n };
+  },
+);
+
+// in place of the transaction: one round trip, atomic
+const { postId, total } = await db.call(publishPost, { authorId, title });</code></pre></div>
+</div>
+<div class="sug">
+<p>The body never runs in JS. The analyzer writes no SQL: it names the API and lists each line of the transaction to port. Each query becomes a <code>sql`…`</code> statement: a row it reads uses <code>.one()</code>, or <code>.maybeOne()</code> with <code>.found</code> for a check. A <code>throw</code> becomes <code>PgError</code>, and the result is a flat record. Arguments are <code>int</code>, <code>bigint</code>, <code>numeric</code>, <code>text</code> or <code>boolean</code>; dates and uuids come from SQL (<code>now()</code>, <code>gen_random_uuid()</code>). Inside the procedure, statements see each other's writes, so the count includes the new post.</p>
+</div>
+</article>
+
+<article>
+<h3>Work outside the database inside a transaction</h3>
+<div class="meta"><code>roundtrip.interactive-transaction</code><span class="n">4 → 2</span><span>app/roundtrips.ts:123</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>await db.transaction(async (tx) =&gt; {
+  const [u] = await tx.select().from(users).where(eq(users.id, userId));
+  const receipt = await fetch(`https://payments.example/charge?u=${u!.id}`);
+  await tx.update(users).set({ token: await receipt.text() })
+    .where(eq(users.id, userId));
+  await tx.insert(posts).values({ authorId: userId, title: 'receipt', views: 0 });
+});</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>const [u] = await db.select().from(users).where(eq(users.id, userId));
+const receipt = await (await fetch(`https://payments.example/charge?u=${u!.id}`)).text();
+await db.batch([
+  db.update(users).set({ token: receipt }).where(eq(users.id, userId)),
+  db.insert(posts).values({ authorId: userId, title: 'receipt', views: 0 }),
+]);</code></pre></div>
+</div>
+<div class="sug"><p>The locks wait for the payment service. Neither one statement nor a procedure can call it, so it moves out first: read what it needs, call it, then write. What is left is one <code>db.batch</code> here, or one statement or procedure if the writes depend on each other. The read is now outside the transaction: if the writes must match it, re-check in their <code>where</code>.</p></div>
+</article>
+</div></section>
+
+<!-- ================= ORDER ================= -->
+<section class="band group" id="order"><div class="wrap">
+<h2>Order inside the database: update the parent first</h2>
+<p>An insert's foreign-key check share-locks the row it references until the commit. An update of that row after it has to work around every other session's share lock. Measured with 16 sessions on one row: 3.9k calls a second inserting first, 26.5k updating first, and 4.6 multixacts a call against none (<a href="#one-statement">details in the next section</a>).</p>
+
+<article>
+<h3>A counter on the parent, in one transaction</h3>
+<div class="meta"><code>roundtrip.transaction-as-batch</code><span class="n">3 → 1</span><span>app/roundtrips.ts:154</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>await db.transaction(async (tx) =&gt; {
+  await tx.insert(posts).values({ authorId, title, views: 0 });
+  await tx.update(users)
+    .set({ score: sql`${users.score} + 1` })
+    .where(eq(users.id, authorId));
+});</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>const [r2, r1] = await db.batch([
+  db.update(users)
+    .set({ score: sql`${users.score} + 1` })
+    .where(eq(users.id, authorId)),
+  db.insert(posts).values({ authorId, title, views: 0 }),
+]);</code></pre></div>
+</div>
+<div class="sug">
+<ul>
+<li><b><code>db.batch</code> and a procedure</b> run their statements in the database: the update goes first. The analyzer moves an update that uses no insert's result before inserts into other tables, and says why. The procedure skeleton lists the lines to port in that order (app/roundtrips.ts:143).</li>
+<li><b>One CTE statement</b>: the order doesn't matter. Foreign-key checks run at the end of the statement, after every part.</li>
+<li><b>An interactive transaction that stays</b>: the reverse. Its updates go as late as it allows, right before the commit, so the lock is held for fewer round trips.</li>
+</ul>
+</div>
+</article>
+</div></section>
+
+<!-- ================= ONE STATEMENT ================= -->
+<section class="band group" id="one-statement"><div class="wrap">
+<h2>One statement: two ways to pass a returned id on</h2>
+<p>A data-modifying CTE runs its insert exactly once. The rows it returns are what the outer statement reads, and the whole statement is atomic. Drizzle can read them in two ways. Both ran on Postgres in bench/prebuild/cte-lab.ts. The analyzer now writes the statement out and picks the form: a <code>.values()</code> subquery from a part that returns exactly one row (an insert of one object), <code>insert … select</code> from a part that may return none or many, or after a JS check. Parts that can't fit are left out with a comment saying where to fold them. Its code for the sample app ran on Postgres.</p>
+
+<article>
+<h3>The parent insert, then a child row from its id</h3>
+<div class="meta"><span>tables with a foreign key, a unique email and a check on <code>views</code></span></div>
+<div class="cols">
+<div class="pane after"><div class="ph"><code>.values()</code> with a subquery<button type="button" class="copy">Copy</button></div><pre><code>const u = db.$with('u').as(
+  db.insert(users)
+    .values({ email })
+    .returning({ id: users.id }),
+);
+const [post] = await db.with(u).insert(posts)
+  .values({ authorId: sql`(select ${u.id} from ${u})`, title, views: 0 })
+  .returning({ id: posts.id });
+
+// with "u" as (insert … returning "id")
+// insert into "posts" ("id", "author_id", "title", "views")
+// values (default, (select "u"."id" from "u"), $2, $3)</code></pre></div>
+<div class="pane after"><div class="ph"><code>.select()</code> (insert … select)<button type="button" class="copy">Copy</button></div><pre><code>const u = db.$with('u').as(
+  db.insert(users)
+    .values(emails.map((email) =&gt; ({ email })))
+    .onConflictDoNothing()
+    .returning({ id: users.id }),
+);
+const inserted = await db.with(u).insert(posts)
+  .select((qb) =&gt; qb.select({
+    authorId: u.id,
+    title: sql`${title}`,
+    views: sql`${views}::int`,
+  }).from(u))
+  .returning({ id: posts.id });
+if (inserted.length === 0) throw new Error('no parent');
+
+// … insert into "posts" ("author_id", "title", "views")
+// select "id", $51, $52::int from "u"</code></pre></div>
+</div>
+<div class="sug">
+<p>Why not <code>authorId: u.id</code> in <code>.values()</code>? A <code>values</code> list has no <code>from</code>, so the CTE isn't in scope there; Postgres can read it only through a subquery. Drizzle today binds the column object as a parameter, and the query fails when it runs (<code>cannot serialize cyclic structures</code>).</p>
+</div>
+</article>
+
+<article>
+<h3>What each form does</h3>
+<div class="meta"><span>rows written, users / posts</span></div>
+<div class="scroll"><table>
+<thead><tr><th>Parent insert returns</th><th>interactive transaction</th><th><code>.values()</code> + subquery</th><th><code>.select()</code></th></tr></thead>
+<tbody>
+<tr><td>one row</td><td>1 / 1</td><td>1 / 1</td><td>1 / 1</td></tr>
+<tr><td>no row (conflict)</td><td>0 / 0, error from drizzle: <code>values()</code> with an empty list</td><td>0 / 0, error: <code>null value in column "author_id"</code></td><td>0 / 0, <b>no error, 0 rows returned</b></td></tr>
+<tr><td>50 rows</td><td>50 / 50</td><td>0 / 0, error: <code>more than one row returned by a subquery</code></td><td>50 / 50</td></tr>
+<tr><td>child fails a check</td><td>0 / 0, rolled back</td><td>0 / 0, parent undone too</td><td>0 / 0, parent undone too</td></tr>
+</tbody></table></div>
+<table style="margin-top:18px">
+<thead><tr><th>Median of 300 calls</th><th>local socket</th><th>2 ms round trip</th><th>writes</th></tr></thead>
+<tbody>
+<tr><td>one parent, transaction</td><td>0.120 ms</td><td>10.37 ms</td><td>4</td></tr>
+<tr><td>one parent, <code>.values()</code></td><td>0.100 ms</td><td>2.63 ms</td><td>1</td></tr>
+<tr><td>one parent, <code>.select()</code></td><td>0.086 ms</td><td>2.54 ms</td><td>1</td></tr>
+<tr><td>50 parents, transaction</td><td>0.750 ms</td><td>12.97 ms</td><td>4</td></tr>
+<tr><td>50 parents, <code>.select()</code></td><td>0.641 ms</td><td>3.58 ms</td><td>1</td></tr>
+</tbody></table>
+<div class="sug">
+<p>All three forms are atomic. The two one-statement forms are equally fast, and about four times faster than the transaction over a network: one round trip instead of begin, insert, insert, commit. The choice between them is about behaviour:</p>
+<ul>
+<li><b>The parent returns exactly one row</b> (insert by values, update by key): <code>.values()</code> with the subquery. Plain values stay plain, and anything but one row fails loudly.</li>
+<li><b>It can return many rows</b>: <code>.select()</code>, one child per row.</li>
+<li><b>It can return none</b> (an <code>onConflictDoNothing</code> the analyzer sees): <code>.select()</code> succeeds with nothing written, so the advice adds "check for no row".</li>
+</ul>
+<p class="note">The proxy delays with <code>setTimeout</code>, so each round trip is a little over 2 ms: compare ratios.</p>
+</div>
+</article>
+
+<article>
+<h3>What the database itself pays</h3>
+<div class="meta"><span>the publish case (check, insert, count), Postgres 14, bench/prebuild/tx-cost-lab.ts</span></div>
+<div class="scroll"><table>
+<thead><tr><th>Form</th><th>statements</th><th>wall per call</th><th>server CPU per call</th></tr></thead>
+<tbody>
+<tr><td>interactive transaction</td><td>unnamed / named</td><td>156 / 134 µs</td><td>92 / 70 µs</td></tr>
+<tr><td>one CTE statement</td><td>unnamed / named</td><td>108 / 80 µs</td><td>80 / <b>56 µs</b></td></tr>
+<tr><td>procedure, <code>CALL</code></td><td>unnamed / named</td><td>91 / 90 µs</td><td>62 / 62 µs</td></tr>
+</tbody></table></div>
+<div class="sug">
+<p>Server CPU is the backend process's own time: parse, plan, protocol, execution and commit, measured on the local socket, so no network. The bigger statement costs about 24 µs more to parse and plan, which named statements (the driver's default) remove. Prepared, the CTE is the cheapest of the three: the transaction pays five statements' overhead even with no network, and every form makes exactly one commit.</p>
+</div>
+<div class="scroll"><table style="margin-top:14px">
+<thead><tr><th>16 sessions, one hot row</th><th>local socket</th><th>2 ms round trip</th><th>multixacts per call</th></tr></thead>
+<tbody>
+<tr><td>interactive transaction</td><td>3,842 /s</td><td><b>406 /s</b></td><td>4.6</td></tr>
+<tr><td>one CTE statement</td><td><b>26,576 /s</b></td><td>6,657 /s</td><td>0</td></tr>
+<tr><td>procedure, insert then update</td><td>3,891 /s</td><td>6,574 /s</td><td>4.7</td></tr>
+<tr><td>procedure, update then insert</td><td><b>26,562 /s</b></td><td>6,560 /s</td><td>0</td></tr>
+</tbody></table></div>
+<div class="sug">
+<p>Each call also bumps the author's counter. The interactive transaction holds that row's lock from the update to the commit, one round trip, so calls on the row run one at a time: 1 / 2.4 ms ≈ 410/s. One statement holds it for microseconds; at 2 ms the one-statement forms hit the most 16 connections can do. Median of three runs, each on a fresh, vacuumed row.</p>
+</div>
+</article>
+</div></section>
+
+<!-- ================= VALUES ================= -->
+<section class="band group" id="values"><div class="wrap">
+<h2>Values: a JS value is always a parameter</h2>
+<p>Drizzle already binds every value it is given: <code>eq(users.id, 1)</code> and <code>.values({ views: 1 })</code> both send <code>$1</code>. Anything written in <code>sql`…`</code> is SQL. Plain values in a select should follow the same rule. The open question is only what type the parameter gets.</p>
+
+<article>
+<h3>Literals in insert … select</h3>
+<div class="meta"><span>proposed; checked per column type in bench/prebuild/literal-lab.ts</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Today</div><pre><code>qb.select({
+  authorId: u.id,
+  title: sql`${title}`,
+  views: sql`${views}::int`,
+}).from(u)</code></pre></div>
+<div class="pane after"><div class="ph">Proposed<button type="button" class="copy">Copy</button></div><pre><code>qb.select({ authorId: u.id, title, views }).from(u)
+
+// each literal: the target column's encoder and full type
+// select "id", $1::text, $2::integer from "u"</code></pre></div>
+</div>
+<div class="scroll"><table style="margin-top:14px">
+<thead><tr><th>Value into column</th><th>bare <code>${v}</code></th><th>column encoder</th><th>encoder + cast</th><th>encoder, distinct</th><th>encoder + cast, distinct</th></tr></thead>
+<tbody>
+<tr><td>int, bigint, numeric, double, bool, timestamp, date, uuid, enum, jsonb object</td><td>ok</td><td>ok</td><td>ok</td><td><b>error: type text</b></td><td>ok</td></tr>
+<tr><td><code>text[]</code> / <code>integer[]</code></td><td><b>error: type record</b></td><td>ok</td><td><b>error</b> (cast lacks <code>[]</code>)</td><td><b>error</b></td><td><b>error</b></td></tr>
+<tr><td>jsonb <code>[1, 2]</code></td><td><b>error: type record</b></td><td>ok</td><td>ok</td><td><b>error</b></td><td>ok</td></tr>
+<tr><td>jsonb <code>'hello'</code></td><td><b>error: invalid json</b></td><td>ok</td><td>ok</td><td><b>error</b></td><td>ok</td></tr>
+<tr><td>custom type with <code>toDriver</code></td><td><b>wrong data, no error</b></td><td>ok</td><td>ok</td><td>ok</td><td>ok</td></tr>
+<tr><td><code>null</code> into int</td><td>ok</td><td>ok</td><td>ok</td><td><b>error</b></td><td>ok</td></tr>
+</tbody></table></div>
+<div class="sug">
+<ul>
+<li><b>Encode by the target column, not the JS type.</b> A JS array in <code>sql</code> is spread into a list, a string into jsonb isn't JSON-encoded, and a custom type skips <code>toDriver</code> and writes the wrong data silently. The select's keys are already column names, so the column is always known.</li>
+<li><b>Always cast.</b> Postgres types a parameter from its target column only when the select feeds the insert directly. Under <code>distinct</code> (and likely <code>union</code> or <code>group by</code>) it becomes text first.</li>
+<li><b>Cast to the full type.</b> <code>getSQLType()</code> returns <code>text</code> for <code>text().array()</code>; the cast needs <code>text[]</code>. This is the one fix drizzle needs first.</li>
+<li><b>Only where there's a target.</b> Inside <code>insert(…).select(…)</code> every key is a column, so any value that isn't a Column, SQL or Subquery is a literal, and objects can't be mistaken for nested selections. <code>PgInsertSelection</code> already allows <code>TModel[K]</code>.</li>
+</ul>
+</div>
+</article>
+
+<article>
+<h3>A literal in a plain select</h3>
+<div class="meta"><span>today: <code>Unknown selection field type at "n": 1</code></span></div>
+<div class="cols">
+<div class="pane after"><div class="ph">Proposed<button type="button" class="copy">Copy</button></div><pre><code>db.select({ n: 1 })        // select $1::float8 as "n"
+db.select({ n: userId })   // the same statement for every id
+db.select({ n: sql`1` })   // select 1 as "n": SQL, as written</code></pre></div>
+<div class="pane"><div class="ph">Cast by JS type</div><pre><code>number          $n::float8       (exact to 2^53)
+bigint          $n::int8
+string          $n::text
+boolean         $n::bool
+Date            $n::timestamptz
+object, array   $n::jsonb
+null            null</code></pre></div>
+</div>
+<div class="sug">
+<p>With no column there's nothing to type the parameter by, and an untyped <code>$1</code> in a select comes back as text: <code>{ n: 1 }</code> would be typed <code>number</code> and return <code>"1"</code>. One cast per JS type, not per value: <code>float8</code> for every number, so <code>1</code> and <code>1.5</code> don't make different statements.</p>
+<p><b>Why not inline <code>select 1 as "n"</code>?</b> At run time <code>{ n: 1 }</code> and <code>{ n: userId }</code> hand drizzle the same number, so inlining literals means inlining every value: one statement per value (parsed and planned again, no prepared statement, no prebuild), escaping for strings, and casts anyway (inlined <code>1.5</code> is <code>numeric</code> and returns a string, a large integer returns a bigint, a date or object returns a string). The planner gains nothing from a constant in the select list. Inlining is right in two places: booleans and <code>null</code> (three possible texts, nothing to escape), and constants the prebuild sees in the source.</p>
+</div>
+</article>
+
+<article>
+<h3>How drivers type a bare $1</h3>
+<div class="meta"><span><code>select n, pg_typeof(n) from (select $1 as n) s</code>, on the same Postgres</span></div>
+<div class="scroll"><table>
+<thead><tr><th><code>$1</code></th><th>node-postgres</th><th>postgres.js 4.3</th><th>Bun.sql 1.5</th><th>@drizzle-team/postgres</th></tr></thead>
+<tbody>
+<tr><td><code>1</code></td><td>text "1"</td><td>text "1"</td><td><b>integer 1</b></td><td>text "1"</td></tr>
+<tr><td><code>1.5</code></td><td>text</td><td>text</td><td><b>double 1.5</b></td><td>text</td></tr>
+<tr><td><code>3000000000n</code></td><td>text</td><td>text</td><td><b>bigint</b></td><td>text</td></tr>
+<tr><td><code>true</code></td><td>text "true"</td><td>text "true"</td><td><b>boolean</b></td><td>text "t"</td></tr>
+<tr><td>Date</td><td>text, local time</td><td>text, UTC</td><td>text, UTC</td><td>text, UTC</td></tr>
+<tr><td><code>{a:1}</code></td><td>text, JSON</td><td>text, JSON</td><td>text, JSON</td><td>text, JSON</td></tr>
+<tr><td><code>[1,2]</code></td><td>text <code>{"1","2"}</code></td><td>text <code>{"1","2"}</code></td><td>text <b><code>"1,2"</code></b></td><td>text <code>{1,2}</code></td></tr>
+<tr><td><code>null</code></td><td>text</td><td>text</td><td><b>integer</b></td><td>text</td></tr>
+</tbody></table></div>
+<div class="sug">
+<p>Three drivers send every parameter untyped and let Postgres type it from where it appears; with nothing around it, that's text. Bun.sql guesses from the JS value, so <code>select ${1}</code> returns a number, but the type changes with the value, and <b><code>1.5</code> into an <code>int</code> column is stored as <code>2</code></b> (our driver rejects it: <code>invalid input syntax for type integer</code>).</p>
+<p>For the rest, the user says the type. postgres.js has <code>sql.json(v)</code> (sends jsonb) and <code>sql.typed(v, oid)</code>; <code>sql.array</code> was removed in v4. Bun.sql has <code>sql.array(v, 'int4')</code> (sends <code>integer[]</code>); its <code>sql.json</code> and untyped <code>sql.array</code> encode the value but leave it text. Drizzle usually knows the column, so it needs no helper there, and a cast by JS type where it doesn't. <code>sql&lt;number&gt;`${v}::int`</code> already overrides it.</p>
+</div>
+</article>
+</div></section>
+
+<!-- ================= INJECTION ================= -->
+<section class="band group" id="injection"><div class="wrap">
+<h2>SQL injection: what may reach the SQL text</h2>
+<p>A parameter travels apart from the statement, so nothing in a value can change what the statement does, whatever its type or the driver's guess. Injection needs a value pasted into the SQL text. Everything above keeps values out of it.</p>
+
+<article>
+<h3>What goes where</h3>
+<div class="scroll"><table>
+<thead><tr><th>Written as</th><th>Reaches</th><th>Safe with user input</th></tr></thead>
+<tbody>
+<tr><td><code>sql`… ${v} …`</code>, <code>eq(col, v)</code>, <code>.values({ … })</code>, <code>sql.param(v)</code>, a literal in a select (proposed)</td><td>a parameter</td><td>yes</td></tr>
+<tr><td>table, column, CTE and alias names, <code>sql.identifier(name)</code></td><td>SQL text, double-quoted, inner quotes doubled</td><td>yes for the value; a name from input can still pick another table</td></tr>
+<tr><td>casts from the schema (<code>::integer</code>, an enum's name, a custom type's <code>dataType()</code>)</td><td>SQL text, as written</td><td>written in code, never from input</td></tr>
+<tr><td><code>sql.raw(x)</code>, <code>sql`${sql.raw(x)}`</code></td><td>SQL text, as is</td><td><b>no</b></td></tr>
+</tbody></table></div>
+<div class="cols">
+<div class="pane"><div class="ph">Injectable</div><pre><code>db.select().from(users)
+  .where(sql.raw(`name = '${name}'`));
+
+db.select().from(users)
+  .orderBy(sql.raw(req.query.sort));</code></pre></div>
+<div class="pane after"><div class="ph">Parameters and a fixed list<button type="button" class="copy">Copy</button></div><pre><code>db.select().from(users)
+  .where(eq(users.name, name));
+
+const sorts = { name: users.name, created: users.createdAt } as const;
+db.select().from(users)
+  .orderBy(sorts[req.query.sort as keyof typeof sorts] ?? users.id);</code></pre></div>
+</div>
+</article>
+
+<article>
+<h3>If a literal were inlined</h3>
+<div class="sug" style="margin-top:0">
+<p>What an inliner (the prebuild's, for constants in the source) must get right:</p>
+<ul>
+<li><b>Booleans and <code>null</code></b>: fixed text, safe.</li>
+<li><b>Numbers</b>: finite only (<code>NaN</code> and <code>Infinity</code> have no literal form), and a negative number wrapped in parentheses. <code>${a} - ${n}</code> with <code>n = -1</code> pasted without a space reads <code>"a" --1</code>: the rest of the line becomes a comment. pgjdbc (CVE-2024-1597) and pgx (CVE-2024-27289) both shipped this bug in their client-side interpolation modes.</li>
+<li><b>Strings</b>: doubling quotes is safe only while <code>standard_conforming_strings</code> is on. It's the default, but a session can turn it off, and then a backslash escapes the closing quote. Use <code>E'…'</code> with backslashes doubled too, or don't inline.</li>
+<li><b>Anything else</b> (dates, JSON, arrays): a quoted string and a cast, with the same rules.</li>
+</ul>
+<p>So at run time drizzle never inlines a value. The prebuild inlines only constants it reads from the source, through one escaping function covered by tests.</p>
+</div>
+</article>
+
+<article>
+<h3>The advice itself</h3>
+<div class="sug" style="margin-top:0">
+<ul>
+<li>Every after-snippet binds values: <code>= any(${sql.param(ids)})</code> sends the whole list as one parameter, and the one-statement forms bind <code>title</code> and <code>views</code>.</li>
+<li>The CTE subquery <code>sql`(select ${u.id} from ${u})`</code> puts only names in the text, quoted by drizzle.</li>
+<li>Nothing the analyzer suggests uses <code>sql.raw</code>, and the procedure skeletons take their arguments as procedure parameters.</li>
+</ul>
+</div>
+</article>
+</div></section>
+
+<!-- ================= LOOPS ================= -->
+<section class="band group" id="loops"><div class="wrap">
+<h2>Loops: a round trip per item</h2>
+<p>A loop multiplies its steps by the item count. Each kind of query has a one-statement form.</p>
+
+<article>
+<h3>An insert per item</h3>
+<div class="meta"><code>roundtrip.loop-insert</code><span class="n">N → 1</span><span>app/roundtrips.ts:56</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>for (const title of titles) {
+  await db.insert(posts).values({ authorId, title, views: 0 });
+}</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>// up to a few thousand
+await db.insert(posts).values(titles.map((title) =&gt; ({ authorId, title, views: 0 })));
+
+// more
+await db.bulkInsert(posts, titles.map((title) =&gt; ({ authorId, title, views: 0 })));</code></pre></div>
+</div>
+<div class="sug"><p class="ask">How many items does a call usually have?</p><ul><li><b>Up to a few thousand</b>: one multi-row insert.</li><li><b>More</b>: <code>db.bulkInsert</code>, the bulk path for large sets.</li></ul></div>
+</article>
+
+<article>
+<h3>An update per item</h3>
+<div class="meta"><code>roundtrip.loop-update</code><span class="n">N → 1</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>for (const c of changes) {
+  await db.update(posts).set({ views: c.views }).where(eq(posts.id, c.id));
+}</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>await db.bulkUpdate(posts, changes, { by: posts.id });</code></pre></div>
+</div>
+<div class="sug"><p>One call for all rows, matched by the key column through <code>unnest</code>.</p></div>
+</article>
+
+<article>
+<h3>A delete per item</h3>
+<div class="meta"><code>roundtrip.loop-delete</code><span class="n">N → 1</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>for (const id of ids) {
+  await db.delete(posts).where(eq(posts.id, id));
+}</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>await db.delete(posts).where(sql`${posts.id} = any(${sql.param(ids)})`);</code></pre></div>
+</div>
+<div class="sug"><p>One statement, and one prepared statement whatever the list length: <code>= any($1)</code> takes the whole array as one parameter.</p></div>
+</article>
+
+<article>
+<h3>A query per item (N+1)</h3>
+<div class="meta"><code>roundtrip.n-plus-one</code><span class="n">2N → 2</span><span>app/roundtrips.ts:64</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>const out = [];
+for (const id of postIds) {
+  const [p] = await db.select().from(posts).where(eq(posts.id, id));
+  if (p) out.push(...await db.select().from(users).where(eq(users.id, p.authorId)));
+}</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>const ps = await db.select().from(posts)
+  .where(sql`${posts.id} = any(${sql.param(postIds)})`);
+const authors = await db.select().from(users)
+  .where(sql`${users.id} = any(${sql.param(ps.map((p) =&gt; p.authorId))})`);
+// match authors to posts in JS</code></pre></div>
+</div>
+<div class="sug"><p>One query per level, the next keyed by what the first returned: two queries for any number of items. A join would not do: it gives one flat row per pair, not each item with its own list. Nesting in one query waits for <code>rowToJson</code> (planned, below). The advice never suggests relational queries.</p></div>
+</article>
+
+<article>
+<h3>Other queries per item</h3>
+<div class="meta"><code>roundtrip.loop</code><span class="n">N → 1</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>for (const p of published) {
+  await db.insert(posts).values({ authorId: p.authorId, title: p.title, views: 0 });
+  await db.update(users).set({ token: p.token }).where(eq(users.id, p.authorId));
+}</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>await db.pipeline(published.flatMap((p) =&gt; [
+  db.insert(posts).values({ authorId: p.authorId, title: p.title, views: 0 }),
+  db.update(users).set({ token: p.token }).where(eq(users.id, p.authorId)),
+]));</code></pre></div>
+</div>
+<div class="sug"><p>When the loop mixes kinds of queries and no single statement covers them: one connection, one round trip, each committing on its own.</p></div>
+</article>
+</div></section>
+
+<!-- ================= INDEXES ================= -->
+<section class="band group" id="indexes"><div class="wrap">
+<h2>Indexes: what the queries search by, against the schema</h2>
+<p>Read from the drizzle objects the prebuild evaluates (operators, joins, order, relations), checked against primary keys, unique constraints and indexes. Every suggestion sits under one question:</p>
+<div class="sug">
+<p class="ask">How many rows will this table hold in production, and will it stay that size?</p>
+<ul><li><b>Up to the threshold, and it stays small</b>: nothing. Postgres checks every row about as fast as it walks an index.</li><li><b>More, or it grows</b>: the index. A scan costs 30 to 50 times an index lookup's work at 20k rows. Until the table grows, the planner ignores the index, so it costs reads nothing. Each insert pays 10 to 20% for an int key.</li></ul>
+<table><thead><tr><th>Row width (from column types)</th><th>Index wins from</th></tr></thead>
+<tbody><tr><td>narrow, up to ~64 B</td><td>~150 rows</td></tr><tr><td>medium, up to ~250 B</td><td>~75 rows</td></tr><tr><td>wide</td><td>~50 rows</td></tr></tbody></table>
+<p class="note">Measured with PGlite (bench/index-lab).</p>
+</div>
+
+<article>
+<h3>A filter or order no index starts with</h3>
+<div class="meta"><code>index.btree</code></div>
+<div class="cols">
+<div class="pane"><div class="ph">Queries</div><pre><code>db.select().from(users)
+  .where(gt(users.age, min));
+
+db.select().from(users)
+  .orderBy(users.name, users.id)
+  .limit(PAGE);</code></pre></div>
+<div class="pane after"><div class="ph">Schema after<button type="button" class="copy">Copy</button></div><pre><code>export const users = pgTable('pc_users', { /* … */ }, (t) =&gt; [
+  index('pc_users_age_idx').on(t.age),
+  index('pc_users_name_id_idx').on(t.name, t.id),
+]);</code></pre></div>
+</div>
+<div class="sug"><p>Columns go in order: equalities first, then one range or the order-by. Each suggestion lists the call sites it serves.</p></div>
+</article>
+
+<article>
+<h3>A foreign key read per parent, with a filter on the child</h3>
+<div class="meta"><code>index.fk-join</code> / <code>index.extend</code><span>one index for every query by author</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Queries</div><pre><code>db.select().from(posts)
+  .where(and(eq(posts.authorId, id), gt(posts.views, n)));
+
+db.$count(posts, eq(posts.authorId, authorId));</code></pre></div>
+<div class="pane after"><div class="ph">Schema after<button type="button" class="copy">Copy</button></div><pre><code>export const posts = pgTable('pc_posts', { /* … */ }, (t) =&gt; [
+  // where the table has index(…).on(t.authorId), this one replaces it
+  index('pc_posts_author_id_views_idx').on(t.authorId, t.views),
+]);</code></pre></div>
+</div>
+<div class="sug"><p>Filters and order on the child merge with the join column into one index per parent. When an existing index is a prefix of the wanted columns, the wider one replaces it. A plain join's columns stay a separate list.</p></div>
+</article>
+
+<article>
+<h3>A range on a time-ordered column</h3>
+<div class="meta"><code>index.brin</code></div>
+<div class="cols">
+<div class="pane"><div class="ph">Query</div><pre><code>db.select().from(users)
+  .where(gte(users.createdAt, since));</code></pre></div>
+<div class="pane after"><div class="ph">Schema after<button type="button" class="copy">Copy</button></div><pre><code>index('pc_users_created_at_brin').using('brin', t.createdAt)</code></pre></div>
+</div>
+<div class="sug"><p class="ask">Are rows inserted in this column's order, and never updated in it?</p><ul><li><b>Yes</b>: BRIN, one entry per block range, a tiny index.</li><li><b>No</b>: a btree.</li></ul></div>
+</article>
+
+<article>
+<h3>A boolean column filtered alone</h3>
+<div class="meta"><code>index.partial</code></div>
+<div class="cols">
+<div class="pane"><div class="ph">Query</div><pre><code>db.select().from(users)
+  .where(eq(users.active, true));</code></pre></div>
+<div class="pane after"><div class="ph">Schema after<button type="button" class="copy">Copy</button></div><pre><code>index('pc_users_active_partial_idx')
+  .on(t.active)
+  .where(sql`${t.active} = true`)</code></pre></div>
+</div>
+<div class="sug"><p class="ask">What share of rows match?</p><ul><li><b>A small share, under ~10%</b>: a partial index holding only those rows.</li><li><b>More</b>: nothing; a scan reads them as fast.</li></ul></div>
+</article>
+
+<article>
+<h3>A pattern search</h3>
+<div class="meta"><code>index.trigram</code></div>
+<div class="cols">
+<div class="pane"><div class="ph">Query</div><pre><code>db.select().from(users)
+  .where(ilike(users.name, `%${q}%`));</code></pre></div>
+<div class="pane after"><div class="ph">Schema after<button type="button" class="copy">Copy</button></div><pre><code>// needs: create extension if not exists pg_trgm;
+index('pc_users_name_trgm')
+  .using('gin', sql`${t.name} gin_trgm_ops`)</code></pre></div>
+</div>
+<div class="sug"><p class="ask">Is it searched with a leading wildcard, or case-insensitively?</p><ul><li><b>Yes</b>: a trigram index. A btree serves only <code>like 'prefix%'</code>, and only with the C collation.</li><li><b>No</b>: a btree.</li></ul></div>
+</article>
+</div></section>
+
+<!-- ================= LINT ================= -->
+<section class="band group" id="lint"><div class="wrap">
+<h2>Lint: lists whose length changes at run time</h2>
+<article style="border-top:0;margin-top:0">
+<h3>inArray with a variable-length list</h3>
+<div class="meta"><code>drizzle/no-variable-length-in-array</code><span>eslint-plugin-drizzle</span></div>
+<div class="cols">
+<div class="pane"><div class="ph">Before</div><pre><code>db.select().from(users).where(inArray(users.id, ids));
+// in (…): a new statement per list length</code></pre></div>
+<div class="pane after"><div class="ph">After<button type="button" class="copy">Copy</button></div><pre><code>db.select().from(users)
+  .where(sql`${users.id} = any(${sql.param(ids)})`);
+// not in: sql`${users.id} &lt;&gt; all(${sql.param(ids)})`</code></pre></div>
+</div>
+<div class="sug"><p>A list written out (<code>inArray(users.id, [1, 2, 3])</code>) and subqueries stay allowed. One statement for every length can be prepared once, and prebuilt.</p></div>
+</article>
+</div></section>
+
+<!-- ================= PLANNED ================= -->
+<section class="band group" id="planned"><div class="wrap">
+<h2>Planned</h2>
+<article style="border-top:0;margin-top:0">
+<h3>N+1 nested in one query, with rowToJson</h3>
+<div class="meta"><code>roundtrip.n-plus-one-nested</code><span>waits for <code>rowToJson</code> in drizzle</span></div>
+<div class="sug" style="margin-top:0"><p>When the per-item query follows a foreign key and the result is nested (each item with its list): one query, a lateral join that nests each level as a JSON array, the way relational queries already do (<code>left join lateral (select coalesce(json_agg(row_to_json(t.*)), '[]') …)</code>).</p></div>
+</article>
+<article>
+<h3>More round-trip rules</h3>
+<div class="sug" style="margin-top:0"><ul>
+<li><code>roundtrip.procedure-outside-transaction</code>: a dependent chain of autocommitted steps. A procedure also makes it atomic; asks whether a failure halfway may leave the earlier writes.</li>
+<li><code>roundtrip.lock-span</code>: outside work awaited in a transaction of fewer than three queries.</li>
+<li><code>roundtrip.request-scope</code>: the same query twice in one request, through different helpers.</li>
+<li><code>roundtrip.parallel-in-loop</code>: <code>Promise.all(items.map(q))</code> over the pool for many items.</li>
+</ul></div>
+</article>
+<article>
+<h3>More index rules</h3>
+<div class="sug" style="margin-top:0"><ul>
+<li><code>index.unused</code>: an index no query uses, once every query is prebuilt.</li>
+<li><code>index.covering</code>: <code>include (…)</code> for hot queries selecting few columns.</li>
+<li><code>index.expression</code>: a filter on a function of a column.</li>
+</ul></div>
+</article>
+<article>
+<h3>Changes in drizzle</h3>
+<div class="sug" style="margin-top:0"><ul>
+<li>Literals in <code>insert(…).select(…)</code>, encoded and cast by the target column.</li>
+<li>A literal in a plain select, bound and cast by its JS type.</li>
+<li><code>getSQLType()</code> with the array suffix, for those casts.</li>
+<li>A CTE column in <code>.values()</code> (<code>authorId: u.id</code>): becomes the subquery, or a clear error, not a bound object.</li>
+<li>Lint <code>drizzle/no-raw-with-variable</code>: <code>sql.raw()</code> with anything but a string written in the code.</li>
+</ul></div>
+</article>
+</div></section>
+
+<footer class="band"><div class="wrap">
+<p>The cases come from the bench app (bench/prebuild/app); line numbers point there. The one-statement CTE forms ran on Postgres (bench/prebuild/cte-lab.ts, literal-lab.ts); the procedure versions are sketches for a person or an LLM to finish and haven't been compiled. Driver comparisons ran node-postgres, postgres.js 4.3.0, Bun.sql 1.5.0 and @drizzle-team/postgres against the same Postgres. Timings from bench/prebuild/fanout-lab.ts (2 ms round trip, pool of 16) and bench/index-lab (PGlite). Rule ids match ADVICE.md and the analyzer's <code>--json</code> output.</p>
+</div></footer>
+
+<script>
+{
+  const rows = [
+    ['Independent reads', 3, 1],
+    ['Helpers in a row', 3, 1],
+    ['Write, then read', 2, 1],
+    ['Dependent pair', 2, 1],
+    ['Read, check, write', 2, 1],
+    ['Transaction of independents', 3, 1],
+    ['Transaction, one statement', 4, 1],
+    ['Transaction, procedure', 4, 1],
+    ['Insert per item', 10, 1],
+    ['Update per item', 10, 1],
+    ['N+1', 20, 2],
+  ];
+  const max = 20;
+  const box = document.getElementById('tripbars');
+  box.innerHTML = rows.map(([name, a, b]) =>
+    `<div class="tr"><span>${name}</span><div class="bars">` +
+    `<div class="b a" style="width:${(a / max) * 80}%"><i>${a}</i></div>` +
+    `<div class="b" style="width:${(b / max) * 80}%"><i>${b}</i></div></div></div>`
+  ).join('');
+
+  for (const btn of document.querySelectorAll('.copy')) {
+    btn.addEventListener('click', async () => {
+      const text = btn.closest('.pane').querySelector('pre').textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = 'Copied';
+      } catch {
+        btn.textContent = 'Select and copy';
+      }
+      setTimeout(() => { btn.textContent = 'Copy'; }, 1600);
+    });
+  }
+}
+</script>
+</body>
+</html>

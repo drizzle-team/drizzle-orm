@@ -18,6 +18,7 @@ import type { SelectedFieldsOrdered, SelectedJsonField, SelectedJsonFieldsOrdere
 import type { PgCodecs, PostgresType } from '~/pg-core/codecs.ts';
 import type { PgColumn } from '~/pg-core/columns/common.ts';
 import type { PreparedQuerySelection } from '~/pg-core/dialect.ts';
+import { isCountDecoder } from '~/sql/functions/aggregate.ts';
 import { type DriverValueDecoder, noopDecoder } from '~/sql/sql.ts';
 import { Table } from '~/table.ts';
 import { assertUnreachable, getColumnFromDecoder, getColumns, orderSelectedFields } from '~/utils.ts';
@@ -220,6 +221,13 @@ function wireLeaf(
 	arrayDimensions: number | undefined,
 	codecs: PgCodecs | undefined,
 ): WireSpec | TransformMarker {
+	if (!column && isCountDecoder(decoder)) {
+		// count() is int8 in Postgres and in the databases that speak its protocol. A bigint is what the driver
+		// returns for 'int8:bigint' as it is; a number goes through the decoder, which throws past 2^53 - 1
+		if (decoder.count === 'bigint') return 'int8:bigint';
+		const fn = decoder.mapFromDriverValue;
+		return memoizedTransform(fn, 'int8:number', undefined, undefined, () => Transform('int8:number', fn));
+	}
 	const codecType = column ? (codecOverride ?? column.codec) as PostgresType | undefined : undefined;
 	const normalize = codecNormalizer(codecs, codecType, arrayDimensions);
 	const spec: WireSpec = !normalize && codecType ? wireSpecFor(codecType, arrayDimensions) : 'unknown';

@@ -3,9 +3,10 @@
 // assembled — the JIT path compiles a monomorphic per-shape function (new Function, needs eval), the
 // interpreted path resolves a per-column CellDecoder[] and loops (no eval). Both call the SAME decode
 // strategies (JIT inlines them; interpreted picks them from the catalog in ./decode.ts), so they
-// produce identical rows. `decode:'auto'` uses JIT where eval is available, else interpreted.
+// produce identical rows. `decode:'auto'` uses JIT where eval is available, else interpreted — and
+// interpreted in a Bun AOT executable, which has eval but no JIT (isBunAot).
 import { addBrand } from './brand.ts';
-import { type CodegenCol, compileRow } from './decode.ts';
+import { type CodegenCol, compileRow, precompiledRow } from './decode.ts';
 import { pickDecoder } from './decode.ts';
 import { parseRowDescription } from './protocol.ts';
 import type { CustomTypeDef } from './registry.ts';
@@ -57,6 +58,19 @@ export function isEvalAvailable(): boolean {
 		return false;
 	}
 }
+
+/** Is this a Bun AOT executable (`bun build --compile --aot`)? It has no JIT: code made by new Function is
+ *  interpreted (~4x slower than the precompiled interpreted mappers), so 'auto' must not pick jit there.
+ *  Bun has no API for this (1.5.0): an AOT program is a standalone executable whose built-ins are locked,
+ *  and Object.prototype is not extensible in AOT mode only. `bun --aot file.ts` locks them too but still
+ *  JITs; it is no standalone executable, so it stays false. */
+export function isBunAot(): boolean {
+	const bun = (globalThis as { Bun?: { isStandaloneExecutable?: unknown } }).Bun;
+	return bun?.isStandaloneExecutable === true && !Object.isExtensible(Object.prototype);
+}
+
+/** What 'auto' resolves to for decode and encode: jit where eval is available and actually compiled. */
+export const jitByDefault = (hasEval: boolean): boolean => hasEval && !isBunAot();
 
 const setKey = (obj: Record<string, unknown>, k: string, v: unknown) => { // __proto__ as an own property (no prototype pollution)
 	if (k === '__proto__') {
@@ -118,6 +132,25 @@ function interpretedMapper(cols: CodegenCol[], mode: 'array' | 'object', map: Ma
 	if (mode === 'object') {
 		if (!cols.some((c) => c.path || c.xform)) { // fast flat path — no Collect / Transform
 			const names = cols.map((c) => c.name);
+			// No column named __proto__ (decided once): plain stores, so the row never reaches setKey's
+			// defineProperty — under Bun AOT an object that may be redefined has every store go the slow way.
+			if (!names.includes('__proto__')) {
+				return (b, s) => {
+					let o = (s! | 0) + 2;
+					const row: Record<string, unknown> = {};
+					for (let i = 0; i < n; i++) {
+						const l = (b[o]! << 24) | (b[o + 1]! << 16) | (b[o + 2]! << 8) | b[o + 3]!;
+						o += 4;
+						let v: unknown = null;
+						if (l !== -1) {
+							v = d[i]!(b, o, l);
+							o += l;
+						}
+						row[names[i]!] = v;
+					}
+					return row;
+				};
+			}
 			return (b, s) => {
 				let o = (s! | 0) + 2; // skip the Int16 column count
 				const row: Record<string, unknown> = {};
@@ -184,10 +217,15 @@ export function buildMapperFactory(
 				"@drizzle/postgres: decode:'jit' needs eval (new Function), which this runtime disallows — use decode:'interpreted' or 'auto'",
 			);
 		}
-		return jitMapper;
+		return withPrecompiled(jitMapper);
 	}
-	return hasEval ? jitMapper : interpretedMapper; // 'auto'
+	return withPrecompiled(jitByDefault(hasEval) ? jitMapper : interpretedMapper); // 'auto'
 }
+
+// A build-time compiled builder for the exact code jit would generate wins over generating it: it needs no
+// eval and, in a Bun AOT executable, runs as machine code.
+const withPrecompiled = (build: RowMapperFactory): RowMapperFactory => (cols, mode, map) =>
+	precompiledRow(cols, mode, map) ?? build(cols, mode, map);
 
 type Mode = 'array' | 'object';
 type PerMode<T> = { object: T; array: T };

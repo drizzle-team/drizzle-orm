@@ -30,7 +30,13 @@ import type {
 	PostgresMultiPrepared,
 	PostgresQueryResultHKT as EffectPostgresQueryResultHKT,
 } from '~/postgres/session.ts';
-import { batchItemParams, buildBulkInsert, buildBulkUpdate, buildMultiQueries } from '~/postgres/utils.ts';
+import {
+	batchItemParams,
+	buildBulkInsert,
+	buildBulkOnConflict,
+	buildBulkUpdate,
+	buildMultiQueries,
+} from '~/postgres/utils.ts';
 import { preparedStatementName } from '~/query-name-generator.ts';
 import type { AnyRelations } from '~/relations.ts';
 import { effectQueryRuntime } from '~/runtime/effect.ts';
@@ -45,8 +51,8 @@ export interface EffectPostgresQueryEffectHKT extends QueryEffectHKTBase {
 }
 
 /** The async options without the ones that Effect replaces, with `onProgress` as an Effect that needs `R` */
-export type EffectPostgresBulkInsertOptions<R = never> =
-	& Omit<PostgresBulkInsertOptions, 'timeout' | 'signal' | 'onProgress'>
+export type EffectPostgresBulkInsertOptions<R = never, TTable extends PgTable = PgTable> =
+	& Omit<PostgresBulkInsertOptions<TTable>, 'timeout' | 'signal' | 'onProgress'>
 	& Pick<Client.BulkInsertOptions<R>, 'onProgress'>;
 
 export type EffectPostgresBulkUpdateOptions<TBy = PgColumn | readonly [PgColumn, ...PgColumn[]], R = never> =
@@ -318,7 +324,14 @@ export class EffectPostgresSession<
 			}
 
 			const bulk = buildBulkInsert(this.dialect, table, rows);
-			return this.client.bulkInsert(bulk.table, bulk.columns, bulk.rows, { ...options, defaults: true });
+			const { onConflictDoNothing, onConflictDoUpdate, ...rest } = options;
+			const onConflict = buildBulkOnConflict(
+				this.dialect,
+				table,
+				{ onConflictDoNothing, onConflictDoUpdate },
+				bulk.columns,
+			);
+			return this.client.bulkInsert(bulk.table, bulk.columns, bulk.rows, { ...rest, onConflict, defaults: true });
 		});
 	}
 
@@ -418,9 +431,9 @@ export class EffectPostgresTransaction<
 	bulkInsert<TTable extends PgTable, R = never>(
 		table: TTable,
 		rows: readonly PostgresBulkInsertValue<TTable>[],
-		options?: EffectPostgresBulkInsertOptions<R>,
+		options?: EffectPostgresBulkInsertOptions<R, TTable>,
 	) {
-		return this.session.bulkInsert(table, rows, options);
+		return this.session.bulkInsert(table, rows, options as EffectPostgresBulkInsertOptions<R>);
 	}
 
 	/**

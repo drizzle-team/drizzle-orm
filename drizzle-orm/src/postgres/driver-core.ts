@@ -139,17 +139,24 @@ export class PostgresDatabase<
 	 *
 	 * Atomic by default: rows are split into chunks pipelined in one transaction - pass `atomic: false` to commit per chunk
 	 *
+	 * `onConflictDoNothing` / `onConflictDoUpdate` make it an upsert, with the config `db.insert()` takes for them.
+	 * For `do update`, rows with the same target values are sent once, the last of them
+	 *
 	 * @example
 	 * ```ts
 	 * await db.bulkInsert(users, [{ name: 'John' }, { name: 'Jane' }]);
+	 *
+	 * await db.bulkInsert(users, rows, {
+	 *   onConflictDoUpdate: { target: users.id, set: { name: sql`excluded.name` } },
+	 * });
 	 * ```
 	 */
 	async bulkInsert<TTable extends PgTable>(
 		table: TTable,
 		rows: readonly PostgresBulkInsertValue<TTable>[],
-		options?: PostgresBulkInsertOptions,
+		options?: PostgresBulkInsertOptions<TTable>,
 	): Promise<PostgresBulkResult> {
-		return this.session.bulkInsert(table, rows, options);
+		return this.session.bulkInsert(table, rows, options as PostgresBulkInsertOptions);
 	}
 
 	/**

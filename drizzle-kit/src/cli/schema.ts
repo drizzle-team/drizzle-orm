@@ -568,6 +568,14 @@ export const checkOptions = {
 	out: optionOut,
 	schema: string().desc('Path to a schema file or folder'),
 	output: optionOutput,
+	code: string().desc(
+		'Folder with the app code to scan for v1 upgrade steps, round trips, indexes and risky queries (the working directory by default)',
+	),
+	skipCode: boolean('skip-code').desc('Skip the code scan'),
+	limit: string().desc(
+		'Round-trip findings to report, the ones that save the most: a number, or all (50 by default)',
+	),
+	explain: string().desc('Report one place of the code scan whole, with its code: file:line, or a file'),
 } as const satisfies Record<string, GenericBuilderInternals>;
 
 export const prepareCheck = async (opts: CheckOptionsInput) => {
@@ -577,18 +585,36 @@ export const prepareCheck = async (opts: CheckOptionsInput) => {
 	const from = assertCollisions(
 		'check',
 		opts,
-		['output'],
+		['output', 'code', 'skipCode', 'limit', 'explain'],
 		['dialect', 'out', 'schema'],
 	);
-	const config: CheckConfig & { output: 'text' | 'json' } = {
+	if (opts.explain !== undefined && output === 'json') {
+		throw new Error('--explain gives text: for every finding whole in JSON, pass --limit all');
+	}
+	const config: CheckConfig & {
+		output: 'text' | 'json';
+		code?: string;
+		skipCode?: boolean;
+		limit?: string;
+		explain?: string;
+	} = {
 		...(await prepareCheckParams(opts, from)),
 		output,
+		...(opts.code !== undefined && { code: opts.code }),
+		...(opts.skipCode !== undefined && { skipCode: opts.skipCode }),
+		...(opts.limit !== undefined && { limit: opts.limit }),
+		...(opts.explain !== undefined && { explain: opts.explain }),
 	};
 	return config;
 };
 
+/**
+ * `scan`: scan the code in the working directory when no `code` folder is given. The CLI does; the SDK scans only a
+ * folder it is given.
+ */
 export const runCheck = async (
 	config: Awaited<ReturnType<typeof prepareCheck>>,
+	{ scan = false }: { scan?: boolean } = {},
 ) => {
 	await assertOrmCoreVersion();
 	assertV3OutFolder(config.out);
@@ -606,7 +632,12 @@ export const runCheck = async (
 	} else {
 		await checkHandler(out, dialect);
 	}
-	return { status: 'ok' as const, dialect, ...(warnings.length > 0 && { warnings }) };
+	// the code scan only reports: whatever it finds, `check` stays `ok`
+	// loaded on use: it reads drizzle-orm's table objects, and drizzle-orm is an optional peer
+	const code = !config.skipCode && (scan || config.code !== undefined)
+		? await (await import('../scan')).scanCode({ root: config.code ?? '.', dialect, schema, out })
+		: undefined;
+	return { status: 'ok' as const, dialect, ...(warnings.length > 0 && { warnings }), ...(code && { code }) };
 };
 
 export const check = command({
@@ -614,10 +645,24 @@ export const check = command({
 	options: checkOptions,
 	transform: prepareCheck,
 	handler: async (cfg) => {
-		const env = await runCheck(cfg);
-		if (outputFormat() === 'json') process.stdout.write(JSON.stringify(env) + '\n');
-		else if (env.warnings) console.log(env.warnings.map((it) => withStyle.fullWarning(it.message)).join('\n'));
-		else console.log("Everything's fine 🐶🔥");
+		const { parseLimit } = await import('../scan/report');
+		const limit = parseLimit(cfg.limit); // before the scan: a wrong --limit fails at once
+		const env = await runCheck(cfg, { scan: true });
+		if (outputFormat() === 'json') {
+			const { codeJson } = await import('../scan');
+			process.stdout.write(JSON.stringify(env.code ? { ...env, code: codeJson(env.code, limit) } : env) + '\n');
+		} else {
+			if (env.warnings) console.log(env.warnings.map((it) => withStyle.fullWarning(it.message)).join('\n'));
+			const { codeText, hasFindings } = await import('../scan');
+			if (env.code) {
+				console.log(`${env.warnings ? '\n' : ''}${codeText(env.code, { limit, explain: cfg.explain })}`);
+			}
+			if (!env.warnings && !(env.code && hasFindings(env.code))) console.log("Everything's fine 🐶🔥");
+		}
+		// stdout to a pipe is written asynchronously, and process.exit drops what is still buffered: the code
+		// scan's report runs to hundreds of KB, so `check | less` got its first 64 KB. A write's callback runs once
+		// everything queued before it is written
+		await new Promise<void>((resolve) => process.stdout.write('', () => resolve()));
 		process.exit(statusToExitCode(env.status));
 	},
 });

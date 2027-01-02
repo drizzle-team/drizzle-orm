@@ -1318,6 +1318,87 @@ function tests(suite: Suite): void {
 				});
 			}, TEST_TIMEOUT);
 
+			describe('onConflict', () => {
+				const UP = { id: 'int8', name: 'text', qty: 'int4' } as const;
+				const upDDL = (t: string) =>
+					`create temp table ${t}(id int8 primary key, name text, qty int4 not null default 7)`;
+				const rowsOf = async (c: Parameters<Parameters<typeof withConn>[0]>[0], t: string) =>
+					(await c.query(`select id, name, qty from ${t} order by id`)).rows.map((r) =>
+						(r as unknown as unknown[]).map((v) => (typeof v === 'bigint' ? Number(v) : v))
+					);
+
+				for (const defaults of [true, false]) {
+					const path = defaults ? 'values' : 'unnest'; // lowercase: the table names are quoted by bulkInsert
+					test(`${path}: do update, its params numbered before the rows', in every chunk`, async () => {
+						await withConn(async (c) => {
+							await c.query(upDDL(`${K}_u${path}`));
+							await c.query(`insert into ${K}_u${path} values (1, 'old', 1), (3, 'old', 3)`);
+							const rows = [[1, 'a', 10], [2, 'b', 20], [3, 'c', 30], [4, 'd', 40], [5, 'e', 50]];
+							const r = await c.bulkInsert(`${K}_u${path}`, UP, rows, {
+								defaults,
+								chunk: 2,
+								onConflict: {
+									sql: '("id") do update set "name" = excluded."name" || $1, "qty" = excluded."qty" + $2',
+									params: ['!', 1],
+									key: ['id'],
+								},
+							});
+							expect(r.rowCount).toBe(5);
+							expect(await rowsOf(c, `${K}_u${path}`)).toEqual([
+								[1, 'a!', 11],
+								[2, 'b', 20],
+								[3, 'c!', 31],
+								[4, 'd', 40],
+								[5, 'e', 50],
+							]);
+						});
+					}, TEST_TIMEOUT);
+
+					test(`${path}: a key twice keeps the last row, where it stood; a null key is never merged`, async () => {
+						await withConn(async (c) => {
+							await c.query(`create temp table ${K}_d${path}(id int8 unique, name text, qty int4)`);
+							const rows = [[1, 'first', 1], [null, 'x', 2], [2, 'b', 3], [1, 'last', 4], [null, 'y', 5]];
+							const r = await c.bulkInsert(`${K}_d${path}`, UP, rows, {
+								defaults,
+								returning: 'name',
+								onConflict: { sql: '("id") do update set "name" = excluded."name"', key: ['id'] },
+							});
+							expect((r.rows as unknown as [string][]).map(([n]) => n)).toEqual(['x', 'b', 'last', 'y']);
+							// without the key the statement updates row 1 twice
+							const e = await caught(() =>
+								c.bulkInsert(`${K}_d${path}`, UP, rows, {
+									defaults,
+									onConflict: { sql: '("id") do update set "name" = excluded."name"' },
+								})
+							);
+							expect(String((e as Error).message)).toContain('cannot affect row a second time');
+						});
+					}, TEST_TIMEOUT);
+				}
+
+				test('VALUES: do nothing, with a cell left to its default', async () => {
+					await withConn(async (c) => {
+						await c.query(upDDL(`${K}_n`));
+						await c.query(`insert into ${K}_n values (1, 'old', 1)`);
+						const r = await c.bulkInsert(`${K}_n`, UP, [[1, 'new', 5], { id: 2, name: 'two' }], {
+							defaults: true,
+							onConflict: { sql: 'do nothing' },
+						});
+						expect(r.rowCount).toBe(1);
+						expect(await rowsOf(c, `${K}_n`)).toEqual([[1, 'old', 1], [2, 'two', 7]]);
+					});
+				}, TEST_TIMEOUT);
+
+				test('a key column that is not in columns rejects', async () => {
+					await withConn(async (c) => {
+						const e = await caught(() =>
+							c.bulkInsert(`${K}_nk`, UP, [[1, 'a', 1]], { onConflict: { sql: 'do nothing', key: ['code'] } })
+						);
+						expect(String((e as Error).message)).toContain('onConflict key column "code" is not in columns');
+					});
+				}, TEST_TIMEOUT);
+			});
+
 			test('pool.bulkInsert', async () => {
 				const pool = testPool({ max: 2 });
 				try {
