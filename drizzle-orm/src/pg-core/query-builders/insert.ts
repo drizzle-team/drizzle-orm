@@ -564,7 +564,12 @@ export class PgInsertBase<
 	onConflictDoUpdate(
 		config: PgInsertOnConflictDoUpdateConfig<this>,
 	): PgInsertWithout<this, TDynamic, 'onConflictDoNothing' | 'onConflictDoUpdate'> {
-		this.config.onConflict = onConflictDoUpdateSql(this.dialect, this.config.table, config);
+		// `this['_']['table']` is TTable, which the compiler can't prove through `this`
+		this.config.onConflict = onConflictDoUpdateSql(
+			this.dialect,
+			this.config.table,
+			config as unknown as PgOnConflictDoUpdateConfig<TTable>,
+		);
 		return this as any;
 	}
 
