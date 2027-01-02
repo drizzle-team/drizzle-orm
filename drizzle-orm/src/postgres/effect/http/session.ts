@@ -1,5 +1,6 @@
 import type { QueryResult, ShapeSpec } from '#postgres';
 import type { DrizzlePostgresHttpClient as Client } from '#postgres/effect/http';
+import type { DrizzlePostgresNeonHttpClient as NeonClient } from '#postgres/effect/neon-http';
 import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
@@ -68,22 +69,6 @@ export class EffectPostgresHttpPreparedQuery<
 	}
 }
 
-const kindLabel = { gateway: 'gateway', neon: 'Neon HTTP' } as const;
-const kindEntry = {
-	gateway: 'drizzle-orm/postgres/effect/http',
-	neon: 'drizzle-orm/postgres/effect/neon-http',
-};
-
-/**
- * The defect of a database given the other kind of HTTP client: both kinds are provided as one service
- *
- * @internal
- */
-export const wrongKind = (expected: 'gateway' | 'neon', actual: 'gateway' | 'neon') =>
-	`\`${kindEntry[expected]}\` needs a ${kindLabel[expected]} \`DrizzlePostgresHttpClient\`, but got a ${
-		kindLabel[actual]
-	} one: use \`${kindEntry[actual]}\` for it`;
-
 const noTransactions =
 	'No interactive transactions support in postgres HTTP drivers. Use `db.batch(...)` for an atomic set of statements, or a wire-protocol driver (`drizzle-orm/postgres/effect` over `DrizzlePostgresClient`) for interactive transactions';
 
@@ -99,20 +84,37 @@ const failedQueryIndex = (error: unknown): number | undefined => {
 	return undefined;
 };
 
-export class EffectPostgresHttpSession<
+/** The calls the session makes on either HTTP service, which both take the same way */
+interface HttpServiceCalls {
+	readonly query: (
+		sql: string,
+		params: unknown[] | undefined,
+		options: object,
+	) => Effect.Effect<QueryResult<unknown>, SqlError>;
+	readonly batch: (items: readonly unknown[], options?: object) => Effect.Effect<QueryResult<unknown>[], SqlError>;
+}
+
+/** The session of both HTTP databases, gateway and Neon, over the service `TClient` */
+export abstract class EffectPostgresHttpBaseSession<
 	TRelations extends AnyRelations,
+	TClient extends Client.DrizzlePostgresHttpClient | NeonClient.DrizzlePostgresNeonHttpClient,
 > extends PgEffectSession<EffectPostgresHttpQueryEffectHKT, EffectPostgresHttpQueryResultHKT, TRelations> {
-	static override readonly [entityKind]: string = 'EffectPostgresHttpSession';
+	static override readonly [entityKind]: string = 'EffectPostgresHttpBaseSession';
 
 	constructor(
 		/** @internal */
-		readonly client: Client.DrizzlePostgresHttpClient,
+		readonly client: TClient,
 		dialect: PgDialect,
 		protected relations: TRelations,
 		/** @internal */
 		readonly options: EffectPostgresHttpSessionOptions,
 	) {
 		super(dialect);
+	}
+
+	/** The service's calls, as both services take them */
+	protected get calls(): HttpServiceCalls {
+		return this.client as unknown as HttpServiceCalls;
 	}
 
 	override prepareQuery<T extends PreparedQueryConfig = PreparedQueryConfig>(
@@ -124,9 +126,11 @@ export class EffectPostgresHttpSession<
 		shape?: ShapeSpec,
 	) {
 		const executor = (params?: unknown[]) => {
-			const result: Effect.Effect<QueryResult<unknown>, SqlError> = mode === 'arrays'
-				? this.client.query(query.sql, params ?? [], { mode: 'array', shape, authToken: this.options.authToken })
-				: this.client.query(query.sql, params ?? [], { mode: 'object', shape, authToken: this.options.authToken });
+			const result = this.calls.query(query.sql, params, {
+				mode: mode === 'arrays' ? 'array' : 'object',
+				shape,
+				authToken: this.options.authToken,
+			});
 
 			if (mode === 'raw') return result;
 			return Effect.map(result, (r) => r.rows);
@@ -152,7 +156,7 @@ export class EffectPostgresHttpSession<
 	}
 
 	/** `options` with this session's auth token, when `$withAuth` set one */
-	private withAuth<O extends object>(options: O | undefined): O | undefined {
+	protected withAuth<O extends object>(options: O | undefined): O | undefined {
 		return this.options.authToken === undefined ? options : { ...options, authToken: this.options.authToken } as O;
 	}
 
@@ -161,7 +165,7 @@ export class EffectPostgresHttpSession<
 		options?: EffectPostgresHttpBatchOptions,
 	): Effect.Effect<unknown[], EffectDrizzleQueryError | SqlError> {
 		const { prepared, built } = buildHttpMulti<EffectPostgresHttpPreparedQuery<any>>(queries);
-		return this.client.batch(built, this.withAuth(options)).pipe(
+		return this.calls.batch(built, this.withAuth(options)).pipe(
 			Effect.catch((e) => {
 				const index = failedQueryIndex(e);
 				const query = index === undefined ? undefined : prepared[index];
@@ -171,27 +175,6 @@ export class EffectPostgresHttpSession<
 		);
 	}
 
-	/**
-	 * Non-atomic: pipelines all queries in a single request, each in its own autocommit
-	 *
-	 * A failing query does not fail the others: each gives its own `Result`, in input order
-	 */
-	pipeline(
-		queries: readonly BatchItem<'pg'>[],
-	): Effect.Effect<Result.Result<unknown, EffectDrizzleQueryError>[], SqlError> {
-		return Effect.suspend(() => {
-			const { prepared, built } = buildHttpMulti<EffectPostgresHttpPreparedQuery<any>>(queries);
-
-			return Effect.flatMap(
-				this.client.pipeline(built, this.withAuth({})),
-				(outcomes) =>
-					Effect.forEach(outcomes, (outcome, i) =>
-						Result.isSuccess(outcome)
-							? Effect.result(this.mapResult(prepared[i]!, outcome.success))
-							: Effect.succeed(Result.fail(this.queryError(prepared[i]!, outcome.failure)))),
-			);
-		});
-	}
 	/**
 	 * Non-atomic: sends every query as its own concurrent request, each in its own autocommit
 	 *
@@ -211,9 +194,11 @@ export class EffectPostgresHttpSession<
 	private runStatement(prepared: EffectPostgresHttpPreparedQuery<any>) {
 		const { sql, params } = prepared.getQuery();
 		const { shape } = prepared;
-		const result: Effect.Effect<QueryResult<unknown>, SqlError> = prepared.mode === 'arrays'
-			? this.client.query(sql, params, { mode: 'array', shape, authToken: this.options.authToken })
-			: this.client.query(sql, params, { mode: 'object', shape, authToken: this.options.authToken });
+		const result = this.calls.query(sql, params, {
+			mode: prepared.mode === 'arrays' ? 'array' : 'object',
+			shape,
+			authToken: this.options.authToken,
+		});
 
 		return result.pipe(
 			Effect.mapError((e) => this.queryError(prepared, e)),
@@ -222,14 +207,14 @@ export class EffectPostgresHttpSession<
 	}
 
 	/** What a statement of `batch`, `pipeline` or `parallel` gives for the client's result of it */
-	private mapResult(prepared: EffectPostgresHttpPreparedQuery<any>, result: QueryResult<unknown>) {
+	protected mapResult(prepared: EffectPostgresHttpPreparedQuery<any>, result: QueryResult<unknown>) {
 		const { mapper, mode } = prepared;
 		if (!mapper) return Effect.succeed(mode === 'raw' ? result : result.rows);
 
 		return Effect.try({ try: () => mapper(result.rows), catch: (e) => this.queryError(prepared, e) });
 	}
 
-	private queryError(prepared: EffectPostgresHttpPreparedQuery<any>, cause: unknown) {
+	protected queryError(prepared: EffectPostgresHttpPreparedQuery<any>, cause: unknown) {
 		const { sql, params } = prepared.getQuery();
 		return new EffectDrizzleQueryError({
 			query: sql,
@@ -261,9 +246,37 @@ export class EffectPostgresHttpSession<
 	}
 }
 
+export class EffectPostgresHttpSession<TRelations extends AnyRelations>
+	extends EffectPostgresHttpBaseSession<TRelations, Client.DrizzlePostgresHttpClient>
+{
+	static override readonly [entityKind]: string = 'EffectPostgresHttpSession';
+
+	/**
+	 * Non-atomic: pipelines all queries in a single request, each in its own autocommit
+	 *
+	 * A failing query does not fail the others: each gives its own `Result`, in input order
+	 */
+	pipeline(
+		queries: readonly BatchItem<'pg'>[],
+	): Effect.Effect<Result.Result<unknown, EffectDrizzleQueryError>[], SqlError> {
+		return Effect.suspend(() => {
+			const { prepared, built } = buildHttpMulti<EffectPostgresHttpPreparedQuery<any>>(queries);
+
+			return Effect.flatMap(
+				this.client.pipeline(built, this.withAuth({})),
+				(outcomes) =>
+					Effect.forEach(outcomes, (outcome, i) =>
+						Result.isSuccess(outcome)
+							? Effect.result(this.mapResult(prepared[i]!, outcome.success))
+							: Effect.succeed(Result.fail(this.queryError(prepared[i]!, outcome.failure)))),
+			);
+		});
+	}
+}
+
 /** What a migration runs on: the session of either HTTP database, which both have these the same */
 type HttpMigrationSession = Pick<
-	EffectPostgresHttpSession<AnyRelations>,
+	EffectPostgresHttpBaseSession<AnyRelations, Client.DrizzlePostgresHttpClient>,
 	'execute' | 'objects' | 'transaction' | 'atomically'
 >;
 

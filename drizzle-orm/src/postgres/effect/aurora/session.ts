@@ -1,4 +1,4 @@
-import type { QueryResult, ShapeSpec } from '#postgres';
+import type { ShapeSpec } from '#postgres';
 import type { DrizzleAuroraClient as Client } from '#postgres/effect/aurora';
 import * as Effect from 'effect/Effect';
 import type { SqlError } from 'effect/sql/SqlError';
@@ -49,9 +49,7 @@ export class EffectPostgresAuroraSession<
 		shape?: ShapeSpec,
 	) {
 		const executor = (params?: unknown[]) => {
-			const result: Effect.Effect<QueryResult<unknown>, SqlError> = mode === 'arrays'
-				? this.client.query(query.sql, params ?? [], { mode: 'array', shape })
-				: this.client.query(query.sql, params ?? [], { mode: 'object', shape });
+			const result = this.client.query(query.sql, params, { mode: mode === 'arrays' ? 'array' : 'object', shape });
 
 			if (mode === 'raw') return result;
 			return Effect.map(result, (r) => r.rows);
@@ -78,9 +76,10 @@ export class EffectPostgresAuroraSession<
 				const tx = new EffectPostgresAuroraTransaction<TRelations>(dialect, this, relations);
 
 				if (typeof config?.snapshot === 'string') {
-					yield* this.client.query(dialect.sqlToQuery(setTransactionSnapshotSQL(config.snapshot)).sql, [], {
-						mode: 'object',
-					});
+					// Logged as the async driver's `tx.execute` logs it
+					const { sql } = dialect.sqlToQuery(setTransactionSnapshotSQL(config.snapshot));
+					yield* this.options.logger.logQuery(sql, []);
+					yield* this.client.query(sql, [], { mode: 'object' });
 				}
 
 				return yield* transaction(tx);
@@ -88,7 +87,7 @@ export class EffectPostgresAuroraSession<
 			{
 				deferrable: config?.deferrable,
 				isolation: config?.isolationLevel,
-				readOnly: config?.accessMode === 'read only',
+				readOnly: config?.accessMode === undefined ? undefined : config.accessMode === 'read only',
 			},
 		);
 	}

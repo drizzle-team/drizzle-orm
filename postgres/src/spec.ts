@@ -169,7 +169,7 @@ export function shapeCols(spec: ShapeSpec): CodegenCol[] {
 			} // unwrap Nullable(...)
 			let xform: ((v: unknown) => unknown) | undefined, xformId: number | undefined;
 			if (isTransformMarker(m)) {
-				xform = m.fn as (v: unknown) => unknown;
+				xform = m.fn;
 				xformId = m.id;
 				m = m.type;
 			} // unwrap Transform(type, fn)

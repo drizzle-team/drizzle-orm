@@ -64,6 +64,8 @@ const makeAllTypesTable = <TTable extends string>(
 		smallint: smallint('smallint').notNull(),
 		string: string('string').notNull(),
 		text: text('text').notNull(),
+		textbom: text('textbom').notNull(),
+		textutf8: text('textutf8').notNull(),
 		time: time('time').notNull(),
 		timestamp: timestamp('timestamp', { mode: 'date' }).notNull(),
 		timestampTz: timestamp('timestampTz', { mode: 'date', withTimezone: true }).notNull(),
@@ -93,6 +95,7 @@ const makeAllTypesTable = <TTable extends string>(
 		arrsmallint: smallint('arrsmallint').array().notNull(),
 		arrstring: string('arrstring').array().notNull(),
 		arrtext: text('arrtext').array().notNull(),
+		arrtextbom: text('arrtextbom').array().notNull(),
 		arrtime: time('arrtime').array().notNull(),
 		arrtimestamp: timestamp('arrtimestamp', { mode: 'date' }).array().notNull(),
 		arrtimestampTz: timestamp('arrtimestampTz', { mode: 'date', withTimezone: true }).array().notNull(),
@@ -139,6 +142,8 @@ export type AllTypes = {
 	smallint: number;
 	string: string;
 	text: string;
+	textbom: string;
+	textutf8: string;
 	time: string;
 	timestamp: Date;
 	timestampTz: Date;
@@ -168,6 +173,7 @@ export type AllTypes = {
 	arrsmallint: number[];
 	arrstring: string[];
 	arrtext: string[];
+	arrtextbom: string[];
 	arrtime: string[];
 	arrtimestamp: Date[];
 	arrtimestampTz: Date[];
@@ -201,6 +207,8 @@ export const allTypesData: AllTypes = {
 	smallint: 15,
 	string: 'TEXT STRING',
 	text: 'TEXT STRING',
+	textbom: '\uFEFFTEXT STRING',
+	textutf8: 'Zürich — 東京 🎉, inner \uFEFF BOM',
 	time: '13:59:28',
 	timestamp: new Date('2025-03-12T01:32:41.623Z'),
 	timestampTz: new Date('2025-03-12T01:32:41.623Z'),
@@ -230,6 +238,7 @@ export const allTypesData: AllTypes = {
 	arrsmallint: [10, 10],
 	arrstring: ['TEXT STRING', 'TEXT STRING1'],
 	arrtext: ['TEXT STRING', 'TEXT STRING'],
+	arrtextbom: ['\uFEFFTEXT STRING', 'Zürich — 東京 🎉, inner \uFEFF BOM'],
 	arrtime: ['13:59:28', '13:59:28'],
 	arrtimestamp: [new Date('2025-03-12T01:32:41.623Z'), new Date('2025-03-12T01:32:41.623Z')],
 	arrtimestampTz: [new Date('2025-03-12T01:32:41.623Z'), new Date('2025-03-12T01:32:41.623Z')],

@@ -3,13 +3,14 @@
 // errors of a response that isn't OK; and the row mapper lookups against canned responses: the `fields` JSON key for
 // plain queries, a static shape by identity, 'unknown' shape columns per response, and the batch path.
 import { describe, expect, test } from 'bun:test';
-import { createPool, type NeonHttpClient, type NeonHttpConfig, PgError } from '../../src/neon-http.ts';
+import { client, type NeonHttpClient, type NeonHttpConfig, PgError } from '../../src/neon-http.ts';
+import type { NeonBatchElement } from '../../src/neon-http.ts';
 import { runStatelessUnitTests } from '../common/unit/stateless.ts';
 import { bunRunner } from '../helpers/bun-runner.ts';
 
 runStatelessUnitTests({
 	entry: '@drizzle-team/postgres/neon-http',
-	client: async (fetch, o = {}) => createPool({ url: 'postgres://u:p@ep-x.region.aws.neon.tech/db', fetch, ...o }),
+	client: async (fetch, o = {}) => client({ url: 'postgres://u:p@ep-x.region.aws.neon.tech/db', fetch, ...o }),
 	rows: (columns, rows) =>
 		Response.json({
 			fields: columns.map((c) => ({ name: c.name, dataTypeID: c.oid })),
@@ -19,6 +20,7 @@ runStatelessUnitTests({
 		}),
 	pgError: (code, message) => Response.json({ message, code }, { status: 400 }),
 	transaction: (db, sqls, options) => (db as NeonHttpClient).transaction(sqls.map((sql) => ({ sql })), options),
+	batch: (db, statements) => (db as NeonHttpClient).batch(statements as NeonBatchElement[]),
 }, { runner: bunRunner });
 
 const NEON_URL = 'postgres://u:p@ep-x-123.eu-central-1.aws.neon.tech/db';
@@ -34,7 +36,7 @@ function recorder(respond: (body: { queries?: unknown[] }) => Response = answer)
 		calls.push({ url: String(url), headers: init!.headers as Record<string, string> });
 		return respond(JSON.parse(init!.body as string));
 	}) as typeof globalThis.fetch;
-	return { calls, client: (c: Partial<NeonHttpConfig> = {}) => createPool({ url: NEON_URL, fetch, ...c }) };
+	return { calls, client: (c: Partial<NeonHttpConfig> = {}) => client({ url: NEON_URL, fetch, ...c }) };
 }
 
 describe('the endpoint', () => {
@@ -87,13 +89,11 @@ describe('authToken', () => {
 		const { calls, client } = recorder();
 		const db = client({ authToken: 'config' });
 		await db.query('select 1 as v', [], { authToken: 'query' });
-		await db.query('select 1 as v', { authToken: async () => 'shifted' } as never); // options in place of params
 		await db.transaction([{ sql: 'select 1 as v' }], { authToken: () => 'transaction' });
 		await db.parallel([{ sql: 'select 1 as v' }], { authToken: 'parallel' });
 		await db.query('select 1 as v');
 		expect(calls.map((c) => c.headers['Authorization'])).toEqual([
 			'Bearer query',
-			'Bearer shifted',
 			'Bearer transaction',
 			'Bearer parallel',
 			'Bearer config',
@@ -135,7 +135,7 @@ describe('a response that is not OK', () => {
 
 describe('missing config', () => {
 	test('no host throws', () => {
-		expect(() => createPool({ fetch: (async () => new Response()) as never })).toThrow(/no host/);
+		expect(() => client({ fetch: (async () => new Response()) as never })).toThrow(/no host/);
 	});
 });
 
@@ -153,7 +153,7 @@ function mapperClient(respond: (body: { query?: string; queries?: unknown[] }) =
 			new Response(JSON.stringify(respond(JSON.parse(init!.body as string))), {
 				status: 200,
 			})) as typeof globalThis.fetch;
-	return createPool({ url: 'postgres://u:p@ep-x.region.aws.neon.tech/db', fetch });
+	return client({ url: 'postgres://u:p@ep-x.region.aws.neon.tech/db', fetch });
 }
 
 const idName = [{ name: 'id', dataTypeID: 23 }, { name: 'name', dataTypeID: 25 }];
@@ -205,7 +205,7 @@ describe('neon-http row mappers', () => {
 			const rows = Array.from({ length: 1500 }, (_, i) => [`${q}-${i}`, i % 3 ? 'plain' : 'esc\\"aped\n']);
 			return new Response(JSON.stringify(result([{ name: 'v', dataTypeID: 25 }, { name: 'w', dataTypeID: 25 }], rows)));
 		}) as typeof globalThis.fetch;
-		const db = createPool({
+		const db = client({
 			url: 'postgres://u:p@ep-x.region.aws.neon.tech/db',
 			fetch,
 			types: { 25: (b: Buffer) => (kept.push(b), b) },

@@ -45,8 +45,18 @@ export interface Plugin {
 	onQueryError?(state: unknown, info: QueryInfo, error: Error, metrics: QueryMetrics): void;
 	/** Connection reached ReadyForQuery (initial connect). */
 	onConnect?(info: { database: string; host?: string | undefined; backendPid?: number | undefined }): void;
-	onReconnect?(info: { attempt: number; error: Error }): void;
-	onDisconnect?(info: { error?: Error | undefined }): void;
+	/** A reconnect attempt is about to start, after a connection was lost: `error` lost it, and `backendPid` is the
+	 *  backend it was connected to. */
+	onReconnect?(info: {
+		attempt: number;
+		error: Error;
+		host?: string | undefined;
+		backendPid?: number | undefined;
+	}): void;
+	/** The connection closed for good, once after `onConnect`: with the `error` that closed it (a drop it doesn't
+	 *  reconnect after, or a reconnect that gave up), or none on `end()`. `backendPid` is the backend it was last
+	 *  connected to. */
+	onDisconnect?(info: { error?: Error | undefined; host?: string | undefined; backendPid?: number | undefined }): void;
 }
 
 /** The span attributes for a query's metrics, under the OTel database names where one exists. */

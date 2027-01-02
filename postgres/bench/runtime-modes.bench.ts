@@ -36,7 +36,8 @@ const WIDE = `select g::int4 as id, (g::int8 * 1000003) as big, (g::numeric / 7)
 	 from generate_series(1, 1000) g`;
 const PARAM = 'select $1::int4 as a, $2::text as b, $3::int8 as c, $4::bool as d, $5::float8 as e';
 
-type W = { name: string; run: () => Promise<unknown> };
+// db.query() returns a LazyQuery: a thenable that sends the query when awaited
+type W = { name: string; run: () => PromiseLike<unknown> };
 const E: never[] = [];
 let i = 0;
 const workloads: W[] = [

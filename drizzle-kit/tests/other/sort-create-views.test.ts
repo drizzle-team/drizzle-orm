@@ -192,6 +192,7 @@ test('sort create views: views without schema (mysql, sqlite)', () => {
 				withCheckOption: null,
 			},
 			replace: false,
+			dependencies: { tables: [], views: [], columns: [] },
 		},
 		{
 			type: 'create_view' as const,
@@ -204,6 +205,7 @@ test('sort create views: views without schema (mysql, sqlite)', () => {
 				withCheckOption: null,
 			},
 			replace: false,
+			dependencies: { tables: [], views: [], columns: [] },
 		},
 	];
 
@@ -230,6 +232,7 @@ test('sort create views: views without schema (mysql, sqlite)', () => {
 				withCheckOption: null,
 			},
 			replace: false,
+			dependencies: { tables: [], views: [], columns: [] },
 		},
 		{
 			type: 'create_view',
@@ -242,6 +245,7 @@ test('sort create views: views without schema (mysql, sqlite)', () => {
 				withCheckOption: null,
 			},
 			replace: false,
+			dependencies: { tables: [], views: [], columns: [] },
 		},
 	]);
 });

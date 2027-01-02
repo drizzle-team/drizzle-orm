@@ -4,7 +4,7 @@
 // guard, the column plan and param encoding. HTTP has no cross-request session, so temp tables don't persist: tests
 // use uniquely-named real tables.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { connect, createPool as neonClient, PgError } from '../../src/neon-http.ts';
+import { client as neonClient, PgError } from '../../src/neon-http.ts';
 import type { NeonHttpConfig } from '../../src/neon-http.ts';
 import type { NeonHttpClient } from '../../src/neon-http.ts';
 import { runCommonTests } from '../common/index.ts';
@@ -87,7 +87,7 @@ runCommonTests(driver, {
 			const stub = (async () => {
 				throw new Error('reached-fetch');
 			}) as unknown as typeof fetch;
-			const client = () => connect({ host: 'ep.example.invalid', fetch: stub });
+			const client = () => neonClient({ host: 'ep.example.invalid', fetch: stub });
 
 			test('query() rejects tx-control SQL loudly; savepoint/rollback-to/lookalikes pass the guard', async () => {
 				const db = await client();
@@ -261,12 +261,6 @@ runCommonTests(driver, {
 				const sent = new globalThis.URL(seen.headers!['neon-connection-string']!);
 				expect(sent.search).toBe(new globalThis.URL(NEON_URL).search);
 				expect(sent.searchParams.get('channel_binding')).toBe('require');
-			});
-
-			test('connect() accepts it too', async () => {
-				const { f } = capture();
-				const c = await connect({ url: NEON_URL, fetch: f } as NeonHttpConfig);
-				expect((await c.query('select 1', [], { mode: 'object' })).rows[0]).toEqual({ n: 1 });
 			});
 		});
 	},

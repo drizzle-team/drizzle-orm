@@ -18,9 +18,12 @@ import { _push, pgliteTest as test } from './instrumentation';
 import { tests as migratorTests } from './migrator';
 import { usersMigratorTable, usersTable } from './schema';
 import { assertMalformedSnapshotRejected, assertSnapshotIdNotInjectable } from './snapshot';
+import { allTypesWithReplacementsSkips, allTypesWithReplacementsTests } from './unsupported-types';
 import { normalizeDataWithDbCodecs } from './utils';
 
-tests(test, []);
+tests(test, allTypesWithReplacementsSkips);
+// PGlite's protocol reader drops a leading BOM from top-level text values, before the driver gets them
+allTypesWithReplacementsTests(test, { textbom: 'TEXT STRING' });
 migratorTests(test, {
 	migrate,
 	migrateV0: (client, config) => migrateOrm045(drizzleOrm045({ client }), config),

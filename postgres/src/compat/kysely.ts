@@ -84,11 +84,11 @@ export class KyselyClient {
 		if (q instanceof KyselyCursor) return q._attach(this);
 		const opts = this.#names ? this.#names.opts(q) : UNNAMED;
 		const held = this.#held;
-		if (held) return held.conn.query(q, params as unknown[], opts);
+		if (held) return held.conn.execute(q, params as unknown[], opts);
 		if (NEEDS_SESSION.test(q)) {
-			return this._hold().then((h) => h.conn.query(q, params as unknown[], opts));
+			return this._hold().then((h) => h.conn.execute(q, params as unknown[], opts));
 		}
-		return this.#pool.query(q, params as unknown[], opts);
+		return this.#pool.execute(q, params as unknown[], opts);
 	}
 
 	/** Return the lease. `destroy` (Kysely passes it after a failed ROLLBACK) closes a held connection

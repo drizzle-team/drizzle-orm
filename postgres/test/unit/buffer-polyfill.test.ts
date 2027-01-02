@@ -1,7 +1,7 @@
 // Verifies MiniBuffer (the edge/browser Buffer polyfill) is byte-for-byte faithful to native Buffer
 // across exactly the surface the driver uses. Run under Node/Bun where BOTH exist, comparing outputs.
 import { describe, expect, test } from 'bun:test';
-import { isCompatibleBuffer, MiniBuffer } from '../../src/buffer-polyfill.ts';
+import { isCompatibleBuffer, MiniBuffer } from '../../src/mini-buffer.ts';
 
 const bytesEqual = (a: Uint8Array, b: Uint8Array) => {
 	expect([...a]).toEqual([...b]);
@@ -86,6 +86,12 @@ describe('MiniBuffer misc', () => {
 		expect(mb.toString('utf8', 1, 5)).toBe(nat.toString('utf8', 1, 5));
 		expect(mb.toString('hex')).toBe(nat.toString('hex'));
 		expect(mb.toString('latin1')).toBe(nat.toString('latin1'));
+	});
+	test('utf8 keeps a leading BOM, as Buffer does', () => {
+		const mb = MiniBuffer.from('\uFEFFtext');
+		expect(mb.toString()).toBe('\uFEFFtext');
+		expect(mb.toString('utf8', 0, 6)).toBe('\uFEFFtex');
+		expect(mb.utf8Slice(0, mb.length)).toBe('\uFEFFtext');
 	});
 	test('copy / concat / isBuffer / byteLength / indexOf / subarray', () => {
 		const a = MiniBuffer.from([1, 2, 3, 4]);

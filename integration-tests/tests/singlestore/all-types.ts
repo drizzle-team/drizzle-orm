@@ -57,6 +57,8 @@ export const makeAllTypes = <TTable extends string>(tableName: TTable) =>
 		smallInt: smallint('smallInt'),
 		real: real('real'),
 		text: text('text'),
+		textbom: text('textbom'),
+		textutf8: text('textutf8'),
 		time: time('time'),
 		timestamp: timestamp('timestamp', { mode: 'date' }),
 		timestampStr: timestamp('timestampStr', { mode: 'string' }),
@@ -109,6 +111,8 @@ export type AllTypes = {
 	smallInt: number | null;
 	real: number | null;
 	text: string | null;
+	textbom: string | null;
+	textutf8: string | null;
 	time: string | null;
 	timestamp: Date | null;
 	timestampStr: string | null;
@@ -148,6 +152,8 @@ export const allTypesData: AllTypes = {
 	smallInt: 14,
 	real: 1.048596,
 	text: 'C4-',
+	textbom: '\uFEFFTEXT STRING',
+	textutf8: 'Zürich — 東京 🎉, inner \uFEFF BOM',
 	time: '04:13:22',
 	timestamp: new Date('2025-03-12T01:32:41.000Z'),
 	timestampStr: '2025-03-12 01:32:41',

@@ -1,7 +1,6 @@
-// Runtime-agnostic core entry — connect/createPool + the public API, with NO node:net/tls transport
-// baked in (so it loads on workerd/Deno/edge). The node transport is added by ./index.ts (@drizzle-team/postgres/node);
-// other runtimes import THIS module and supply config.transport or config.socket. connect() without
-// either throws.
+// Runtime-agnostic core entry — connect/createPool/replication, Connection and Pool, and the public API, with no
+// transport (so it loads on workerd/Deno/edge): what it creates needs config.transport or config.socket, and throws
+// "no transport" without either. The runtime entries (./index.ts, ./cf.ts, ./deno.ts) create with their own.
 import { Connection } from './connection.ts';
 import { Pool } from './pool.ts';
 import type { ConnectConfig, PoolConfig } from './types.ts';
@@ -19,3 +18,6 @@ export function createPool(config: string | PoolConfig = {}): Pool {
 }
 
 export * from './api.ts';
+export { Connection } from './connection.ts';
+export { Pool } from './pool.ts';
+export { replication } from './replication.ts';

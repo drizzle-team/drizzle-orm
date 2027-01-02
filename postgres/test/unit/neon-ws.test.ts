@@ -40,7 +40,8 @@ function startBridge(): Server<Tunnel> {
 				});
 				tcp.on('data', (d: Buffer) => ws.sendBinary(d)); // no setEncoding: always a Buffer
 				tcp.on('error', () => {});
-				tcp.on('close', () => ws.close());
+				// on Bun 1.3 a socket the server hangs up on at once ends without a 'close'
+				for (const e of ['end', 'close']) tcp.on(e, () => ws.close());
 			},
 			message(ws: ServerWebSocket<Tunnel>, msg) {
 				const b = typeof msg === 'string' ? Buffer.from(msg) : Buffer.from(msg);
@@ -81,5 +82,7 @@ runWireUnitTests({
 	skipTests: [
 		// the entry has no replication(): a replication connection needs a transport of its own
 		'handshake > replication connection',
+		// the WebSocket carries TLS: there is no SSLRequest to fail
+		'handshake > a TLS upgrade that fails closes the socket',
 	],
 });

@@ -1,4 +1,4 @@
-// Drizzle Postgres for AWS Aurora Serverless — the RDS Data API — `import { connect, createPool, bind } from '@drizzle-team/postgres/aurora'`.
+// Drizzle Postgres for AWS Aurora Serverless — the RDS Data API — `import { client, bind } from '@drizzle-team/postgres/aurora'`.
 //
 // The Data API is a stateless HTTPS+JSON service (NOT the Postgres wire protocol): one SigV4-signed POST
 // per statement, DB credentials held server-side in Secrets Manager. This driver signs requests with a
@@ -21,7 +21,6 @@
 // (1 MiB response cap), no COPY/LISTEN — Data API limitations. Array params: the Data API rejects native
 // arrayValue parameters, so a raw JS array is sent as a PG '{…}' literal string. Array RESULTS arrive as
 // typed arrayValue lists, NULL elements as JSON nulls.
-import './buffer-polyfill.ts'; // MUST be first: installs Buffer where it's missing or lacks what the driver uses
 import { addBrand } from './brand.ts';
 import {
 	bufferRow,
@@ -40,13 +39,38 @@ import {
 	type SqlParameter,
 	toParameters,
 } from './encode.ts';
-import { dataApiErrorFields, PgError } from './errors.ts';
-import { checkIsolation, checkStatement, declaredParamOids, queryArgs, resultMode } from './query-args.ts';
+import { dataApiErrorFields, markRollbackFailed, PgError, rollbackError } from './errors.ts';
+import { LazyQuery } from './lazy-query.ts';
+import { installBuffer } from './mini-buffer.ts';
+import {
+	checkStatement,
+	declaredParamOids,
+	hasSettings,
+	queryArgs,
+	resultMode,
+	splitArgs,
+	transactionModes,
+	withTimeout,
+} from './query-args.ts';
 import type { ShapeMapper } from './shape.ts';
 import { type AwsCredentials, signRequest } from './sigv4.ts';
 import type { ParamType, ShapeSpec } from './spec.ts';
-import { ResultPlanner, transactionKeyword, withTimeout } from './stateless.ts';
-import type { DecodeConfig, QueryResult, ResultMode, TxOptions } from './types.ts';
+import { endpointServer, ResultPlanner, transactionKeyword } from './stateless.ts';
+import type {
+	DecodeConfig,
+	HttpAnyOptions,
+	HttpArrayOptions,
+	HttpBufferOptions,
+	HttpObjectOptions,
+	HttpRawOptions,
+	HttpResultMode,
+	HttpShapeOptions,
+	QueryArgs,
+	QueryArgsWith,
+	QueryResult,
+	ResultMode,
+	TxOptions,
+} from './types.ts';
 
 const SERVICE = 'rds-data';
 const RESULT_SET_OPTIONS = { longReturnType: 'STRING', decimalReturnType: 'STRING' } as const;
@@ -112,7 +136,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export interface AuroraQueryOptions {
 	/** Row form: 'array' (default without a shape), 'object' (default with one), 'buffer' (each cell's raw bytes)
 	 *  or 'raw' (each row as a DataRow body). */
-	mode?: ResultMode;
+	mode?: HttpResultMode;
 	/** Decode with a declared column shape, as on the wire entries: positional (entry i describes column i),
 	 *  `'unknown'` takes a column's type from the result, and it implies `mode: 'object'` unless `mode` says
 	 *  otherwise. Decode targets come from the shape instead of the Data API's reported types. */
@@ -127,6 +151,9 @@ export interface AuroraQueryOptions {
 	signal?: AbortSignal;
 }
 const ignore = (): void => {};
+
+/** The request options of a query: what a query takes besides `mode` and `shape`. */
+type AuroraBaseOptions = Omit<AuroraQueryOptions, 'mode' | 'shape'>;
 
 /** Callback run inside begin()/transaction() with the transaction-scoped client. */
 export type AuroraTxFn<T> = (tx: AuroraClient) => T | Promise<T>;
@@ -145,6 +172,12 @@ export class AuroraClient {
 	private readonly region: string;
 	/** The Data API endpoint the client calls. */
 	readonly endpoint: string;
+	private readonly server: { host: string; port: number; database?: string | undefined };
+
+	/** @internal The Data API endpoint the client calls, read from its config: its host and port, and the database. */
+	serverTarget(): { host: string; port: number; database?: string | undefined } {
+		return this.server;
+	}
 	private readonly credentials?: AwsCredentials;
 	private readonly signOverride?: AuroraConfig['sign'];
 	private readonly fetchImpl: typeof fetch;
@@ -152,11 +185,18 @@ export class AuroraClient {
 	private readonly results: ResultPlanner<DataApiColumn>; // column plans + row mappers, owned by this client
 	private txId?: string; // set on a transaction-scoped clone
 	// The transaction's savepoint counter, shared by its levels, so each savepoint has a name of its own
-	private txShared?: { sp: number };
+	private txShared?: { sp: number; ended: boolean };
 	// This level of the transaction (the transaction itself, or a nested begin()'s savepoint): its nested begin() calls
 	// queue on `tail`, one at a time, as on a wire connection (see TransactionLevel in connection.ts), and `failed`
 	// records a statement of the level that the server rejected, which aborts the transaction (or the savepoint).
 	private txLevel?: { tail: Promise<unknown> | undefined; failed: boolean };
+	// Set on the client a callback gets, once the callback has settled: its statements reject from then on, as they
+	// would run outside the transaction (with no transactionId) or in the level above
+	private txEnded?: { ended: boolean };
+	// Set once the transaction has ended: the statements of every level reject
+	private get hasTxEnded(): boolean {
+		return this.txEnded?.ended === true || this.txShared?.ended === true;
+	}
 
 	/** For API symmetry with the wire driver — a Data API client is always "ready" (no socket). */
 	get state(): 'ready' {
@@ -168,6 +208,7 @@ export class AuroraClient {
 	}
 
 	constructor(config: AuroraConfig) {
+		installBuffer(); // where Buffer is missing or lacks what the driver uses
 		if (!config.resourceArn || !config.secretArn) {
 			throw new Error('@drizzle-team/postgres/aurora: resourceArn and secretArn are required');
 		}
@@ -181,6 +222,10 @@ export class AuroraClient {
 		};
 		this.region = config.region ?? config.resourceArn.split(':')[3] ?? 'us-east-1';
 		this.endpoint = config.endpoint ?? `https://rds-data.${this.region}.amazonaws.com`;
+		this.server = {
+			...endpointServer(this.endpoint, '@drizzle-team/postgres/aurora: endpoint'),
+			database: this.database,
+		};
 		this.credentials = config.credentials ?? envCredentials();
 		this.signOverride = config.sign;
 		if (!this.credentials && !this.signOverride) {
@@ -272,52 +317,84 @@ export class AuroraClient {
 		return { rows: rows as never[], columns, rowCount: r.records.length, command: firstKeyword(sql) };
 	}
 
-	/** Run one SQL statement via the Data API. `params` may mix raw values and `bind()` markers. */
+	/** One SQL statement, as a lazy query: it runs via the Data API when awaited or `.execute()`d. `params` may mix raw
+	 *  values and `bind()` markers. The row type follows `mode` and `shape`, as on the wire entries. */
+	query<K extends string>(
+		sql: string,
+		...args: QueryArgsWith<HttpShapeOptions<AuroraBaseOptions, K>, readonly unknown[]>
+	): LazyQuery<QueryResult<Record<string, unknown>>, AuroraQueryOptions>;
+	// the same, not generic: the overload a union of clients keeps
 	query(
 		sql: string,
-		params: unknown[],
-		opts: {
-			shape: ShapeSpec | ShapeMapper;
-			mode?: 'object';
-			paramTypes?: readonly ParamType[];
-			timeout?: number;
-			signal?: AbortSignal;
-		},
+		...args: QueryArgsWith<HttpShapeOptions<AuroraBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<Record<string, unknown>>, AuroraQueryOptions>;
+	query(
+		sql: string,
+		...args: QueryArgs<HttpArrayOptions<AuroraBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<unknown[]>, AuroraQueryOptions>;
+	query(
+		sql: string,
+		...args: QueryArgsWith<HttpObjectOptions<AuroraBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<Record<string, unknown>>, AuroraQueryOptions>;
+	query(
+		sql: string,
+		...args: QueryArgsWith<HttpBufferOptions<AuroraBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<(Buffer | null)[]>, AuroraQueryOptions>;
+	query(
+		sql: string,
+		...args: QueryArgsWith<HttpRawOptions<AuroraBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<Buffer>, AuroraQueryOptions>;
+	// options whose `mode` isn't known statically: rows typed `unknown`, as on the wire entries
+	query(
+		sql: string,
+		...args: QueryArgs<HttpAnyOptions<AuroraBaseOptions>, readonly unknown[]>
+	): LazyQuery<QueryResult<unknown>, AuroraQueryOptions>;
+	query(
+		sql: string,
+		params?: readonly unknown[] | AuroraQueryOptions,
+		opts?: AuroraQueryOptions,
+	): LazyQuery<any, AuroraQueryOptions> {
+		return new LazyQuery<any, AuroraQueryOptions>(this, sql, ...splitArgs(params, opts));
+	}
+
+	/** Run one SQL statement via the Data API now. `params` may mix raw values and `bind()` markers. The row type
+	 *  follows `mode` and `shape`, as for `query()`. */
+	execute<K extends string>(
+		sql: string,
+		...args: QueryArgsWith<HttpShapeOptions<AuroraBaseOptions, K>, readonly unknown[]>
 	): Promise<QueryResult<Record<string, unknown>>>;
-	query(
+	execute(
 		sql: string,
-		params: unknown[],
-		opts: {
-			mode: 'object';
-			shape?: ShapeSpec | ShapeMapper;
-			paramTypes?: readonly ParamType[];
-			timeout?: number;
-			signal?: AbortSignal;
-		},
+		...args: QueryArgsWith<HttpShapeOptions<AuroraBaseOptions>, readonly unknown[]>
 	): Promise<QueryResult<Record<string, unknown>>>;
-	query(
+	execute(
 		sql: string,
-		params?: unknown[],
-		opts?: {
-			mode?: 'array';
-			shape?: ShapeSpec | ShapeMapper;
-			paramTypes?: readonly ParamType[];
-			timeout?: number;
-			signal?: AbortSignal;
-		},
+		...args: QueryArgs<HttpArrayOptions<AuroraBaseOptions>, readonly unknown[]>
 	): Promise<QueryResult<unknown[]>>;
-	query(
+	execute(
 		sql: string,
-		params: unknown[],
-		opts: { mode: 'buffer'; paramTypes?: readonly ParamType[]; timeout?: number; signal?: AbortSignal },
+		...args: QueryArgsWith<HttpObjectOptions<AuroraBaseOptions>, readonly unknown[]>
+	): Promise<QueryResult<Record<string, unknown>>>;
+	execute(
+		sql: string,
+		...args: QueryArgsWith<HttpBufferOptions<AuroraBaseOptions>, readonly unknown[]>
 	): Promise<QueryResult<(Buffer | null)[]>>;
-	query(
+	execute(
 		sql: string,
-		params: unknown[],
-		opts: { mode: 'raw'; paramTypes?: readonly ParamType[]; timeout?: number; signal?: AbortSignal },
+		...args: QueryArgsWith<HttpRawOptions<AuroraBaseOptions>, readonly unknown[]>
 	): Promise<QueryResult<Buffer>>;
-	async query(sql: string, params: unknown[] = [], opts: AuroraQueryOptions = {}): Promise<QueryResult<never>> {
-		[params, opts] = queryArgs(params, opts);
+	execute(
+		sql: string,
+		...args: QueryArgs<HttpAnyOptions<AuroraBaseOptions>, readonly unknown[]>
+	): Promise<QueryResult<unknown>>;
+	async execute(
+		sql: string,
+		params?: readonly unknown[] | AuroraQueryOptions,
+		opts?: AuroraQueryOptions,
+	): Promise<QueryResult<never>> {
+		if (this.hasTxEnded) throw txEndedError();
+		[params, opts] = splitArgs(params, opts);
+		params = queryArgs(params);
 		checkStatement(sql, params.length);
 		const tx = transactionKeyword(sql);
 		if (tx) {
@@ -352,13 +429,16 @@ export class AuroraClient {
 	}
 
 	/** Bulk-execute ONE statement over many parameter sets (BatchExecuteStatement). For INSERT/UPDATE/DELETE —
-	 *  it returns no result rows. Each set is a params array (raw values and/or `bind()`), like `query`. */
+	 *  it returns no result rows. Each set is a params array (raw values and/or `bind()`), like `query`. `timeout`
+	 *  and `signal` abort the request, as a query's do. */
 	async batch(
 		sql: string,
 		paramSets: unknown[][],
-		opts: { signal?: AbortSignal } = {},
+		opts: Pick<AuroraQueryOptions, 'timeout' | 'signal'> = {},
 	): Promise<{ updateResults: Array<{ generatedFields: unknown[] }> }> {
-		checkStatement(sql, paramSets.reduce((n, set) => Math.max(n, set.length), 0));
+		if (this.hasTxEnded) throw txEndedError();
+		const sets = paramSets.map(queryArgs);
+		checkStatement(sql, sets.reduce((n, set) => Math.max(n, set.length), 0));
 		const tx = transactionKeyword(sql);
 		if (tx) {
 			throw new Error(
@@ -368,14 +448,15 @@ export class AuroraClient {
 		const body = {
 			...this.target,
 			sql,
-			parameterSets: paramSets.map((set) => toParameters(set)),
+			parameterSets: sets.map((set) => toParameters(set)),
 			...(this.txId ? { transactionId: this.txId } : {}),
 		};
-		return this.failsLevel(this.call('BatchExecute', body, opts.signal));
+		return this.failsLevel(withTimeout(opts, (signal) => this.call('BatchExecute', body, signal)));
 	}
 
 	/** Run `fn` inside a Data API transaction (BeginTransaction → threaded transactionId → Commit, or
-	 *  Rollback + rethrow on error). A nested begin() uses a SAVEPOINT. `transaction()` is an alias. */
+	 *  Rollback + rethrow on error; a failed Rollback goes with the error, read by `rollbackError(error)`). A nested
+	 *  begin() uses a SAVEPOINT, which takes no transaction settings: it rejects any. `transaction()` is an alias. */
 	begin<T>(fn: AuroraTxFn<T>): Promise<T>;
 	begin<T>(options: TxOptions, fn: AuroraTxFn<T>): Promise<T>;
 	begin<T>(a: TxOptions | AuroraTxFn<T>, b?: AuroraTxFn<T>): Promise<T> {
@@ -388,7 +469,13 @@ export class AuroraClient {
 	}
 
 	private runTx<T>(options: TxOptions | undefined, fn: AuroraTxFn<T>): Promise<T> {
+		if (this.hasTxEnded) return Promise.reject(txEndedError());
 		if (!this.txId) return this.runOuterTx(options, fn);
+		if (hasSettings(options)) {
+			return Promise.reject(
+				new Error('a nested transaction runs in a savepoint, which takes no transaction settings: pass no options'),
+			);
+		}
 		// nested: a SAVEPOINT on the same transactionId, after the nested begin() calls made before it on this level
 		const level = this.txLevel!;
 		const result = level.tail === undefined ? this.runSavepoint(fn) : level.tail.then(() => this.runSavepoint(fn));
@@ -401,40 +488,59 @@ export class AuroraClient {
 	}
 
 	// A savepoint, its callback given a level of its own: the client its nested begin() calls queue on. The savepoint's
-	// own statements go through that client too, so a failed RELEASE doesn't mark the level above as failed.
+	// own statements go through a client of that level too, so a failed RELEASE doesn't mark the level above as failed.
 	private async runSavepoint<T>(fn: AuroraTxFn<T>): Promise<T> {
 		const sp = `postgres_sp_${++this.txShared!.sp}`;
+		const level = { tail: undefined, failed: false };
+		const own: AuroraClient = Object.create(this);
+		own.txLevel = level;
 		const inner: AuroraClient = Object.create(this);
-		inner.txLevel = { tail: undefined, failed: false };
-		await inner.query(`savepoint ${sp}`);
+		inner.txLevel = level;
+		inner.txEnded = { ended: false };
+		await own.execute(`savepoint ${sp}`);
 		try {
-			const r = await fn(inner);
-			await inner.query(`release savepoint ${sp}`);
+			const r = await inner.runCallback(fn);
+			await own.execute(`release savepoint ${sp}`);
 			return r;
 		} catch (e) {
 			try {
-				await inner.query(`rollback to savepoint ${sp}`);
-				await inner.query(`release savepoint ${sp}`);
-			} catch { /* */ }
+				await own.execute(`rollback to savepoint ${sp}`);
+				await own.execute(`release savepoint ${sp}`);
+			} catch (failedRollback) {
+				// `e` stays the error thrown; the failed rollback goes with it (see `rollbackError`)
+				markRollbackFailed(e, failedRollback);
+			}
 			throw e;
 		}
 	}
 
+	// Runs a transaction's or savepoint's callback on this client, whose statements reject once it has settled
+	private async runCallback<T>(fn: AuroraTxFn<T>): Promise<T> {
+		try {
+			return await fn(this);
+		} finally {
+			this.txEnded!.ended = true;
+		}
+	}
+
 	private async runOuterTx<T>(options: TxOptions | undefined, fn: AuroraTxFn<T>): Promise<T> {
-		const set = options ? beginOptions(options) : ''; // built first: a bad option must not open a transaction
+		const set = options ? transactionModes(options, '@drizzle-team/postgres/aurora') : ''; // built first: a bad option must not open a transaction
 		const tx = await this.openTransaction();
 		try {
-			if (set) await tx.query('set transaction ' + set);
+			if (set) await tx.execute('set transaction ' + set);
 			if (typeof options === 'object' && options.snapshot != null) {
-				await tx.query(setTransactionSnapshotSql(options.snapshot));
+				await tx.execute(setTransactionSnapshotSql(options.snapshot));
 			}
-			const r = await fn(tx);
+			const r = await tx.runCallback(fn);
 			await tx.commitTransaction();
 			return r;
 		} catch (e) {
 			try {
 				await tx.rollbackTransaction();
-			} catch { /* */ }
+			} catch (failedRollback) {
+				// `e` stays the error thrown; the failed rollback goes with it (see `rollbackError`)
+				markRollbackFailed(e, failedRollback);
+			}
 			throw e;
 		}
 	}
@@ -449,8 +555,9 @@ export class AuroraClient {
 		const { transactionId } = await this.call<{ transactionId: string }>('BeginTransaction', this.target);
 		const tx: AuroraClient = Object.create(this);
 		tx.txId = transactionId;
-		tx.txShared = { sp: 0 };
+		tx.txShared = { sp: 0, ended: false };
 		tx.txLevel = { tail: undefined, failed: false };
+		tx.txEnded = { ended: false };
 		return tx;
 	}
 
@@ -475,6 +582,7 @@ export class AuroraClient {
 	private async endTransaction(op: 'CommitTransaction' | 'RollbackTransaction'): Promise<void> {
 		const transactionId = this.txId;
 		if (!transactionId) throw new Error(`@drizzle-team/postgres/aurora: ${op} on a client that is in no transaction`);
+		this.txShared!.ended = true;
 		await this.call(op, { resourceArn: this.resourceArn, secretArn: this.secretArn, transactionId });
 		this.txId = undefined;
 	}
@@ -485,20 +593,8 @@ export class AuroraClient {
 
 addBrand(AuroraClient, 'AuroraClient');
 
-function beginOptions(o: TxOptions): string {
-	if (typeof o === 'string') {
-		const s = o.replace(/[^a-zA-Z ]/g, '').trim();
-		return s;
-	}
-	const parts: string[] = [];
-	if (o.isolation) {
-		checkIsolation(o.isolation, '@drizzle-team/postgres/aurora');
-		parts.push('isolation level ' + o.isolation);
-	}
-	if (o.readOnly != null) parts.push(o.readOnly ? 'read only' : 'read write');
-	if (o.deferrable != null) parts.push(o.deferrable ? 'deferrable' : 'not deferrable');
-	return parts.join(' ');
-}
+const txEndedError = (): Error =>
+	new Error('@drizzle-team/postgres/aurora: the transaction has ended: `tx` runs no more statements');
 
 function envCredentials(): AwsCredentials | undefined {
 	const p = typeof process !== 'undefined' ? process.env : undefined;
@@ -512,15 +608,14 @@ function envCredentials(): AwsCredentials | undefined {
 	return undefined;
 }
 
-/** Create an Aurora Data API client. */
-export async function connect(config: AuroraConfig): Promise<AuroraClient> {
-	return new AuroraClient(config);
-}
-/** `connect` without the promise: the same kind of client, returned at once. The Data API is connectionless, so there
- *  is no pool to manage. */
-export function createPool(config: AuroraConfig): AuroraClient {
+/** Create an Aurora Data API client. The Data API is connectionless: nothing is opened, and there is no pool to
+ *  manage. */
+export function client(config: AuroraConfig): AuroraClient {
 	return new AuroraClient(config);
 }
 
-export { bind, PgError, toParameters };
+export * from './api-shared.ts';
+export { LazyQuery };
+export type { HttpResultMode };
+export { bind, rollbackError, toParameters };
 export type { AwsCredentials, BindType, Bound, SqlParameter };

@@ -279,8 +279,16 @@ function positional(sql: string, parameters: SqlParameter[] = []): { sql: string
 	let out = '';
 	for (let i = 0; i < sql.length;) {
 		const ch = sql[i]!;
-		if (ch === "'" || ch === '"') { // a literal or quoted identifier: copied as is
-			const end = sql.indexOf(ch, i + 1);
+		if (ch === "'" || ch === '"') { // a literal or quoted identifier: copied as is, an E-string's escapes too
+			const escapes = ch === "'" && /[Ee]/.test(sql[i - 1] ?? '') && !/[\w$]/.test(sql[i - 2] ?? '');
+			let end = i + 1;
+			for (; end < sql.length; end++) {
+				if (escapes && sql[end] === '\\') end++;
+				else if (sql[end] === ch) {
+					if (sql[end + 1] === ch) end++;
+					else break;
+				}
+			}
 			out += sql.slice(i, end + 1);
 			i = end + 1;
 		} else if (ch === ':' && sql[i + 1] === ':') {

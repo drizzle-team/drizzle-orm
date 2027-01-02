@@ -1,4 +1,4 @@
-import { createPool, type PGliteLike, type Pool } from '#postgres/pglite';
+import { createPool, type PGliteLike, type PGlitePool } from '#postgres/pglite';
 import { PGlite, type PGliteOptions } from '@electric-sql/pglite';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { construct, type PostgresDatabase } from './driver-core.ts';
@@ -36,7 +36,7 @@ const createInstance = (connection: Exclude<PostgresPgliteConnection, PGliteLike
  */
 export function drizzle<
 	TRelations extends AnyRelations = EmptyRelations,
-	TClient extends PostgresClient = Pool,
+	TClient extends PostgresClient = PGlitePool,
 >(
 	...params:
 		| []
@@ -56,7 +56,7 @@ export function drizzle<
 			}),
 		]
 ): PostgresDatabase<TRelations> & {
-	$client: PostgresClient extends TClient ? Pool : TClient;
+	$client: PostgresClient extends TClient ? PGlitePool : TClient;
 } {
 	if (params[0] === undefined || typeof params[0] === 'string') {
 		return construct(
@@ -89,3 +89,4 @@ export namespace drizzle {
 }
 
 export * from '#postgres/pglite';
+export { PostgresDatabase } from './driver-core.ts';

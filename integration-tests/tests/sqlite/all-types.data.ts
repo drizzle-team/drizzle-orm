@@ -38,6 +38,8 @@ export const makeAllTypes = <TTable extends string>(tableName: TTable) =>
 		text: text('text', {
 			mode: 'text',
 		}),
+		textBom: text('textBom'),
+		textUtf8: text('textUtf8'),
 		jsonText: text('jsonText', {
 			mode: 'json',
 		}),
@@ -71,6 +73,8 @@ export const createAllTypes = (tableName: string) =>
 		\`numericBig\` numeric,
 		\`real\` real,
 		\`text\` text,
+		\`textBom\` text,
+		\`textUtf8\` text,
 		\`jsonText\` text
 	)`;
 
@@ -90,6 +94,8 @@ export type AllTypes = {
 	numericBig: bigint | null;
 	real: number | null;
 	text: string | null;
+	textBom: string | null;
+	textUtf8: string | null;
 	jsonText: unknown;
 };
 
@@ -132,6 +138,8 @@ export const allTypesInput: AllTypes = {
 	numericBig: 5044565289845416380n,
 	real: 1.048596,
 	text: 'TEXT STRING',
+	textBom: '\uFEFFTEXT STRING',
+	textUtf8: 'Zürich — 東京 🎉, inner \uFEFF BOM',
 	jsonText: { str: 'strvalb', arr: ['strb', 11] },
 };
 

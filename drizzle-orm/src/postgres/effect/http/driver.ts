@@ -8,6 +8,8 @@ import { EffectLogger } from '~/effect-core/index.ts';
 import { entityKind } from '~/entity.ts';
 import { PgDialect } from '~/pg-core/dialect.ts';
 import { PgEffectDatabase } from '~/pg-core/effect/db.ts';
+import type { PgEffectTransaction } from '~/pg-core/effect/session.ts';
+import type { PgTransactionConfig } from '~/pg-core/session.ts';
 import type { EffectDrizzlePostgresConfig } from '~/postgres/utils.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
 import { postgresCodecs } from './codecs.ts';
@@ -18,7 +20,6 @@ import {
 	EffectPostgresHttpSession,
 	type EffectPostgresHttpSessionOptions,
 	type EffectPostgresHttpSettledResponse,
-	wrongKind,
 } from './session.ts';
 import { createShapeGenerator } from './shape.ts';
 export { DefaultServices } from '~/effect-core/defaults.ts';
@@ -40,6 +41,20 @@ export class EffectPostgresHttpDatabase<TRelations extends AnyRelations = EmptyR
 		});
 
 		return new EffectPostgresHttpDatabase(this.dialect, session, this._.relations) as any;
+	}
+
+	/**
+	 * Not supported: HTTP holds no session, so there are no interactive transactions. The Effect dies with a defect
+	 * and runs nothing. Use `db.batch(...)` for an atomic set of statements, or a wire-protocol driver
+	 * (`drizzle-orm/postgres/effect`) for interactive transactions.
+	 */
+	override transaction<A, E, R>(
+		transaction: (
+			tx: PgEffectTransaction<EffectPostgresHttpQueryEffectHKT, EffectPostgresHttpQueryResultHKT, TRelations>,
+		) => Effect.Effect<A, E, R>,
+		config?: PgTransactionConfig,
+	): Effect.Effect<A, E | SqlError, R> {
+		return super.transaction(transaction, config);
 	}
 
 	/**
@@ -86,7 +101,7 @@ export class EffectPostgresHttpDatabase<TRelations extends AnyRelations = EmptyR
  * Creates an EffectPostgresHttpDatabase instance on top of Drizzle Postgres over the httpostgres gateway. For Neon's
  * SQL-over-HTTP endpoint, use `drizzle-orm/postgres/effect/neon-http`.
  *
- * Requires `DrizzlePostgresHttpClient` (a gateway one), and `EffectLogger` services to be provided.
+ * Requires `DrizzlePostgresHttpClient`, and `EffectLogger` services to be provided.
  * Use `DefaultServices` to provide the default (no-op) logger implementation.
  *
  * HTTP holds no session: there are no interactive transactions (`db.transaction` dies), use `db.batch` for an atomic
@@ -107,7 +122,6 @@ export const make = Effect.fn('PostgresHttpDrizzle.make')(
 		TRelations extends AnyRelations = EmptyRelations,
 	>(config: EffectDrizzlePostgresConfig<TRelations> = {}) {
 		const client = yield* Client.DrizzlePostgresHttpClient;
-		if (client.kind !== 'gateway') return yield* Effect.die(new Error(wrongKind('gateway', client.kind)));
 		const logger = yield* EffectLogger;
 
 		const codecs = config.codecs ?? postgresCodecs;

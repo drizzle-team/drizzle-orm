@@ -1,7 +1,7 @@
 // test cases
 
 import { SQL, sql } from 'drizzle-orm';
-import { foreignKey, index, integer, pgEnum, pgTable, text, unique, varchar } from 'drizzle-orm/pg-core';
+import { foreignKey, index, integer, numeric, pgEnum, pgTable, text, unique, varchar } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { diff, PostgresSchema, prepareTestDatabase, push, TestDatabase } from './mocks';
 
@@ -159,7 +159,7 @@ test('generated as callback: change generated constraint', async () => {
 		'ALTER TABLE "users" ADD COLUMN "gen_name" text GENERATED ALWAYS AS ("users"."name" || \'hello\') STORED;',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we don't trigger generated column recreate if definition change within push
+	expect(pst).toStrictEqual(st0);
 });
 
 // ---
@@ -304,7 +304,7 @@ test('generated as sql: change generated constraint', async () => {
 		'ALTER TABLE "users" ADD COLUMN "gen_name" text GENERATED ALWAYS AS ("users"."name" || \'hello\') STORED;',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we don't trigger generated column recreate if definition change within push
+	expect(pst).toStrictEqual(st0);
 });
 
 // ---
@@ -449,7 +449,7 @@ test('generated as string: change generated constraint', async () => {
 		'ALTER TABLE "users" ADD COLUMN "gen_name" text GENERATED ALWAYS AS ("users"."name" || \'hello\') STORED;',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we don't trigger generated column recreate if definition change within push
+	expect(pst).toStrictEqual(st0);
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/4622
@@ -504,7 +504,7 @@ test('alter generated constraint', async () => {
 	];
 
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // push ignores definition changes
+	expect(pst).toStrictEqual(st0);
 });
 
 test('a new expression of a generated column keeps the foreign key of the column', async () => {
@@ -816,6 +816,7 @@ test.each([
 
 // The expressions are written in the form that the database prints, because push skips a generated column
 // whose expression is printed in another form.
+// https://github.com/drizzle-team/drizzle-orm/issues/6750
 test('a not null generated column added to an existing table gets NOT NULL', async () => {
 	const from = { users: pgTable('users', { name: text() }) };
 	const to = {
@@ -832,6 +833,7 @@ test('a not null generated column added to an existing table gets NOT NULL', asy
 	await expect(db.query(`INSERT INTO "users" ("name") VALUES (NULL);`)).rejects.toThrow();
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6750
 test('a generated column that becomes not null gets SET NOT NULL', async () => {
 	const from = {
 		users: pgTable('users', { name: text(), nameLower: text().generatedAlwaysAs(sql`lower(name)`) }),
@@ -850,6 +852,7 @@ test('a generated column that becomes not null gets SET NOT NULL', async () => {
 	await expect(db.query(`INSERT INTO "users" ("name") VALUES (NULL);`)).rejects.toThrow();
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6750
 test('a nullable column that becomes a not null generated column gets NOT NULL one time', async () => {
 	const from = { users: pgTable('users', { name: text(), nameLower: text() }) };
 	const to = {
@@ -867,4 +870,19 @@ test('a nullable column that becomes a not null generated column gets NOT NULL o
 	expect(st).toStrictEqual(st0);
 	expect(pst).toStrictEqual(st0);
 	await expect(db.query(`INSERT INTO "users" ("name") VALUES (NULL);`)).rejects.toThrow();
+});
+
+test('push finds no change in a generated column with columns of different number types', async () => {
+	const schema = {
+		orders: pgTable('orders', {
+			qty: integer(),
+			price: numeric(),
+			total: numeric().generatedAlwaysAs(sql`qty * price`),
+		}),
+	};
+
+	await push({ db, to: schema });
+	const { sqlStatements: pst } = await push({ db, to: schema });
+
+	expect(pst).toStrictEqual([]);
 });

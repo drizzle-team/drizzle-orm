@@ -4,7 +4,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { check, exportSql, generate, pull, push, up } from '../cli-sdk/index.js';
 import type { Hint } from '../cli-sdk/index.js';
-import { deltaFormatDialects } from '../migrations/registry.js';
+import { listDeltaFormatDialects } from '../migrations/registry.js';
 
 // Under moduleResolution:"node", the MCP SDK's registerTool generic — which resolves
 // both zod/v3 and zod/v4/core as distinct module paths and unifies them against the
@@ -59,8 +59,7 @@ const unexpectedErrorEnvelope = (): SdkEnvelope => ({
 });
 
 export function createDrizzleMcpServer(): McpServer {
-	const deltaFormatAnd = deltaFormatDialects.join(' and ');
-	const deltaFormatOr = deltaFormatDialects.join(' or ');
+	const deltaFormatAnd = listDeltaFormatDialects('and');
 	const server = new McpServer({
 		name: 'drizzle',
 		version: process.env.DRIZZLE_KIT_VERSION ?? '0.0.0',
@@ -88,7 +87,6 @@ export function createDrizzleMcpServer(): McpServer {
 	};
 
 	// Builds the handler of the `generate` tool, and of the `fix_conflicts` tool when `fixConflicts` is true.
-	// The `fix_conflicts` tool has no `ignoreConflicts` input, so `args.ignoreConflicts` is undefined for it.
 	const generateHandler = (fixConflicts?: boolean) => async (args: Record<string, unknown>) => {
 		try {
 			const envelope = await serialize(() =>
@@ -97,7 +95,6 @@ export function createDrizzleMcpServer(): McpServer {
 					hints: args.hints as Hint[] | undefined,
 					name: args.name as string | undefined,
 					custom: args.custom as boolean | undefined,
-					ignoreConflicts: args.ignoreConflicts as boolean | undefined,
 					fixConflicts,
 				})
 			) as unknown as SdkEnvelope;
@@ -115,12 +112,7 @@ export function createDrizzleMcpServer(): McpServer {
 				+ `unresolved item (rename or create). For ${deltaFormatAnd}, the error.fix field of a conflicts error lists `
 				+ 'the migrations that the fix_conflicts tool deletes. When the error says to run '
 				+ '"drizzle-kit generate --fix-conflicts", use the fix_conflicts tool instead.',
-			inputSchema: z.object({
-				...generateInput,
-				ignoreConflicts: z.boolean().optional().describe(
-					`Ignore existing snapshot conflicts (not for ${deltaFormatOr})`,
-				),
-			}),
+			inputSchema: z.object(generateInput),
 			outputSchema: looseEnvelopeSchema,
 			annotations: { destructiveHint: false },
 		},
@@ -190,7 +182,6 @@ export function createDrizzleMcpServer(): McpServer {
 				config: z.string().optional().describe(
 					'Custom config file path — relative to the drizzle-kit working directory, or absolute.',
 				),
-				ignoreConflicts: z.boolean().optional().describe(`Skip conflict checks (not for ${deltaFormatOr})`),
 			}),
 			outputSchema: looseEnvelopeSchema,
 			annotations: { readOnlyHint: true, idempotentHint: true },
@@ -200,7 +191,6 @@ export function createDrizzleMcpServer(): McpServer {
 				const envelope = await serialize(() =>
 					check({
 						config: args.config as string | undefined,
-						ignoreConflicts: args.ignoreConflicts as boolean | undefined,
 					})
 				) as unknown as SdkEnvelope;
 				return toToolResult(envelope);

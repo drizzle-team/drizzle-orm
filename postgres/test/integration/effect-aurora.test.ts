@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { Config, ConfigProvider, Effect, Exit, Layer, Redacted, Stream } from 'effect';
 import { SqlClient } from 'effect/sql/SqlClient';
-import { AuroraClient, connect } from '../../src/aurora.ts';
+import { AuroraClient, client as auroraClient } from '../../src/aurora.ts';
 import { DrizzleAuroraClient } from '../../src/effect/aurora.ts';
 import { floatsByValue, SETTINGS, type Settings, SETTINGS_SQL } from '../common/decode-settings.ts';
 import { LOCAL_CONFIG } from '../helpers/db.ts';
@@ -39,12 +39,12 @@ const ids = () =>
 
 describe.skipIf(!READY)('DrizzleAuroraClient over the Data API', () => {
 	beforeAll(async () => {
-		const db = await connect({ ...config(), credentials: { accessKeyId: 'localtest', secretAccessKey: 'localtest' } });
+		const db = auroraClient({ ...config(), credentials: { accessKeyId: 'localtest', secretAccessKey: 'localtest' } });
 		await db.query(`drop table if exists ${TBL}`);
 		await db.query(`create table ${TBL} (id int primary key, name text)`);
 	}, 30000);
 	afterAll(async () => {
-		const db = await connect({ ...config(), credentials: { accessKeyId: 'localtest', secretAccessKey: 'localtest' } });
+		const db = auroraClient({ ...config(), credentials: { accessKeyId: 'localtest', secretAccessKey: 'localtest' } });
 		await db.query(`drop table if exists ${TBL}`).catch(() => {});
 	});
 
@@ -74,7 +74,7 @@ describe.skipIf(!READY)('DrizzleAuroraClient over the Data API', () => {
 					mode: 'object',
 				});
 				const outside = yield* Effect.promise(async () => {
-					const db = await connect({
+					const db = auroraClient({
 						...config(),
 						credentials: { accessKeyId: 'localtest', secretAccessKey: 'localtest' },
 					});

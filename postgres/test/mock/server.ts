@@ -132,6 +132,7 @@ export class MockPgServer {
 	private opts: MockOptions;
 	private available = true;
 	private startupError: { code: string; message?: string } | null = null;
+	private startupDelay: { ms: number; then: 'answer' | 'drop' } | null = null;
 	private attempts = 0;
 	private cancels = 0;
 	private cacheOn = false;
@@ -183,6 +184,11 @@ export class MockPgServer {
 	/** Send this SQLSTATE as a FATAL at startup and close — simulates auth/config failure (unrecoverable). */
 	failStartupWith(code: string | null, message?: string): void {
 		this.startupError = code ? { code, message } : null;
+	}
+	/** Answer each new connection's startup only after `ms`, or drop the connection then: a slow server, or one that
+	 *  goes away while a connection opens. `0` answers at once again. */
+	delayStartup(ms: number, then: 'answer' | 'drop' = 'answer'): void {
+		this.startupDelay = ms > 0 ? { ms, then } : null;
 	}
 	/** Total TCP connection attempts seen (use to assert single-flight reconnect). */
 	get connectAttempts(): number {
@@ -314,6 +320,19 @@ export class MockPgServer {
 			);
 			return;
 		}
+		const delay = this.startupDelay;
+		if (delay) {
+			setTimeout(() => {
+				if (c.socket.destroyed) return;
+				if (delay.then === 'drop') return c.socket.destroy();
+				this.answerStartup(c);
+			}, delay.ms);
+			return;
+		}
+		this.answerStartup(c);
+	}
+
+	private answerStartup(c: Conn): void {
 		if (this.opts.auth === 'cleartext') c.socket.write(B.authCleartext()); /* accept any password message later */
 		c.socket.write(Buffer.concat([
 			B.authOk(),

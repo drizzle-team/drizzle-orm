@@ -1,4 +1,9 @@
-import { createPool, type NeonHttpClient, type NeonHttpConfig, type NeonHttpQueryOptions } from '#postgres/neon-http';
+import {
+	client as createClient,
+	type NeonHttpClient,
+	type NeonHttpConfig,
+	type NeonHttpQueryOptions,
+} from '#postgres/neon-http';
 import type { BatchItem, BatchResponse, SettledBatchResponse } from '~/batch.ts';
 import { entityKind } from '~/entity.ts';
 import { DefaultLogger } from '~/logger.ts';
@@ -127,7 +132,7 @@ export function drizzle<
 	$client: TClient;
 } {
 	if (typeof params[0] === 'string') {
-		const instance = createPool({
+		const instance = createClient({
 			url: params[0],
 		});
 
@@ -145,8 +150,8 @@ export function drizzle<
 	if (client) return construct(client, config) as any;
 
 	const instance = typeof connection === 'string'
-		? createPool({ url: connection })
-		: createPool(connection!);
+		? createClient({ url: connection })
+		: createClient(connection!);
 
 	return construct(instance, config) as any;
 }

@@ -65,3 +65,4 @@ export namespace drizzle {
 }
 
 export * from '#postgres/deno';
+export { PostgresDatabase } from './driver-core.ts';

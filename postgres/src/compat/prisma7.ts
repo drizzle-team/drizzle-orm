@@ -346,9 +346,9 @@ const rethrow = (error: unknown): never => {
 	throw new DriverAdapterError(convertDriverError(error));
 };
 
-// Where a statement runs: the pool (shared) or a transaction's connection. Both have query(sql, params, opts).
+// Where a statement runs: the pool (shared) or a transaction's connection. Both have execute(sql, params, opts).
 interface Runner {
-	query(sql: string, params: unknown[], opts: QueryOptions): PromiseLike<unknown>;
+	execute(sql: string, params: unknown[], opts: QueryOptions): PromiseLike<unknown>;
 }
 
 /** queryRaw/executeRaw, shared by the adapter and its transactions. */
@@ -398,7 +398,7 @@ export class PrismaPgQueryable {
 		const name = this.pgOptions?.statementNameGenerator?.(query);
 		if (name) opts.name = name;
 		try {
-			return (await this.runner.query(query.sql, params, opts)) as never;
+			return (await this.runner.execute(query.sql, params, opts)) as never;
 		} catch (error) {
 			return rethrow(error);
 		}
@@ -407,7 +407,7 @@ export class PrismaPgQueryable {
 	// adapter-pg names the type in UnsupportedNativeDataType from a table of pg_type names; ask the server instead.
 	async #typeName(oid: number): Promise<string> {
 		try {
-			const r = await this.#typeNames.query('select typname from pg_type where oid = $1', [oid]);
+			const r = await this.#typeNames.execute('select typname from pg_type where oid = $1', [oid]);
 			return ((r.rows[0] as unknown[] | undefined)?.[0] as string | undefined) ?? 'Unknown';
 		} catch {
 			return 'Unknown';
@@ -482,7 +482,7 @@ export class PrismaPgAdapter extends PrismaPgQueryable {
 	async executeScript(script: string): Promise<void> {
 		for (const stmt of script.split(';').map((s) => s.trim()).filter((s) => s.length > 0)) {
 			try {
-				await this.pool.query(stmt);
+				await this.pool.execute(stmt);
 			} catch (error) {
 				rethrow(error);
 			}

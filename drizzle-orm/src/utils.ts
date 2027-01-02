@@ -1386,7 +1386,9 @@ export function encodeUtf8(value: string): Uint8Array<ArrayBuffer> {
 	return dest.subarray(0, encodeUtf8IntoJs(value, dest, 0));
 }
 
-const textDecoder: TextDecoder | null = typeof TextDecoder === 'function' ? new TextDecoder() : null;
+const textDecoder: TextDecoder | null = typeof TextDecoder === 'function'
+	? new TextDecoder('utf-8', { ignoreBOM: true })
+	: null;
 
 /**
  * Decodes UTF-8, replacing malformed sequences with U+FFFD.

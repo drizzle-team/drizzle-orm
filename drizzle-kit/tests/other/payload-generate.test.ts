@@ -184,7 +184,7 @@ test('sqlite up converts a format 6 snapshot that gives no SQL against the same 
 	const { snapshots, hints } = await sqliteUp({ '20250101000000_init': v6 });
 
 	expect(hints).toStrictEqual([]);
-	expect(snapshots['20250101000000_init'].version).toBe('7');
+	expect(snapshots['20250101000000_init'].version).toBe('8');
 	expect((await sqliteMigration(snapshots['20250101000000_init'], cur)).sqlStatements).toStrictEqual([]);
 });
 
@@ -198,11 +198,11 @@ test('mysql hint ids use the public schema', async () => {
 		missingHints: [{ type: 'rename_or_create', kind: 'table', entity: ['public', 'b'] }],
 	});
 
-	const sql = await mysqlMigration(prev, cur, {
+	const { sqlStatements } = await mysqlMigration(prev, cur, {
 		hints: [{ type: 'rename', kind: 'table', from: ['public', 'a'], to: ['public', 'b'] }],
 	});
 
-	expect(sql).toEqual(['RENAME TABLE `a` TO `b`;']);
+	expect(sqlStatements).toEqual(['RENAME TABLE `a` TO `b`;']);
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/6053
@@ -215,11 +215,11 @@ test('mssql hint ids use the dbo schema', async () => {
 		missingHints: [{ type: 'rename_or_create', kind: 'table', entity: ['dbo', 'b'] }],
 	});
 
-	const sql = await mssqlMigration(prev, cur, {
+	const { sqlStatements } = await mssqlMigration(prev, cur, {
 		hints: [{ type: 'rename', kind: 'table', from: ['dbo', 'a'], to: ['dbo', 'b'] }],
 	});
 
-	expect(sql).toEqual([`EXEC sp_rename 'a', [b];`]);
+	expect(sqlStatements).toEqual([`EXEC sp_rename 'a', [b];`]);
 });
 
 test('sqlite column rename hint leaves the snapshots of the caller unchanged', async () => {

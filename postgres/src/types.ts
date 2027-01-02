@@ -57,12 +57,13 @@ export type TransportTarget = Pick<NormalizedConfig, 'host' | 'port' | 'path' | 
 };
 import type { NormalizedConfig } from './connection.ts';
 import type { JsonBigints } from './decode.ts';
+import type { RawParams } from './encode.ts';
+import type { LazyQuery } from './lazy-query.ts';
 import type { Plugin, QueryMetrics } from './plugin.ts';
 import type { ShapeMapper } from './shape.ts';
-import type { ParamType, ShapeSpec } from './spec.ts';
+import type { ParamType, ShapeEntries, ShapeOf, ShapeSpec } from './spec.ts';
 
-/** Row-shape of a query result. */
-/** 'wire' returns the statement's raw backend messages (Uint8Array[]) — the answer to "what did this
+/** Row-shape of a query result. 'wire' returns the statement's raw backend messages (Uint8Array[]) — the answer to "what did this
  *  statement return": {T,D,C,E,I} with framing intact, protocol acks (1/2/3/t), the nondeterministic
  *  'n', and connection-level events (Z/S/N/A/K) excluded. Entries are CONTIGUOUS RUNS of messages
  *  (concatenate for the stream) — entry count scales with socket chunks, never with rows. Resolves
@@ -189,6 +190,10 @@ export interface ConnectConfig extends DecodeConfig {
 	applicationName?: string;
 	/** Fail a connection attempt that hasn't finished startup and auth in this many ms (default 30000). */
 	connectTimeout?: number;
+	/** How long a query canceled by `timeout` or `signal` waits for the server's answer, in ms (default 5000). With
+	 *  none by then, the connection closes and the query rejects as a lost connection: it may have run. A query's own
+	 *  `cancelTimeout` takes precedence. */
+	cancelTimeout?: number;
 	/** Command-line options sent IN THE STARTUP PACKET (e.g. '-c search_path=app -c lock_timeout=2s'),
 	 *  like node-postgres' `options`. Server-applied at connection time, so `RESET ALL` RESTORES these
 	 *  values instead of wiping them — the fail-safe property session-level set_config lacks. */
@@ -284,8 +289,9 @@ export interface ConnectConfig extends DecodeConfig {
 	 *  node's own TLSSocket already does, so `tls.connect({ socket })` works as-is.
 	 *  Without one of those, binding is impossible and `'require'` is refused at auth. */
 	socket?: () => PostgresSocket | Promise<PostgresSocket>;
-	/** Dials and cancels with this transport instead of the one that the Node entry registers for the
-	 *  whole process. A `socket` still takes precedence for dialing. */
+	/** Dials and cancels with this transport instead of the runtime entry's own (`@drizzle-team/postgres`, `/node`,
+	 *  `/cf`, `/deno`). `/core` has none, so its connections need this or a `socket`. A `socket` still takes
+	 *  precedence for dialing. */
 	transport?: Transport;
 	/** Telemetry/observability plugins (e.g. otel()/sentry() from '@drizzle-team/postgres/telemetry'). They subscribe
 	 *  to query + connection lifecycle hooks; enabling any plugin turns on per-query timing capture. */
@@ -325,10 +331,56 @@ export type BatchRunOptions = BatchOptions & {
 	 *  whole milliseconds, `'us'` whole microseconds. A query that set its own unit keeps it. A batch that
 	 *  rejects has no results, so it reports no telemetry. Off by default, because collecting it allocates. */
 	metrics?: boolean | 'ms' | 'us';
-};
+} & CallCancel;
+
+export type CallCancel = Pick<QueryOptions, 'timeout' | 'signal' | 'cancel' | 'cancelTimeout'>;
 
 /** The results of `pool.batch`, in input order. With `metrics` on, `metrics` holds the batch's telemetry. */
 export type BatchResult = QueryResult<unknown>[] & { metrics?: BatchMetrics };
+
+/** A statement of `batch`, `pipeline` and `parallel` in object form: what `query(sql, params, options)` takes, in one
+ *  object. It runs as the lazy query of those arguments would, and costs no lazy query. */
+export interface BatchStatement {
+	sql: string;
+	params?: QueryParams;
+	/** As in query options; any mode but `'wire'`. */
+	mode?: 'array' | 'object' | 'buffer' | 'raw';
+	shape?: ShapeSpec | ShapeMapper;
+	paramTypes?: readonly ParamType[];
+	name?: string;
+	binary?: QueryOptions['binary'];
+	debug?: boolean;
+	metrics?: QueryOptions['metrics'];
+}
+
+/** A query that `batch`, `pipeline` and `parallel` take: a lazy query of any mode but `'wire'`, or a statement in
+ *  object form. */
+export type BatchQuery = LazyQuery<QueryResult<unknown>> | BatchStatement;
+
+/** The result of a `batch`, `pipeline` or `parallel` element: a lazy query's own, or an object's by its `mode` and
+ *  `shape`, as `query()` types them. drizzle-orm bundles a copy of these declarations, and a Pool of one copy is
+ *  identical to a Pool of the other only while nothing here reads `E` where a conditional narrowed it (an `infer`, or
+ *  `E['mode']` in a true branch, is the copy's own): the mode and shape are read in a false branch, and typed apart. */
+export type ElementResult<E> = E extends PromiseLike<unknown> ? Awaited<E>
+	: StatementResult<E[Extract<'mode', keyof E>], E[Extract<'shape', keyof E>]>;
+// `M`, `S`: the statement's `mode` and `shape`, `never` where it has none. Not distributive: a union of modes, or a mode
+// or shape that may be there or not, types its rows `unknown`, as `query()` does.
+type StatementResult<M, S> = [M] extends [never] ? ([S] extends [never] ? QueryResult<unknown[]>
+		: undefined extends S ? QueryResult<unknown>
+		: QueryResult<Record<string, unknown>>)
+	: [M] extends ['object'] ? QueryResult<Record<string, unknown>>
+	: [M] extends ['array'] ? QueryResult<unknown[]>
+	: [M] extends ['buffer'] ? QueryResult<(Buffer | null)[]>
+	: [M] extends ['raw'] ? QueryResult<Buffer>
+	: QueryResult<unknown>;
+/** The results of `batch(queries)`, each typed as its query's, in input order. */
+export type BatchResults<Q extends readonly unknown[]> = {
+	-readonly [K in keyof Q]: ElementResult<Q[K]>;
+};
+/** The outcomes of `pipeline(queries)` and `parallel(queries)`, each typed as its query's, in input order. */
+export type SettledResults<Q extends readonly unknown[]> = {
+	-readonly [K in keyof Q]: PromiseSettledResult<ElementResult<Q[K]>>;
+};
 
 /** Telemetry of one `pool.batch` call. It covers that call alone: the batch holds its connection the
  *  whole time, so nothing else's traffic is counted. */
@@ -363,7 +415,53 @@ export interface BatchMetrics {
  *  and the code that reads it must apply a default. */
 export interface ConnectionTypeConfig {
 	pooled: boolean;
+	/** `true`: the connection a `transaction()` callback is given (`TransactionConnection`). Its types leave out
+	 *  what needs a transaction of its own: `pipeline()`, transaction settings and batch options (a nested
+	 *  transaction or batch runs in a savepoint), `snapshot` and `atomic: false`. */
+	transaction?: boolean;
+	/** `true`: a connection to an in-process PGlite (`@drizzle-team/postgres/pglite`). Its types leave out what one
+	 *  in-process session can't do: `snapshot` (no second session to export one from), and COPY FROM STDIN
+	 *  (`copyFrom()`, `copyMany()`), as PGlite takes no COPY data over its wire protocol. */
+	inProcess?: boolean;
 }
+
+/** `Outside` on a connection, `Inside` on a transaction's (`TransactionConnection`): what a transaction's connection
+ *  can't take, which needs a transaction of its own, is `never` there. */
+export type OutsideTransaction<Config extends ConnectionTypeConfig, Outside, Inside = never> =
+	Config['transaction'] extends true ? Inside : Outside;
+
+/** `Server` on a connection to a server, `InProcess` on one to an in-process PGlite: what one in-process session
+ *  can't do is `never` there. */
+export type OnServer<Config extends Pick<ConnectionTypeConfig, 'inProcess'>, Server, InProcess = never> =
+	Config['inProcess'] extends true ? InProcess : Server;
+
+/** `snapshot` as a query of a connection of this kind takes it: a snapshot pins a transaction of its own, so a
+ *  transaction's connection takes none, and an in-process PGlite has no other session to export one from. */
+export type SnapshotOption<Config extends ConnectionTypeConfig> = OutsideTransaction<
+	Config,
+	OnServer<Config, Pick<QueryOptions, 'snapshot'>, {
+		/** PGlite runs one session: there is no other transaction to export a snapshot from. */
+		snapshot?: never;
+	}>,
+	{
+		/** A snapshot needs a fresh transaction: query outside the transaction. */
+		snapshot?: never;
+	}
+>;
+
+/** `TxOptions` as a connection of this kind takes them: no `snapshot` on an in-process PGlite. */
+export type TxSettings<Config extends Pick<ConnectionTypeConfig, 'inProcess'>> = OnServer<
+	Config,
+	TxOptions,
+	Exclude<TxOptions, { snapshot: string }>
+>;
+
+/** `BatchRunOptions` as a connection of this kind takes them: no `snapshot` on an in-process PGlite. */
+export type BatchSettings<Config extends Pick<ConnectionTypeConfig, 'inProcess'>> = OnServer<
+	Config,
+	BatchRunOptions,
+	Exclude<BatchRunOptions, { snapshot: string }>
+>;
 
 /** `timeout` and `signal` as a connection of this kind accepts them. */
 export type CancelOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> = Config['pooled'] extends false
@@ -372,8 +470,89 @@ export type CancelOptions<Config extends ConnectionTypeConfig = ConnectionTypeCo
 		timeout?: never;
 		/** Canceling a query needs a pooled connection. Create the connection with `createPool`. */
 		signal?: never;
+		/** Canceling a query needs a pooled connection. Create the connection with `createPool`. */
+		cancelTimeout?: never;
 	}
-	: Pick<QueryOptions, 'timeout' | 'signal'>;
+	: Pick<QueryOptions, 'timeout' | 'signal' | 'cancelTimeout'>;
+
+/** Call options `O` with `timeout`, `signal` and `cancel` as a connection of this kind takes them for a query. */
+export type CallCancelOptions<Config extends ConnectionTypeConfig, O = CallCancel> = Config['pooled'] extends false
+	? O extends unknown ? Omit<O, keyof CallCancel> & QueryCancelOptions<Config> : never
+	: O;
+
+/** `timeout`, `signal` and `cancel` as a query of a connection of this kind accepts them: a connection from `connect()`
+ *  cannot send a CancelRequest, so it takes `timeout` and `signal` only with `cancel: false`. */
+export type QueryCancelOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> = Config['pooled'] extends
+	false ? {
+		/** Canceling a query needs a pooled connection: create it with `createPool`, or pass `cancel: false`. */
+		timeout?: never;
+		/** Canceling a query needs a pooled connection: create it with `createPool`, or pass `cancel: false`. */
+		signal?: never;
+		cancel?: boolean;
+		/** Canceling a query needs a pooled connection: create it with `createPool`. */
+		cancelTimeout?: never;
+	} | (Pick<QueryOptions, 'timeout' | 'signal'> & { cancel: false; cancelTimeout?: never })
+	: Pick<QueryOptions, 'timeout' | 'signal' | 'cancel' | 'cancelTimeout'>;
+
+/** A query's params: values to encode, or pre-encoded Bind values. */
+export type QueryParams = readonly unknown[] | RawParams;
+
+/** What `query()` / `execute()` take after the SQL text, with options `O`: params then options, or the options alone,
+ *  which hold the params as `params`. */
+export type QueryArgs<O, P = QueryParams> = [params?: P, options?: O] | [options: O & { params?: P }];
+/** The same, with the options given: their `mode` or `shape` types the rows. */
+export type QueryArgsWith<O, P = QueryParams> = [params: P | undefined, options: O] | [options: O & { params?: P }];
+
+/** The options every result mode of `query()` / `execute()` takes. */
+type BaseQueryOptions<Config extends ConnectionTypeConfig> =
+	& Pick<QueryOptions, 'name' | 'paramTypes' | 'metrics' | 'trace'>
+	& SnapshotOption<Config>
+	& QueryCancelOptions<Config>;
+
+/** Options of a query with a declared `shape`, which types its rows as objects. */
+export type ShapeQueryOptions<K extends string, Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& { shape: ShapeOf<K> | ShapeEntries | ShapeMapper; mode?: 'object'; debug?: boolean };
+/** Options of a query whose rows are arrays (the default). A `shape` without a `mode` decodes rows to objects, so with
+ *  a shape the rows are arrays only by `mode: 'array'`. */
+export type ArrayQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& Pick<QueryOptions, 'binary' | 'debug'>
+	& ({ mode?: 'array'; shape?: undefined } | { mode: 'array'; shape?: ShapeSpec | ShapeMapper });
+/** Options of a query whose rows are objects. */
+export type ObjectQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& Pick<QueryOptions, 'shape' | 'binary' | 'debug'>
+	& { mode: 'object' };
+/** Options of a `'wire'` query: the statement's raw backend messages ({T,D,C,E,I}, framing intact) as contiguous runs.
+ *  Concatenate the entries for the byte stream; the entry count follows socket chunks, not rows. It resolves even
+ *  when the statement failed (the E frame is data): only connection-level failures reject. Nothing is decoded, so
+ *  it takes no `shape`, `binary` or `debug`. */
+export type WireQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& { mode: 'wire' };
+/** Options of a query whose rows are arrays of undecoded column bytes. */
+export type BufferQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& Pick<QueryOptions, 'binary' | 'debug'>
+	& { mode: 'buffer' };
+/** Options of a query whose rows are each row's undecoded DataRow bytes. */
+export type RawQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& Pick<QueryOptions, 'binary' | 'debug'>
+	& { mode: 'raw' };
+/** Options of a query whose `mode` is only known as `'array' | 'object'`: its rows are `unknown`. */
+export type DecodedQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& Pick<QueryOptions, 'shape' | 'binary' | 'debug'>
+	& { mode?: 'array' | 'object' };
+/** Options of a query whose `mode` is only known as a wider union, or as `ResultMode`. It takes no `shape` or `binary`,
+ *  which `'wire'` rejects. */
+export type AnyQueryOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& BaseQueryOptions<Config>
+	& Pick<QueryOptions, 'debug' | 'mode'>;
+/** The result of a query whose `mode` may be `'wire'`. */
+export type AnyQueryResult = QueryResult<unknown> | Uint8Array[];
 
 export interface QueryOptions {
 	/** Reuse a server-side prepared statement under this name (parse once, bind many). */
@@ -411,22 +590,31 @@ export interface QueryOptions {
 	/** Attach the resolved decode plan to the result as `.debug` — statement name, jit/interpreted, the
 	 *  generated JIT mapper source, and the per-column text/binary format we picked. For inspection/tuning. */
 	debug?: boolean;
-	/** Cancel the query (out-of-band CancelRequest) after this many milliseconds. Needs a pooled
-	 *  connection: one from `connect()` rejects it with code `CANCEL_NEEDS_POOL`. If the query ends
-	 *  before the request arrives, the request can stop the next pipelined query. That query fails with
-	 *  57014 and `isLateCancel: true`. */
+	/** Cancel the query (out-of-band CancelRequest) after this many milliseconds. On a pool the time runs from the
+	 *  call, the wait for a connection included. Needs a pooled connection: one from `connect()` rejects it with code
+	 *  `CANCEL_NEEDS_POOL`. A query not sent yet rejects at once. One already sent settles with the server's answer:
+	 *  it rejects with code `QUERY_TIMEOUT` if it was canceled (by this cancel, `statement_timeout` or
+	 *  `pg_cancel_backend()`: it didn't run), with its own error if it failed, and resolves if it ended first. If no
+	 *  answer comes within `cancelTimeout`, the connection closes and the query rejects as a lost connection: it may
+	 *  have run. If the query ends before the request arrives, the request can stop the next pipelined query. That
+	 *  query fails with 57014 and `isLateCancel: true`. */
 	timeout?: number;
-	/** Cancel the query when this AbortSignal fires. Needs a pooled connection, and a late cancel can
-	 *  stop the next pipelined query, as described for `timeout`. */
+	/** Cancel the query when this AbortSignal fires; on a pool, a query still waiting for a connection leaves the wait.
+	 *  Needs a pooled connection. It settles as described for `timeout`, rejecting with the signal's reason, and a
+	 *  late cancel can stop the next pipelined query. */
 	signal?: AbortSignal;
 	/** `false`: when `signal` or `timeout` fires, don't send a CancelRequest. A query not yet sent is removed and
 	 *  never runs; one already sent runs to the end on the server, and its result is dropped. The query then
-	 *  rejects with the abort reason at once. A CancelRequest stops whatever its backend runs, so `pool.query`
-	 *  gives a query that may send one a connection to itself; with `false` it can share a connection with other
-	 *  queries. Where the pool doesn't share connections, the query gets one to itself anyway, and is then
-	 *  canceled on the server as without this option. */
+	 *  rejects with the abort reason at once, so a rejected write may have run. A CancelRequest stops whatever its backend runs, so `pool.query`
+	 *  gives a query that may send one a connection to itself, sent only after the queries it runs for other callers
+	 *  end; with `false` it can share a connection with other queries. Where the pool doesn't share connections, the
+	 *  query gets one to itself anyway, and is then canceled on the server as without this option. */
 	cancel?: boolean;
-	/** Repropagate error to preserve link to original call stack */
+	/** The connection's `cancelTimeout`, for this query. */
+	cancelTimeout?: number;
+	/** Repropagate error to preserve link to original call stack. The link goes through the caller's `await` on
+	 *  the statement's promise: `await execute(...)` keeps it, while awaiting a lazy `query(...)` runs the statement
+	 *  from its `then`, which drops the caller. */
 	trace?: boolean;
 }
 
@@ -439,6 +627,12 @@ export interface StreamOptions extends Omit<QueryOptions, 'metrics' | 'debug' | 
 	/** Rows buffered before the socket is paused for backpressure (default 200). */
 	highWaterMark?: number;
 }
+/** `stream()`'s options on a connection typed by `Config`: a snapshot only outside a transaction, and `timeout` / `signal`
+ *  only where a CancelRequest can be sent. */
+export type ConnectionStreamOptions<Config extends ConnectionTypeConfig = ConnectionTypeConfig> =
+	& Omit<StreamOptions, 'snapshot'>
+	& SnapshotOption<Config>
+	& QueryCancelOptions<Config>;
 
 export interface PoolConfig extends ConnectConfig {
 	/** The most connections the pool opens (default 10). */
@@ -465,3 +659,22 @@ export interface PoolConfig extends ConnectConfig {
 	 *  backstop. Purely additive: it only ever rejects a call that was already a bug. */
 	txGuard?: boolean;
 }
+
+/** The result modes of an HTTP entry (`http`, `neon-http`, `aurora`): every mode but `'wire'`. */
+export type HttpResultMode = Exclude<ResultMode, 'wire'>;
+/** Options of an HTTP entry's query with a declared `shape`, over its request options `B`: rows are objects. */
+export type HttpShapeOptions<B, K extends string = string> =
+	& B
+	& { shape: ShapeOf<K> | ShapeEntries | ShapeMapper; mode?: 'object' };
+/** Options of an HTTP entry's query whose rows are arrays (the default). With a `shape`, only by `mode: 'array'`. */
+export type HttpArrayOptions<B> =
+	& B
+	& ({ mode?: 'array'; shape?: undefined } | { mode: 'array'; shape?: ShapeSpec | ShapeMapper });
+/** Options of an HTTP entry's query whose rows are objects. */
+export type HttpObjectOptions<B> = B & { mode: 'object'; shape?: ShapeSpec | ShapeMapper };
+/** Options of an HTTP entry's query whose rows are arrays of undecoded column bytes. */
+export type HttpBufferOptions<B> = B & { mode: 'buffer'; shape?: undefined };
+/** Options of an HTTP entry's query whose rows are each row's undecoded DataRow bytes. */
+export type HttpRawOptions<B> = B & { mode: 'raw'; shape?: undefined };
+/** Options of an HTTP entry's query whose `mode` is only known as a union: its rows are `unknown`. */
+export type HttpAnyOptions<B> = B & { mode?: HttpResultMode; shape?: ShapeSpec | ShapeMapper };

@@ -3,7 +3,7 @@
 // client's own API. Mode 'wire' against the real cluster produces EXACTLY the bytes the gateway would forward (that is
 // the whole protocol), so a stub fetch serving wire captures gives end-to-end tests over real backend frames.
 import { describe, expect, test } from 'bun:test';
-import { client, PgError } from '../../src/http.ts';
+import { client, type HttpConfig, PgError } from '../../src/http.ts';
 import { Parser } from '../../src/protocol.ts';
 import { runCommonTests } from '../common/index.ts';
 import { bunRunner } from '../helpers/bun-runner.ts';
@@ -12,7 +12,8 @@ import { httpDriver } from '../helpers/services.ts';
 import { dataRow, frame as wireFrame, rowDescription, type WireCol } from '../helpers/wire.ts';
 import { skipTests } from './skips/http.ts';
 
-runCommonTests(httpDriver(), {
+const driver = httpDriver();
+runCommonTests(driver, {
 	runner: bunRunner,
 	skipTests,
 	addTests: () => {
@@ -62,7 +63,7 @@ runCommonTests(httpDriver(), {
 				wireFrame('C', Buffer.concat([Buffer.from(tag, 'utf8'), Buffer.from([0])])),
 			]);
 		}
-		const httpStub = (body: Buffer, cfg: Partial<Parameters<typeof client>[0]> = {}) => {
+		const httpStub = (body: Buffer, cfg: Partial<HttpConfig> = {}) => {
 			const { fetchImpl, calls } = serve([body]);
 			return { db: client({ url: 'https://gw.example/query', fetch: fetchImpl, ...cfg }), calls };
 		};
@@ -96,14 +97,12 @@ runCommonTests(httpDriver(), {
 				const db = client({ url: 'https://gw.example/query', authToken: 'config', fetch: fetchImpl });
 				const stmt = [{ sql: 'select 1 as v' }];
 				await db.query('select 1 as v', [], { authToken: 'query' });
-				await db.query('select 1 as v', { authToken: async () => 'shifted' } as never); // options in place of params
 				await db.batch(stmt, { authToken: () => 'batch' }).catch(() => {});
 				await db.pipeline(stmt, { authToken: 'pipeline' });
 				await db.parallel(stmt, { authToken: 'parallel' });
 				await db.query('select 1 as v');
 				expect(calls.map((c) => c.headers['Authorization'])).toEqual([
 					'Bearer query',
-					'Bearer shifted',
 					'Bearer batch',
 					'Bearer pipeline',
 					'Bearer parallel',
@@ -254,13 +253,13 @@ runCommonTests(httpDriver(), {
 				async () => {
 					const db = client({ url: 'https://gw.example/query', fetch: serve([Buffer.alloc(0)]).fetchImpl });
 					expect(() => db['guard']('commit')).toThrow(/GATEWAY owns the transaction boundary/);
-					await expect(db.query('begin')).rejects.toThrow(/transaction control/);
+					await expect(db.execute('begin')).rejects.toThrow(/transaction control/);
 
 					const wrongCt = client({
 						url: 'https://gw.example/query',
 						fetch: serve([{ body: Buffer.from('{}'), ct: 'application/json' }]).fetchImpl,
 					});
-					await expect(wrongCt.query('select 1')).rejects.toThrow(/unexpected response content-type/);
+					await expect(wrongCt.execute('select 1')).rejects.toThrow(/unexpected response content-type/);
 
 					const authE = frame('E', Buffer.concat([Buffer.from('SFATAL\0C28000\0Mbad key\0'), Buffer.from([0])]));
 					const denied = client({
@@ -280,7 +279,7 @@ runCommonTests(httpDriver(), {
 					url: 'https://gw.example/query',
 					fetch: serve([Buffer.concat([await wireBody('select 1 as x'), z])]).fetchImpl,
 				});
-				await expect(db.query('select 1')).rejects.toThrow(/connection-level frame 'Z'/);
+				await expect(db.execute('select 1')).rejects.toThrow(/connection-level frame 'Z'/);
 			}, TEST_TIMEOUT);
 		});
 

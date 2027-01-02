@@ -91,6 +91,8 @@ export const makeAllTypesColumns = () => ({
 	smallint: smallint('smallint').notNull(),
 	smallserial: smallint('smallserial').notNull(),
 	text: text('text').notNull(),
+	textbom: text('textbom').notNull(),
+	textutf8: text('textutf8').notNull(),
 	time: time('time').notNull(),
 	timestamp: timestamp('timestamp', {
 		mode: 'date',
@@ -153,6 +155,8 @@ export type AllTypes = {
 	smallint: number;
 	smallserial: number;
 	text: string;
+	textbom: string;
+	textutf8: string;
 	time: string;
 	timestamp: Date;
 	timestampTz: Date;
@@ -192,6 +196,8 @@ export const allTypesData: AllTypes = {
 	smallint: 10,
 	smallserial: 15,
 	text: 'TEXT STRING',
+	textbom: '\uFEFFTEXT STRING',
+	textutf8: 'Zürich — 東京 🎉, inner \uFEFF BOM',
 	time: '13:59:28',
 	timestamp: new Date('2025-03-12 01:32:41.623'),
 	timestampTz: new Date('2025-03-12 01:32:41.623+00'),

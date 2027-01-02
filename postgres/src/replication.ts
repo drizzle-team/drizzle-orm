@@ -10,7 +10,7 @@
 import type { Duplex } from 'node:stream';
 import { md5Password, parseSaslMechanisms, peerCertDer, type Scram, scramForChannel } from './auth.ts';
 import { addBrand } from './brand.ts';
-import { getDefaultTransport, type NormalizedConfig, styleStartupParams, viaNeonProxy } from './connection.ts';
+import { type NormalizedConfig, styleStartupParams, viaNeonProxy } from './connection.ts';
 import {
 	buildDecoders,
 	type CellDecoder,
@@ -437,6 +437,7 @@ export class ReplicationConnection {
 			ssl: rc.ssl && rc.ssl !== 'disable' ? rc.ssl : false,
 			applicationName: rc.applicationName || 'postgres-replication',
 			connectTimeout: rc.connectTimeout ?? 30000,
+			cancelTimeout: 5000, // a replication connection sends no cancel
 			// startup-packet GUCs — e.g. '-c wal_sender_timeout=10s' bounds a stranded walsender when the
 			// consumer dies without end() (serverless eviction); NUL-checked here so it throws at construction
 			options: ((o) => {
@@ -477,10 +478,10 @@ export class ReplicationConnection {
 
 	async connect(): Promise<void> {
 		const own = this.cfg.transport;
-		const transport = this.cfg.socket ? null : own ? own.connect.bind(own) : getDefaultTransport();
+		const transport = this.cfg.socket ? null : own ? own.connect.bind(own) : null;
 		if (!this.cfg.socket && !transport) {
 			throw new Error(
-				'@drizzle/postgres: no transport — import Drizzle Postgres (node), or pass config.transport or config.socket',
+				'@drizzle/postgres: no transport — use replication() of @drizzle-team/postgres (or its /node, /cf or /deno entry), or pass config.transport or config.socket',
 			);
 		}
 		const ac = new AbortController();
@@ -614,7 +615,7 @@ export class ReplicationConnection {
 		this.disconnectFired = true;
 		for (const pl of this.cfg.plugins) {
 			try {
-				pl.onDisconnect?.({ error });
+				pl.onDisconnect?.({ error, host: this.cfg.host });
 			} catch { /* */ }
 		}
 	}
@@ -816,14 +817,14 @@ export class ReplicationConnection {
 		}
 	}
 
-	/** `START_REPLICATION`: an async stream of decoded {@link ReplicationEvent}s (proto v1 + messages).
-	 *  Tuple values decode via the driver's text decoder catalog (`config.types` honored).
-	 *  At-least-once: unacked events replay after a reconnect — dedupe by commit LSN. */
 	/** Whether the ACTIVE `start()` stream negotiated binary tuples (resolved `'auto'` included). */
 	get binaryTuples(): boolean {
 		return this.binaryMode;
 	}
 
+	/** `START_REPLICATION`: an async stream of decoded {@link ReplicationEvent}s (proto v1 + messages).
+	 *  Tuple values decode via the driver's text decoder catalog (`config.types` honored).
+	 *  At-least-once: unacked events replay after a reconnect — dedupe by commit LSN. */
 	async *start(opts: StartOptions): AsyncGenerator<ReplicationEvent> {
 		// Reserved before the first await, since a generator's body runs synchronously up to that
 		// point. The guard stays outside the try below — a rejected second caller must never reach the finally, or it'd release the first caller's reservation.

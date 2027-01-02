@@ -1,20 +1,29 @@
+import { ast } from 'open-grammar/postgres/query';
 import type { RenameResolverOf } from '../../migrations/convert';
 import { trimChar } from '../../utils';
 import { mockResolver } from '../../utils/mocks';
-import { deepStrictEqual } from '../../utils/node-assert/deep-strict-equal';
 import { diffStringArrays } from '../../utils/sequence-matcher';
-import { parse } from '../../utils/when-json-met-bigint';
-import { type Delta, delta, diff } from '../dialect';
-import { columnsOfCheck, dependencyReader } from '../grammar';
-import { entityDiffer, preserveEntityNames, sortCreateViews } from '../utils';
-import type { SchemaMetadata } from '../utils';
+import { type Delta, delta, diff, type FieldOf, type SameSql } from '../dialect';
+import { dependencyReader } from '../grammar';
+import { entityDiffer, type EntityKey, entityKey, preserveEntityNames, sortCreateViews } from '../utils';
 import { fromJson } from './convertor';
-import type { Column, DiffEntities, ForeignKey, Index, PostgresDDL, View } from './ddl';
+import type { Column, DiffEntities, ForeignKey, Index, PostgresDDL, PostgresEntities, View } from './ddl';
 import { createDDL, tablesFromDDL } from './ddl';
-import { defaults, defaultsCommutative, isSerialType } from './grammar';
+import {
+	columnsOfCheck,
+	defaults,
+	defaultsCommutative,
+	isSerialType,
+	namesOfText,
+	parseIndexExpressionsForPush,
+	typeTextOf,
+} from './grammar';
+import type { SqlParseWarning } from './parse-warnings';
 import { type NameStep, orderByFreedNames, relationName, renamesAndMoves } from './rename-order';
+import { isSameAst, type SqlParseError } from './sql-compare';
 import type { JsonAlterCheck, JsonAlterPrimaryKey, JsonRecreateIndex, JsonStatement } from './statements';
 import { prepareStatement } from './statements';
+import { queryComparer } from './view-changes';
 
 // Decides whether an index statement runs CONCURRENTLY. CONCURRENTLY can't run inside a transaction block, so
 // generate marks a migration with such a statement to run without one. A recreated index is one decision for its
@@ -33,19 +42,39 @@ const pkColumnsOf = (ddl: PostgresDDL) =>
 		ddl.pks.list().flatMap((pk) => pk.columns.map((name) => columnKey({ schema: pk.schema, table: pk.table, name }))),
 	);
 
+// The definition that parses the expression in a field of an entity.
+const expressionDefinitionOf = (field: FieldOf<PostgresEntities>) => {
+	switch (field) {
+		case 'default':
+			return ast.columnDefinition.parts.default.parts.expression;
+		case 'generated':
+			return ast.columnDefinition.parts.generated.parts.expression;
+		case 'columns':
+			return ast.indexElement.parts.expression;
+		case 'where':
+			return ast.createIndex.parts.where;
+		case 'value':
+			return ast.checkConstraint.parts.expression;
+		case 'using':
+			return ast.createPolicy.parts.using;
+		case 'withCheck':
+			return ast.createPolicy.parts.withCheck;
+		default:
+			throw new Error(`The field "${field}" holds no expression`);
+	}
+};
+
 export const ddlDiffDry = async (
 	ddlFrom: PostgresDDL,
 	ddlTo: PostgresDDL,
 	mode: 'default' | 'push',
-	$metadata?: SchemaMetadata,
-) => ddlDiff(ddlFrom, ddlTo, () => mockResolver(new Set()), mode, $metadata);
+) => ddlDiff(ddlFrom, ddlTo, () => mockResolver(new Set()), mode);
 
 export const ddlDiff = async (
 	ddl1: PostgresDDL,
 	ddl2: PostgresDDL,
 	resolverOf: RenameResolverOf,
 	mode: 'default' | 'push',
-	$metadata?: SchemaMetadata,
 	// Keeps the old name of a constraint whose generated name differs between the states, so no statement
 	// changes it. With false, the constraint is dropped and created with its new name.
 	keepGeneratedNames = true,
@@ -58,6 +87,7 @@ export const ddlDiff = async (
 	deltas: Delta[];
 	// The statements can't run inside a transaction
 	noTransaction: boolean;
+	warnings: SqlParseWarning[];
 }> => {
 	const ddl1Copy = createDDL();
 	for (const entity of ddl1.entities.list()) {
@@ -126,8 +156,65 @@ export const ddlDiff = async (
 		}
 	}
 
-	const all = diff.all(ddl1, ddl2);
+	const parseWarnings = new Map<string, SqlParseWarning>();
+	const parseErrorCollector = (
+		{ entityType, schema, table, name }: Pick<SqlParseWarning, 'entityType' | 'schema' | 'table' | 'name'>,
+		field: string,
+	) =>
+	(error: SqlParseError) => {
+		const key = JSON.stringify([entityType, schema, table, name, field, error.text]);
+		parseWarnings.set(key, { entityType, schema, table, name, field, ...error });
+	};
+
+	// Postgres gives an expression back in another form than the schema file has it: `a > 0` comes back as
+	// `(a > 0)`. So push compares the meaning, and generate compares strictly, because a person wrote both texts. The
+	// table, the types of its columns and its renamed columns give the meaning of a column name.
+	const compareViewQueries = queryComparer(ddl1, ddl2, mode === 'default');
+	const isSameSql: SameSql<PostgresEntities> = (kind, field, from, to, right, owner) => {
+		if (kind === 'query') {
+			const { entityType, schema, name } = right;
+			const result = compareViewQueries(
+				from,
+				to,
+				parseErrorCollector({ entityType, schema, table: null, name }, field),
+			);
+			// Push keeps a view if its query cannot be compared, because the database gives each query in its own form.
+			return mode === 'push' ? result !== false : result === true;
+		}
+		if (owner.isExpression === false) return false;
+		const { schema, table } = right;
+		return isSameAst(from, to, expressionDefinitionOf(field), {
+			isStrict: mode === 'default',
+			table,
+			columnTypes: Object.fromEntries(
+				ddl2.columns.list({ schema, table }).map((column) => [column.name, typeTextOf(column)]),
+			),
+			renamedColumns: Object.fromEntries(
+				columnRenames.filter((rename) => rename.to.schema === schema && rename.to.table === table)
+					.map((rename) => [rename.from.name, rename.to.name]),
+			),
+			...(right.entityType === 'columns' && { type: typeTextOf(right as Column) }),
+			onParseError: parseErrorCollector({ entityType: right.entityType, schema, table, name: right.name }, field),
+		});
+	};
 	const deltas: Delta[] = [...entities.renameDeltas, ...delta(ddl1, ddl2)];
+	// Push compares copies, so the statements keep the index columns that the schema gives.
+	const [left, right] = mode === 'push' ? [ddl1.clone(), ddl2.clone()] : [ddl1, ddl2];
+	if (mode === 'push') {
+		parseIndexExpressionsForPush(left);
+		parseIndexExpressionsForPush(right);
+		// Push ignores the operator class of an index column. The database state has no class for a column with the
+		// default class, but the schema can name that class.
+		for (const { schema, name, columns } of left.indexes.list()) {
+			const to = right.indexes.one({ schema, name })?.columns;
+			if (to?.length !== columns.length) continue;
+			left.indexes.update({
+				set: { columns: columns.map((column, idx) => ({ ...column, opclass: to[idx]!.opclass })) },
+				where: { schema, name },
+			});
+		}
+	}
+	const all = diff.all(left, right, undefined, isSameSql);
 	const alters = all.filter((it): it is Extract<typeof it, { $diffType: 'alter' }> => it.$diffType === 'alter');
 
 	const jsonStatements: JsonStatement[] = [];
@@ -171,7 +258,7 @@ export const ddlDiff = async (
 		};
 	};
 
-	const dependencies = dependencyReader(ddl2);
+	const dependencies = dependencyReader(ddl2, namesOfText);
 	const createIndex = (index: Index) =>
 		prepareStatement('create_index', { index, dependencies: dependencies.ofIndex(index) });
 
@@ -205,10 +292,7 @@ export const ddlDiff = async (
 
 	const jsonRecreateIndex: JsonRecreateIndex[] = [];
 	for (const idx of indexesAlters) {
-		const forWhere = !!idx.where && (idx.where.from !== null && idx.where.to !== null ? mode !== 'push' : true);
-		const forColumns = !!idx.columns && (idx.columns.from.length === idx.columns.to.length ? mode !== 'push' : true);
-
-		if (idx.isUnique || idx.method || idx.with || forColumns || forWhere) {
+		if (idx.isUnique || idx.method || idx.with || idx.columns || idx.where) {
 			const index = ddl2.indexes.one({ schema: idx.schema, table: idx.table, name: idx.name })!;
 
 			// when a column used by the index is being dropped, emit a plain drop_index instead of recreate
@@ -253,41 +337,18 @@ export const ddlDiff = async (
 	);
 
 	const columnAlters = alters.filter((it) => it.entityType === 'columns').filter((it) => {
-		if (
-			it.default
-			&& ((it.$left.type === 'json' && it.$right.type === 'json')
-				|| (it.$left.type === 'jsonb' && it.$right.type === 'jsonb'))
-		) {
-			if (it.default.from !== null && it.default.to !== null) {
-				const parsedLeft = parse(trimChar(it.default.from, "'"));
-				const parsedRight = parse(trimChar(it.default.to, "'"));
-
-				try {
-					deepStrictEqual(parsedLeft, parsedRight);
-					delete it.default;
-				} catch {}
-
-				// const left = stringify(parsedLeft);
-				// const right = stringify(parsedRight);
-
-				// if (left === right) {
-				// 	delete it.default;
-				// }
-			}
-		}
-
-		if (!it.type && it.default && defaultsCommutative(it.default, it.$right.type, it.$right.dimensions)) {
+		if (!it.type && it.default && defaultsCommutative(it.default, it.$right.type)) {
 			delete it.default;
 		}
 
 		// commutative types
 		if (it.type) {
-			if (
-				it.type.from === it.type.to.replace('numeric', 'decimal')
-				|| it.type.to === it.type.from.replace('numeric', 'decimal')
-			) {
-				delete it.type;
-			}
+			// A snapshot of an older format can store no schema for an enum, so the enum of the other state decides that both
+			// names need quotes. The dimensions have a change of their own.
+			const typeSchema = it.$left.typeSchema ?? it.$right.typeSchema;
+			const [from, to] = [it.type.from, it.type.to].map((type) => typeTextOf({ type, typeSchema, dimensions: 0 }));
+			const onParseError = parseErrorCollector(it.$right, 'type');
+			if (isSameAst(from, to, ast.columnDefinition.parts.type, { onParseError })) delete it.type;
 		}
 
 		// geometry
@@ -299,11 +360,6 @@ export const ddlDiff = async (
 			// undefined or 0 are defaults srids
 			if (typeof leftSrid === 'undefined' && rightSrid === '0') delete it.type;
 			if (typeof rightSrid === 'undefined' && leftSrid === '0') delete it.type;
-		}
-
-		// numeric(19) === numeric(19,0)
-		if (it.type && it.type.from.replace(',0)', ')') === it.type.to) {
-			delete it.type;
 		}
 
 		// Ignores a change of only `typeSchema` when one state has no schema, because a snapshot of an older
@@ -450,11 +506,6 @@ export const ddlDiff = async (
 			return;
 		}
 
-		// We should check on push only here since
-		// if check definition was updated because of dropping column - we need to create
-		// that check back and ignore other
-		if (mode === 'push') return;
-
 		jsonAlterCheckConstraints.push(prepareStatement('alter_check', {
 			diff: it,
 			newColumns: newColumns,
@@ -469,22 +520,13 @@ export const ddlDiff = async (
 	const jsonRenamePoliciesStatements = policyRenames.map((it) => prepareStatement('rename_policy', it));
 
 	const alteredPolicies = alters.filter((it) => it.entityType === 'policies').filter((it) => {
-		if (it.withCheck && it.withCheck.from && it.withCheck.to) {
-			if (it.withCheck.from === `(${it.withCheck.to})` || it.withCheck.to === `(${it.withCheck.from})`) {
-				delete it.withCheck;
-			}
-		}
 		return ddl1.policies.hasDiff(it);
 	});
 
 	// if I drop policy/ies, I should check if table only had this policy/ies and turn off
 	// for non explicit rls =
 
-	// using/withcheck in policy is a SQL expression which can be formatted by database in a different way,
-	// thus triggering recreations/alternations on push
-	const jsonAlterOrRecreatePoliciesStatements = alteredPolicies.filter((it) => {
-		return it.as || it.for || it.roles || !((it.using || it.withCheck) && mode === 'push');
-	}).map(
+	const jsonAlterOrRecreatePoliciesStatements = alteredPolicies.map(
 		(it) => {
 			const to = ddl2.policies.one({
 				schema: it.schema,
@@ -690,7 +732,36 @@ export const ddlDiff = async (
 	const createView = (view: View) => prepareStatement('create_view', { view, dependencies: dependencies.ofView(view) });
 	const createViews = createdViews.map(createView);
 
-	const jsonDropViews = deletedViews.map((it) => prepareStatement('drop_view', { view: it, cause: null }));
+	const viewKey = (it: { schema: string; name: string }) => entityKey(it.schema, it.name);
+	// The views that each view of a state reads, from the text of its definition.
+	const viewsReadIn = (ddl: PostgresDDL) => {
+		const reader = dependencyReader(ddl, namesOfText);
+		return new Map(ddl.views.list().map((it) => [viewKey(it), reader.ofView(it).views.map(viewKey)]));
+	};
+	const viewBeforeRenames = (it: { schema: string; name: string }) => {
+		const viewRename = renamedOrMovedViews.find((r) => r.to.schema === it.schema && r.to.name === it.name);
+		const viewSchema = viewRename ? viewRename.from.schema : it.schema;
+		const schemaRename = renamedSchemas.find((r) => r.to.name === viewSchema);
+		const schema = schemaRename ? schemaRename.from.name : viewSchema;
+		const name = viewRename ? viewRename.from.name : it.name;
+		const view = ddl1Copy.views.one({ schema, name });
+
+		if (!view) {
+			throw new Error(`
+				Missing view in original ddl:
+				${it.schema}:${it.name}
+				${schema}:${name}
+				`);
+		}
+		return view;
+	};
+	// The definitions of the previous state use the names from before the renames, so the names are read from the copy
+	// of this state. The keys have the new names, because the views are dropped after their renames.
+	const keysAfterRenames = new Map(ddl1.views.list().map((it) => [viewKey(viewBeforeRenames(it)), viewKey(it)]));
+	const keyAfterRenames = (key: EntityKey) => keysAfterRenames.get(key) ?? key;
+	const viewsReadBefore = new Map(
+		[...viewsReadIn(ddl1Copy)].map(([key, reads]) => [keyAfterRenames(key), reads.map(keyAfterRenames)]),
+	);
 
 	// The move uses the old `materialized`, because the view still has its old kind at the move. A view that
 	// changes its kind is dropped and created later.
@@ -709,10 +780,6 @@ export const ddlDiff = async (
 
 	const filteredViewAlters = alters.filter((it): it is DiffEntities['views'] => {
 		if (it.entityType !== 'views') return false;
-
-		if (it.definition && mode === 'push') {
-			delete it.definition;
-		}
 
 		// default access method
 		// from db -> heap,
@@ -733,13 +800,6 @@ export const ddlDiff = async (
 
 	const viewsAlters = filteredViewAlters.map((it) => ({ diff: it, view: it.$right }));
 
-	const jsonAlterViews = viewsAlters.filter((it) => !it.diff.definition && !it.diff.materialized).map((it) => {
-		return prepareStatement('alter_view', {
-			diff: it.diff,
-			view: it.view,
-		});
-	});
-
 	// Procedures have no rename resolver: a renamed procedure is dropped and created. A body-only change is a
 	// CREATE OR REPLACE. Postgres refuses CREATE OR REPLACE for a changed parameter list (and an IN type change
 	// would create an overload instead), so any other change drops the old signature and creates it again.
@@ -755,33 +815,50 @@ export const ddlDiff = async (
 		jsonCreateProcedures.push(prepareStatement('create_procedure', { procedure: it.$right }));
 	}
 
-	const jsonDropRecreatedViews: typeof jsonDropViews = [];
+	const dropDeletedViews = deletedViews.map((it) => prepareStatement('drop_view', { view: it, cause: null }));
+	const dropRecreatedViews: typeof dropDeletedViews = [];
+	const recreatedViews = new Set<EntityKey>();
 	// recreate views
 	viewsAlters.filter((it) => it.diff.definition || it.diff.materialized).forEach((entry) => {
 		const it = entry.view;
-		const viewRename = renamedOrMovedViews.find((r) => r.to.schema === it.schema && r.to.name === it.name);
-		const viewSchema = viewRename ? viewRename.from.schema : it.schema;
-		const schemaRename = renamedSchemas.find((r) => r.to.name === viewSchema);
-		const schema = schemaRename ? schemaRename.from.name : viewSchema;
-		const name = viewRename ? viewRename.from.name : it.name;
-		const from = ddl1Copy.views.one({ schema, name });
-
-		if (!from) {
-			throw new Error(`
-				Missing view in original ddl:
-				${it.schema}:${it.name}
-				${schema}:${name}
-				`);
-		}
-
-		jsonDropRecreatedViews.push(prepareStatement('drop_view', { view: entry.diff.$left, cause: from }));
+		dropRecreatedViews.push(prepareStatement('drop_view', { view: entry.diff.$left, cause: viewBeforeRenames(it) }));
 		createViews.push(createView(it));
+		recreatedViews.add(viewKey(it));
 	});
 
-	const columnsToRecreate = columnAlters.filter((it) => it.generated && it.generated.to !== null).filter((it) => {
-		// if push and definition changed
-		return !(it.generated?.to && it.generated.from && mode === 'push');
-	});
+	// Postgres refuses to drop a view that another view reads. So a view that reads a recreated view, directly or
+	// through other views, is dropped before it and created again after it. The loop also visits the views that it adds.
+	for (const key of recreatedViews) {
+		for (const view of ddl2.views.list()) {
+			const reader = viewKey(view);
+			if (recreatedViews.has(reader) || !viewsReadBefore.get(reader)?.includes(key)) continue;
+			dropRecreatedViews.push(prepareStatement('drop_view', { view, cause: view }));
+			createViews.push(createView(view));
+			recreatedViews.add(reader);
+		}
+	}
+	// CREATE VIEW already has the new options of a recreated view.
+	const jsonAlterViews = viewsAlters.filter((it) => !recreatedViews.has(viewKey(it.view))).map((it) =>
+		prepareStatement('alter_view', it)
+	);
+
+	// A deleted view that a recreated view reads can be dropped only after the recreated view.
+	const readByRecreatedViews = new Set(recreatedViews);
+	for (const key of readByRecreatedViews) {
+		for (const read of viewsReadBefore.get(key) ?? []) readByRecreatedViews.add(read);
+	}
+	const isReadByRecreatedView = (it: { view: View }) => readByRecreatedViews.has(viewKey(it.view));
+	// A view is dropped before the views that it reads, which is the reverse of the order of creation. The first reverse
+	// keeps the order of the views that do not read each other.
+	const inDropOrder = (drops: typeof dropDeletedViews) =>
+		sortCreateViews([...drops].reverse(), viewsReadBefore).reverse();
+	const jsonDropViews = inDropOrder(dropDeletedViews.filter((it) => !isReadByRecreatedView(it)));
+	const jsonDropRecreatedViews = inDropOrder([
+		...dropRecreatedViews,
+		...dropDeletedViews.filter(isReadByRecreatedView),
+	]);
+
+	const columnsToRecreate = columnAlters.filter((it) => it.generated && it.generated.to !== null);
 
 	const isSameFk = (a: ForeignKey, b: ForeignKey) => a.schema === b.schema && a.table === b.table && a.name === b.name;
 	// Collects the foreign keys that must be dropped and created again with the recreated columns. A key can
@@ -846,7 +923,7 @@ export const ddlDiff = async (
 
 	const freesName = (schema: string, name: string) => ({ frees: [relationName(schema, name)], takes: [] });
 	for (const it of jsonDropTables) nameSteps.set(it, freesName(it.table.schema, it.table.name));
-	for (const it of jsonDropViews) nameSteps.set(it, freesName(it.view.schema, it.view.name));
+	for (const it of dropDeletedViews) nameSteps.set(it, freesName(it.view.schema, it.view.name));
 	for (const it of dropSequences) nameSteps.set(it, freesName(it.sequence.schema, it.sequence.name));
 	for (const it of jsonDropIndexes) nameSteps.set(it, freesName(it.index.schema, it.index.name));
 	for (const it of jsonDropColumnsStatemets) {
@@ -944,7 +1021,7 @@ export const ddlDiff = async (
 
 	// Topological sort
 	// dependent views must be created after their dependencies, otherwise the migration breaks
-	jsonStatements.push(...sortCreateViews(createViews, $metadata?.viewDependencies));
+	jsonStatements.push(...sortCreateViews(createViews, viewsReadIn(ddl2)));
 
 	// After every table and view: a body is only parsed at CREATE, but reads them when the procedure runs.
 	jsonStatements.push(...jsonCreateProcedures);
@@ -991,5 +1068,6 @@ export const ddlDiff = async (
 		groupedStatements: groupedStatements,
 		deltas,
 		noTransaction,
+		warnings: [...parseWarnings.values()],
 	};
 };

@@ -55,6 +55,10 @@ async function writeManifest() {
 		...rest,
 	};
 
+	// The ORM's modules have no side effects; the copy of Drizzle Postgres keeps those it declares (importing
+	// `buffer-polyfill` installs it), so a bundler doesn't drop them
+	pkg.sideEffects = (postgres.sideEffects as string[]).map((file) => file.replace('./', './postgres/client/'));
+
 	await fs.writeFile('dist.new/package.json', JSON.stringify(pkg, null, 2));
 }
 

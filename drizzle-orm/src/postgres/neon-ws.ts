@@ -65,3 +65,4 @@ export namespace drizzle {
 }
 
 export * from '#postgres/neon-ws';
+export { PostgresDatabase } from './driver-core.ts';

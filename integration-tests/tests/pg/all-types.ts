@@ -136,6 +136,8 @@ export const makeAllTypesColumns = (en: ReturnType<typeof pgEnum<string, ['enVal
 		smallint: smallint('smallint').notNull(),
 		smallserial: smallserial('smallserial').notNull(),
 		text: text('text').notNull(),
+		textbom: text('textbom').notNull(),
+		textutf8: text('textutf8').notNull(),
 		time: time('time').notNull(),
 		timestamp: timestamp('timestamp', {
 			mode: 'date',
@@ -206,6 +208,7 @@ export const makeAllTypesColumns = (en: ReturnType<typeof pgEnum<string, ['enVal
 		arrreal: real('arrreal').array().notNull(),
 		arrsmallint: smallint('arrsmallint').array().notNull(),
 		arrtext: text('arrtext').array().notNull(),
+		arrtextbom: text('arrtextbom').array().notNull(),
 		arrtime: time('arrtime').array().notNull(),
 		arrtimestamp: timestamp('arrtimestamp', {
 			mode: 'date',
@@ -277,6 +280,8 @@ export type AllTypes = {
 	smallint: number;
 	smallserial: number;
 	text: string;
+	textbom: string;
+	textutf8: string;
 	time: string;
 	timestamp: Date;
 	timestampTz: Date;
@@ -319,6 +324,7 @@ export type AllTypes = {
 	arrreal: number[];
 	arrsmallint: number[];
 	arrtext: string[];
+	arrtextbom: string[];
 	arrtime: string[];
 	arrtimestamp: Date[];
 	arrtimestampTz: Date[];
@@ -367,6 +373,8 @@ export const allTypesData: AllTypes = {
 	smallint: 10,
 	smallserial: 15,
 	text: 'TEXT STRING',
+	textbom: '\uFEFFTEXT STRING',
+	textutf8: 'Zürich — 東京 🎉, inner \uFEFF BOM',
 	time: '13:59:28',
 	timestamp: new Date('2025-03-12 01:32:41.623'),
 	timestampTz: new Date('2025-03-12 01:32:41.623+00'),
@@ -412,6 +420,7 @@ export const allTypesData: AllTypes = {
 	arrreal: [1.048596, -2.5],
 	arrsmallint: [10, -20],
 	arrtext: ['TEXT STRING', 'with, comma and "quote" and \\ backslash'],
+	arrtextbom: ['\uFEFFTEXT STRING', 'Zürich — 東京 🎉, inner \uFEFF BOM'],
 	arrtime: ['13:59:28', '00:00:00'],
 	arrtimestamp: [new Date('2025-03-12 01:32:41.623'), new Date('1990-01-01 00:00:00.000')],
 	arrtimestampTz: [new Date('2025-03-12 01:32:41.623+00'), new Date('1990-01-01 00:00:00.000+00')],

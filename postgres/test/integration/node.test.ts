@@ -18,13 +18,26 @@ import type { CodegenCol } from '../../src/decode.ts';
 import { encodeParam, quoteIdent, quoteLiteral } from '../../src/encode.ts';
 import { geometry } from '../../src/geometry.ts';
 import * as entry from '../../src/index.ts';
-import { connect, Connection, createPool, defineType, PgError, type PoolConfig, replication } from '../../src/index.ts';
+import {
+	connect,
+	Connection,
+	ConnectTimeoutError,
+	createPool,
+	defineType,
+	isConnectFailed,
+	isConnectionLost,
+	PgError,
+	type PoolConfig,
+	replication,
+	rollbackError,
+} from '../../src/index.ts';
 import { W } from '../../src/protocol.ts';
 import type { Suite } from '../common/context.ts';
 import { runCommonTests } from '../common/index.ts';
 import { bunRunner } from '../helpers/bun-runner.ts';
 import { LOCAL_CONFIG, REMOTE, SERVER_CA_PATH, TEST_CONFIG, TEST_TIMEOUT, VARIANT } from '../helpers/db.ts';
 import { DECODE_CASES, DECODE_SQL } from '../helpers/decode-options-cases.ts';
+import { dropProxy } from '../helpers/drop-proxy.ts';
 
 const url = REMOTE
 	? TEST_CONFIG.url
@@ -493,17 +506,33 @@ function nodeTests(suite: Suite): void {
 		// The socket of the native cluster (test/setup-pg.sh); a server in Docker (compose/postgres.yml) has none.
 		const UNIX_SOCKET = `/tmp/postgres_sock/.s.PGSQL.${TEST_CONFIG.port}`;
 
-		// The first query outlives its timeout and ends normally before the delayed cancel arrives. Without
-		// protection, the cancel lands on whatever runs next on that backend and fails it with 57014.
+		// The first query outlives its timeout and ends normally before the delayed cancel arrives, so it resolves.
+		// Without protection, the cancel lands on whatever runs next on that backend and fails it with 57014.
 		describe('a cancel request that arrives after its query finished', () => {
 			test('the next query on the same connection succeeds', async () => {
 				const proxy = await delayCancelProxy(400);
 				const c = await testPooledConnect({ host: '127.0.0.1', port: proxy.port });
 				try {
-					const err = await caught(() => c.query('select pg_sleep(0.2)', [], { timeout: 50 }));
-					expect((err as { code?: string }).code).toBe('QUERY_TIMEOUT');
+					expect(cell(await c.query('select pg_sleep(0.2), 1', [], { timeout: 50 }), 1)).toBe(1);
 					const r = await c.query('select pg_sleep(0.5), 1');
 					expect(cell(r, 1)).toBe(1);
+				} finally {
+					await c.end();
+					await proxy.close();
+				}
+			}, 10000);
+
+			test('a batch that committed before its cancel arrived resolves, and its writes stay', async () => {
+				const proxy = await delayCancelProxy(400);
+				const c = await testPooledConnect({ host: '127.0.0.1', port: proxy.port });
+				try {
+					await c.query('create temp table late_batch (n int)');
+					const [, slept] = await c.batch([
+						c.query('insert into late_batch values (1)'),
+						c.query('select pg_sleep(0.2), 1'),
+					], { timeout: 50 });
+					expect(cell(slept, 1)).toBe(1);
+					expect((await c.query('select n from late_batch')).rows).toEqual([[1]]);
 				} finally {
 					await c.end();
 					await proxy.close();
@@ -514,7 +543,7 @@ function nodeTests(suite: Suite): void {
 				const proxy = await delayCancelProxy(400);
 				const pool = testPool({ host: '127.0.0.1', port: proxy.port, max: 1 });
 				try {
-					await caught(() => pool.query('select pg_sleep(0.2)', [], { timeout: 50 }));
+					await pool.query('select pg_sleep(0.2)', [], { timeout: 50 });
 					const r = await pool.query('select pg_sleep(0.5), 1');
 					expect(cell(r, 1)).toBe(1);
 				} finally {
@@ -529,7 +558,7 @@ function nodeTests(suite: Suite): void {
 					const proxy = await delayCancelProxy(null);
 					const c = await testPooledConnect({ host: '127.0.0.1', port: proxy.port, connectTimeout: 500 });
 					try {
-						await caught(() => c.query('select pg_sleep(0.2)', [], { timeout: 50 }));
+						await c.query('select pg_sleep(0.2)', [], { timeout: 50 });
 						const err = await caught(() => c.query('select 1'));
 						expect((err as PgError).code).not.toBe('57014');
 						expect(c.state).toBe('closed');
@@ -546,7 +575,7 @@ function nodeTests(suite: Suite): void {
 				const pool = testPool({ host: '127.0.0.1', port: proxy.port, max: 1, connectTimeout: 500 });
 				try {
 					const first = await pool.query('select pg_backend_pid()');
-					await caught(() => pool.query('select pg_sleep(0.2)', [], { timeout: 50 }));
+					await pool.query('select pg_sleep(0.2)', [], { timeout: 50 });
 					const r = await pool.query('select pg_backend_pid()');
 					expect(cell(r, 0)).not.toBe(cell(first, 0));
 				} finally {
@@ -555,14 +584,58 @@ function nodeTests(suite: Suite): void {
 				}
 			}, 10000);
 
+			test('`cancelTimeout` bounds the wait for the answer to a cancel, and a call takes its own', async () => {
+				const proxy = await delayCancelProxy(null);
+				const pool = testPool({ host: '127.0.0.1', port: proxy.port, max: 1, cancelTimeout: 300 });
+				try {
+					const waited = async (call: () => PromiseLike<unknown>) => {
+						const t0 = performance.now();
+						expect(isConnectionLost(await caught(call))).toBe(true);
+						return performance.now() - t0;
+					};
+					const ofPool = await waited(() => pool.query('select pg_sleep(3)', [], { timeout: 50 }));
+					expect(ofPool).toBeGreaterThanOrEqual(300);
+					expect(ofPool).toBeLessThan(1000);
+					const ofQuery = await waited(() =>
+						pool.query('select pg_sleep(3)', [], { timeout: 50, cancelTimeout: 1200 })
+					);
+					expect(ofQuery).toBeGreaterThanOrEqual(1200);
+					expect(ofQuery).toBeLessThan(2500);
+					const ofBatch = await waited(() =>
+						pool.batch([pool.query('select 1'), pool.query('select pg_sleep(3)')], {
+							timeout: 50,
+							cancelTimeout: 1200,
+						})
+					);
+					expect(ofBatch).toBeGreaterThanOrEqual(1200);
+					expect(ofBatch).toBeLessThan(2500);
+				} finally {
+					await pool.end();
+					await proxy.close();
+				}
+			}, 15000);
+
+			test('a `cancelTimeout` that is not a timer length throws', async () => {
+				expect(() => testPool({ cancelTimeout: 0 })).toThrow(/cancelTimeout/);
+				const pool = testPool({});
+				try {
+					for (const cancelTimeout of [-1, 2 ** 31, Number.NaN]) {
+						const err = await caught(() => pool.query('select 1', [], { timeout: 1000, cancelTimeout }));
+						expect((err as Error).message).toMatch(/cancelTimeout/);
+					}
+				} finally {
+					await pool.end();
+				}
+			});
+
 			test('a late cancel that stops a pipelined query marks its error and keeps the connection', async () => {
 				const proxy = await delayCancelProxy(400);
 				const c = await testPooledConnect({ host: '127.0.0.1', port: proxy.port });
 				try {
 					const pid = c.backendKey!.pid;
-					const first = caught(() => c.query('select pg_sleep(0.2)', [], { timeout: 50 }));
+					const first = c.execute('select pg_sleep(0.2), 1', [], { timeout: 50 });
 					const second = caught(() => c.query('select pg_sleep(0.5), 1'));
-					expect(((await first) as { code?: string }).code).toBe('QUERY_TIMEOUT');
+					expect(cell(await first, 1)).toBe(1);
 					const err = (await second) as PgError;
 					expect(err.code).toBe('57014');
 					expect(err.isLateCancel).toBe(true);
@@ -1159,6 +1232,142 @@ function nodeTests(suite: Suite): void {
 			} finally {
 				await pool.end();
 			}
+		});
+	});
+
+	// https://github.com/drizzle-team/drizzle-orm/issues/6709
+	suite.describe('node: connect failures and failed rollbacks', () => {
+		// What a failed connect and a failed ROLLBACK look like to the caller: a connect failure is marked, so it can be
+		// told from a query that failed on its connection, and a failed ROLLBACK goes with the error that caused it.
+		const { caught, describe, expect, test, testConnect, testPool } = suite;
+
+		describe('connect failures', () => {
+			test('a refused connect is marked as a connect failure', async () => {
+				const err = await caught(() => testConnect({ host: '127.0.0.1', port: 59999, connectTimeout: 3000 }));
+				expect((err as { code?: string }).code).toBe('ECONNREFUSED');
+				expect(isConnectFailed(err)).toBe(true);
+				expect(isConnectionLost(err)).toBe(false);
+			});
+
+			test("a connect timeout is a ConnectTimeoutError with the code 'ETIMEDOUT', marked as a connect failure", async () => {
+				const sockets = new Set<net.Socket>();
+				const silent = net.createServer((s) => sockets.add(s.on('error', () => {})));
+				await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r));
+				try {
+					const port = (silent.address() as net.AddressInfo).port;
+					const err = await caught(() => testConnect({ host: '127.0.0.1', port, connectTimeout: 300 }));
+					expect(err).toBeInstanceOf(ConnectTimeoutError);
+					expect(err).toMatchObject({ code: 'ETIMEDOUT', timeout: 300, message: 'connect timeout after 300ms' });
+					expect(isConnectFailed(err)).toBe(true);
+				} finally {
+					for (const s of sockets) s.destroy();
+					await new Promise<void>((r) => silent.close(() => r()));
+				}
+			});
+
+			test('a login the server rejects is a PgError marked as a connect failure', async () => {
+				const err = await caught(() => testConnect({ password: 'wrong' }));
+				expect(err).toBeInstanceOf(PgError);
+				expect((err as PgError).code).toBe('28P01');
+				expect(isConnectFailed(err)).toBe(true);
+			});
+
+			test('a pool query is a connect failure with reconnect off, and when the pool gives up waiting', async () => {
+				const off = createPool({ host: '127.0.0.1', port: 59999, reconnect: false });
+				const waiting = createPool({ host: '127.0.0.1', port: 59999, reconnect: { acquireTimeoutMs: 300 } });
+				try {
+					const refused = await caught(() => off.query('select 1'));
+					expect((refused as { code?: string }).code).toBe('ECONNREFUSED');
+					expect(isConnectFailed(refused)).toBe(true);
+					const gaveUp = await caught(() => waiting.query('select 1'));
+					expect((gaveUp as Error).message).toMatch(/waiting for the database to recover/);
+					expect(isConnectFailed(gaveUp)).toBe(true);
+				} finally {
+					await off.end();
+					await waiting.end();
+				}
+			});
+
+			test('a query that fails on its connection is no connect failure', async () => {
+				const pool = testPool();
+				try {
+					expect(isConnectFailed(await caught(() => pool.query('select 1 / 0')))).toBe(false);
+				} finally {
+					await pool.end();
+				}
+			});
+		});
+
+		describe('failed rollbacks', () => {
+			test("a ROLLBACK that fails leaves the callback's error thrown, with the ROLLBACK's error attached", async () => {
+				const proxy = await dropProxy(/rollback/i);
+				const pool = testPool({ host: '127.0.0.1', port: proxy.port, reconnect: false });
+				try {
+					const boom = new Error('boom');
+					const err = await caught(() =>
+						pool.transaction(async (tx) => {
+							await tx.query('select 1');
+							throw boom;
+						})
+					);
+					expect(err).toBe(boom);
+					expect(proxy.dropped).toBe(1);
+					expect(isConnectionLost(rollbackError(boom))).toBe(true);
+					// the connection is dropped, and the pool serves the next query on a new one
+					expect((await pool.query('select 7')).rows).toEqual([[7]]);
+				} finally {
+					await pool.end();
+					await proxy.close();
+				}
+			});
+
+			test("a ROLLBACK TO SAVEPOINT that fails goes with the nested callback's error", async () => {
+				const proxy = await dropProxy(/rollback to savepoint/i);
+				const pool = testPool({ host: '127.0.0.1', port: proxy.port, reconnect: false });
+				try {
+					const inner = new Error('inner');
+					await caught(() =>
+						pool.transaction(async (tx) => {
+							expect(await caught(() => tx.transaction(async () => Promise.reject(inner)))).toBe(inner);
+						})
+					);
+					expect(proxy.dropped).toBe(1);
+					expect(isConnectionLost(rollbackError(inner))).toBe(true);
+				} finally {
+					await pool.end();
+					await proxy.close();
+				}
+			});
+
+			test('a ROLLBACK that succeeds attaches nothing', async () => {
+				const pool = testPool();
+				try {
+					const boom = new Error('boom');
+					expect(await caught(() => pool.transaction(async () => Promise.reject(boom)))).toBe(boom);
+					expect(rollbackError(boom)).toBeUndefined();
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test('a ROLLBACK on a connection that was already lost attaches nothing: it can only fail', async () => {
+				const pool = testPool({ reconnect: false });
+				const killer = testPool();
+				try {
+					const err = await caught(() =>
+						pool.transaction(async (tx) => {
+							const pid = ((await tx.query('select pg_backend_pid()')).rows[0] as unknown as number[])[0];
+							await killer.query('select pg_terminate_backend($1)', [pid]);
+							await tx.query('select pg_sleep(1)');
+						})
+					);
+					expect(isConnectionLost(err)).toBe(true);
+					expect(rollbackError(err)).toBeUndefined();
+				} finally {
+					await pool.end();
+					await killer.end();
+				}
+			});
 		});
 	});
 

@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
+import * as Reactivity from 'effect/reactivity/Reactivity';
 import * as Redacted from 'effect/Redacted';
 import { PrismaPg } from '../../src/compat/prisma7.ts';
 import { createPool as prisma8Pool } from '../../src/compat/prisma8.ts';
@@ -20,6 +21,7 @@ import { parseConnectionString, resolveUrl, targetOf } from '../../src/url.ts';
 
 const URL_ = 'postgres://app:secret@db.example.test:6543/appdb';
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6713
 describe("connectionString: node-postgres' name for url", () => {
 	test('resolves to the same settings as `url`', () => {
 		const { connectionString: _, ...viaAlias } = resolveUrl({ connectionString: URL_ });
@@ -60,10 +62,12 @@ describe("connectionString: node-postgres' name for url", () => {
 		expect(() => new Pool(toPoolConfig({ url: conn, connectionString: conn }))).toThrow(
 			/`url` and `connectionString` name the same setting/,
 		);
-		const exit = await Effect.runPromiseExit(EffectNeonHttp.make({ url: conn, connectionString: conn }));
+		const exit = await Effect.runPromiseExit(
+			EffectNeonHttp.make({ url: conn, connectionString: conn }).pipe(Effect.provide(Reactivity.layer)),
+		);
 		expect(Exit.isFailure(exit)).toBe(true);
 		expect(String(Exit.isFailure(exit) && Cause.squash(exit.cause))).toMatch(/name the same setting/);
-		await Effect.runPromise(EffectNeonHttp.make({ connectionString: conn }));
+		await Effect.runPromise(EffectNeonHttp.make({ connectionString: conn }).pipe(Effect.provide(Reactivity.layer)));
 	});
 });
 
@@ -130,6 +134,7 @@ describe('neon-http: the connection string Neon gets', () => {
 		return { endpoint, connString: headers?.get('Neon-Connection-String') };
 	}
 
+	// https://github.com/drizzle-team/drizzle-orm/issues/6713
 	test('connectionString is read as url', async () => {
 		expect(await sent({ connectionString: URL_ })).toEqual(await sent({ url: URL_ }));
 		expect((await sent({ connectionString: URL_ })).endpoint).toBe('https://api.example.test/sql');

@@ -25,7 +25,6 @@ import {
 import { DrizzlePostgresHttpClient } from 'drizzle-orm/postgres/client/effect/http';
 import * as PostgresHttpDrizzle from 'drizzle-orm/postgres/effect/http';
 import { migrate } from 'drizzle-orm/postgres/effect/http/migrator';
-import * as PostgresNeonHttpDrizzle from 'drizzle-orm/postgres/effect/neon-http';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
@@ -33,6 +32,8 @@ import * as Layer from 'effect/Layer';
 import * as Predicate from 'effect/Predicate';
 import * as Result from 'effect/Result';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { DrizzlePostgresHttpClient as DrizzlePostgresHttpClientRc6 } from 'ormRc6/postgres/client/effect/http';
+import { HttpClient as HttpClientRc6 } from 'ormRc6/postgres/client/http';
 import * as PostgresHttpDrizzleRc6 from 'ormRc6/postgres/effect/http';
 import { migrate as migrateOrmRc6 } from 'ormRc6/postgres/effect/http/migrator';
 import { Client as PgPeerClient } from 'pg';
@@ -69,22 +70,24 @@ const databaseUrl = () => {
 	return url.toString();
 };
 
-/** A gateway client for the suite's database: the gateway takes the database from the connection string header */
-const gatewayClient = (config: { temporal?: 'string' } = {}): HttpClient => {
+/** The gateway client settings for the suite's database: the gateway takes it from the connection string header */
+const gatewayConfig = () => {
 	const connectionString = databaseUrl();
-	return createHttpClient({
+	return {
 		url: process.env['PG_HTTP_GATEWAY_URL']!,
-		...config,
 		fetch: ((input: any, init: any) => {
 			const headers = new Headers(init?.headers);
 			headers.set('Neon-Connection-String', connectionString);
 			return fetch(input, { ...init, headers });
-		}) as any,
-	});
+		}) as typeof fetch,
+	};
 };
 
-const clientLayer = (client: HttpClient) =>
-	Layer.succeed(DrizzlePostgresHttpClient.DrizzlePostgresHttpClient, DrizzlePostgresHttpClient.fromClient(client));
+/** A gateway client for the suite's database */
+const gatewayClient = (config: { temporal?: 'string' } = {}): HttpClient =>
+	createHttpClient({ ...gatewayConfig(), ...config });
+
+const clientLayer = (client: HttpClient) => DrizzlePostgresHttpClient.layerFromClient(client);
 
 const usersTable = pgTable('users', {
 	id: serial('id').primaryKey(),
@@ -650,16 +653,6 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 				expect(yield* db.select({ name: usersTable.name }).from(usersTable)).toEqual([{ name: 'Survivor' }]);
 			}));
 
-		it.effect('the Neon database rejects a gateway client', () =>
-			Effect.gen(function*() {
-				const exit = yield* Effect.exit(PostgresNeonHttpDrizzle.makeWithDefaults());
-
-				assert(Exit.isFailure(exit));
-				expect(String(exit.cause)).toContain(
-					'`drizzle-orm/postgres/effect/neon-http` needs a Neon HTTP `DrizzlePostgresHttpClient`, but got a gateway one',
-				);
-			}));
-
 		// ---- migrator ----
 
 		it.effect('migrator : default migration strategy', () =>
@@ -773,7 +766,7 @@ runCommonEffectPgTests<DBTag | DrizzlePostgresHttpClient.DrizzlePostgresHttpClie
 	},
 });
 
-/** The suite's database, with the client rc.6's driver looks up */
+/** The suite's database */
 const MigratorLive = Layer.merge(
 	ClientLive,
 	Layer.effect(CommonDB, PostgresHttpDrizzle.makeWithDefaults({ relations: commonRelations })).pipe(
@@ -781,11 +774,18 @@ const MigratorLive = Layer.merge(
 	),
 );
 
-// drizzle-orm 0.45 has no `postgres/effect/http`. rc.6 runs on the gateway client of `ClientLive`
+// drizzle-orm 0.45 has no `postgres/effect/http`. rc.6 runs on its own service over its own gateway client: it had one
+// HTTP service for the gateway and Neon, under the key the gateway's has now
 effectMigratorTests(MigratorLive, {
 	migrate,
 	migrateV1: (config) =>
-		PostgresHttpDrizzleRc6.makeWithDefaults().pipe(Effect.flatMap((db) => migrateOrmRc6(db, config))),
+		PostgresHttpDrizzleRc6.makeWithDefaults().pipe(
+			Effect.provideService(
+				DrizzlePostgresHttpClientRc6.DrizzlePostgresHttpClient,
+				DrizzlePostgresHttpClientRc6.fromClient(new HttpClientRc6(gatewayConfig())),
+			),
+			Effect.flatMap((db) => migrateOrmRc6(db, config)),
+		),
 });
 
 for (
@@ -806,10 +806,10 @@ for (
 	describe(label, () => {
 		const result = { rows: [], fields: [], rowCount: 0, command: 'SELECT' };
 		const client = {
-			kind: 'gateway' as const,
 			query: vi.fn((..._args: unknown[]) => Effect.succeed(result)),
 			batch: vi.fn((..._args: unknown[]) => Effect.succeed([])),
 			pipeline: vi.fn((..._args: unknown[]) => Effect.succeed([])),
+			parallel: vi.fn((..._args: unknown[]) => Effect.succeed([])),
 		};
 		const database = PostgresHttpDrizzle.makeWithDefaults({ relations }).pipe(
 			Effect.provideService(

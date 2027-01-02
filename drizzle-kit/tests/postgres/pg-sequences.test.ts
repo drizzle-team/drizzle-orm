@@ -468,6 +468,7 @@ test('Add basic sequences', async () => {
 	expect(pst).toStrictEqual(st0);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6509
 test('move a sequence with a new name when the old name is in use in the new schema', async () => {
 	const folder = pgSchema('folder');
 	const from = {
@@ -495,6 +496,7 @@ test('move a sequence with a new name when the old name is in use in the new sch
 	expect(pst).toStrictEqual(st0);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6509
 test('move a sequence with a new name when a new table in the new schema takes its old name', async () => {
 	const folder = pgSchema('folder');
 	const from = {

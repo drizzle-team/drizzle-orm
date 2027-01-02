@@ -269,11 +269,11 @@ describe('compat-kysely', () => {
 			const pool = createPool({ url, decode: VARIANT, ...extra });
 			expect([pool.pool.behindPooler, pool.pool.prepare]).toEqual([true, wantNamed]);
 			const names: Array<string | undefined> = [];
-			const query = pool.pool.query.bind(pool.pool);
-			pool.pool.query = ((sql: string, params: unknown[], opts?: { name?: string }) => {
+			const execute = pool.pool.execute.bind(pool.pool);
+			pool.pool.execute = ((sql: string, params: unknown[], opts?: { name?: string }) => {
 				names.push(opts?.name);
-				return query(sql, params, opts as never);
-			}) as typeof pool.pool.query;
+				return execute(sql, params, opts as never);
+			}) as typeof pool.pool.execute;
 			const k = new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
 			try {
 				await k.selectFrom(T).select('name').where('id', '=', 1).execute();
@@ -855,11 +855,11 @@ describe("compat-prisma8 under Prisma 8's driver", () => {
 		const pool = createPrismaPool({ ...TEST_CONFIG, decode: VARIANT, max: 2 });
 		const d = await driverOn(pool);
 		let setConfig = 0;
-		const query = pool.pool.query.bind(pool.pool);
-		pool.pool.query = ((sql: string, ...rest: never[]) => {
+		const execute = pool.pool.execute.bind(pool.pool);
+		pool.pool.execute = ((sql: string, params?: never, options?: never) => {
 			if (sql.includes('set_config(')) setConfig++;
-			return query(sql, ...rest);
-		}) as typeof pool.pool.query;
+			return execute(sql, params, options);
+		}) as typeof pool.pool.execute;
 		try {
 			for (let i = 0; i < 50; i++) await rows(d, 'select $1::int4 v', [i]); // one statement at a time: one lease
 			expect(setConfig).toBe(1);

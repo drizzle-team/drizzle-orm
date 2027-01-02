@@ -45,8 +45,7 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
 	}
 
 	/**
-	 * Runs multiple queries at once in a transaction, as the async driver's `batch` does: one round trip on one pooled
-	 * connection
+	 * Runs multiple queries at once in a transaction, in one round trip
 	 *
 	 * A failing query fails the batch with its `EffectDrizzleQueryError` and rolls back the entire batch. An error of
 	 * no query - a failed connection, the snapshot import, a deferred constraint at COMMIT - fails it with an `SqlError`
@@ -65,6 +64,9 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
 	 * ```
 	 *
 	 * With `metrics` on, the response also carries the driver's telemetry for the batch as `response.metrics`.
+	 *
+	 * Inside a transaction it runs on the transaction's connection, as `tx.batch` does: in a savepoint, which takes no
+	 * `options` (passing any is a defect)
 	 */
 	batch<U extends EffectPostgresBatchItem, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -85,10 +87,9 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
 	}
 
 	/**
-	 * Pipelines queries back-to-back on a single pooled connection, without a transaction, as the async driver's
-	 * `pipeline` does
+	 * Pipelines queries back-to-back on a single pooled connection, without a transaction
 	 *
-	 * Never fails because of a failing query: one Result per query, in input order. A failing query does not stop or
+	 * Never fails because of a failing query: one `Result` per query, in input order. A failing query does not stop or
 	 * roll back the others. Fails with an `SqlError` when there is no connection to run them on
 	 *
 	 * Takes the same items as `batch`:
@@ -103,6 +104,9 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
 	 * ]);
 	 * // each is a `Result`: `Result.isSuccess(alice) ? alice.success : alice.failure`
 	 * ```
+	 *
+	 * Not available in transactions: there is no `tx.pipeline`, and `db.pipeline` dies inside one, as a transaction's
+	 * queries can't commit on their own
 	 */
 	pipeline<U extends EffectPostgresBatchItem, T extends Readonly<[U, ...U[]]>>(
 		batch: T,
@@ -113,9 +117,8 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
 	/**
 	 * Runs queries concurrently, fanned out across pooled connections, without a transaction
 	 *
-	 * Never fails because of a failing query: each gives its own `Result`
-	 *
-	 * Failing query does not stop or roll back the others
+	 * Never fails because of a failing query: one `Result` per query, in input order. A failing query does not stop or
+	 * roll back the others
 	 *
 	 * Takes the same items as `batch`:
 	 *
@@ -129,6 +132,9 @@ export class EffectPostgresDatabase<TRelations extends AnyRelations = EmptyRelat
 	 * ]);
 	 * // each is a `Result`: `Result.isSuccess(alice) ? alice.success : alice.failure`
 	 * ```
+	 *
+	 * Not available in transactions: there is no `tx.parallel`, and `db.parallel` dies inside one, as a transaction has
+	 * a single connection
 	 */
 	parallel<U extends EffectPostgresBatchItem, T extends Readonly<[U, ...U[]]>>(
 		batch: T,

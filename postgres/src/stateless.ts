@@ -1,10 +1,110 @@
 import { addBrand } from './brand.ts';
 import { buildDecoders, type CodegenCol, type DecodeDefaults, withDecodeDefaults } from './decode.ts';
+import { isLazyQuery, type LazyQuery } from './lazy-query.ts';
 import { type RowMapper, RowMappers, type ShapePlan } from './mapper.ts';
 import { checkShapeWidth } from './shape-compat.ts';
 import type { ShapeMapper } from './shape.ts';
 import { mergeUnknownCols, type ShapeSpec, shapeTextCols } from './spec.ts';
-import type { DecodeConfig, Decoder } from './types.ts';
+import type { ParamType } from './spec.ts';
+import type { DecodeConfig, Decoder, HttpResultMode, ResultMode } from './types.ts';
+
+/** A statement of an HTTP entry's `batch`, `pipeline`, `parallel` (and `neon-http`'s `transaction`) in object form:
+ *  what `query(sql, params, options)` takes, in one object. */
+/** The host and port of an HTTP endpoint, the port from the scheme when the URL has none. Throws on a URL that isn't
+ *  http(s), as no request could reach it. */
+export function endpointServer(url: string, setting: string): { host: string; port: number } {
+	let parsed: URL | undefined;
+	try {
+		parsed = new URL(url);
+	} catch { /* not a URL */ }
+	if (parsed?.protocol !== 'http:' && parsed?.protocol !== 'https:') {
+		throw new TypeError(
+			`${setting} must be an http(s) URL (received: ${JSON.stringify(parsed?.protocol ?? 'not a URL')})`,
+		);
+	}
+	return { host: parsed.hostname, port: Number(parsed.port) || (parsed.protocol === 'http:' ? 80 : 443) };
+}
+
+export interface HttpStatement {
+	sql: string;
+	params?: readonly unknown[];
+	/** Declared parameter types, as in query options. */
+	paramTypes?: readonly ParamType[];
+	/** As in query options. */
+	mode?: HttpResultMode;
+	shape?: ShapeSpec | ShapeMapper;
+}
+
+/** What a set request reads of a lazy query's options. */
+interface LazyStatementOptions {
+	paramTypes?: readonly ParamType[];
+	mode?: ResultMode;
+	shape?: ShapeSpec | ShapeMapper;
+	timeout?: number;
+	signal?: AbortSignal;
+	authToken?: unknown;
+}
+
+/** The statements of a set sent in one request (`batch`, `pipeline`, `transaction`): objects as they are, a lazy
+ *  query's from its arguments. A lazy query's request settings would be lost in the call's request, so they throw. */
+export function setStatements(
+	queries: readonly (HttpStatement | LazyQuery<unknown, object>)[],
+	entry: string,
+	method: string,
+): readonly HttpStatement[] {
+	const out: HttpStatement[] = new Array(queries.length);
+	for (let i = 0; i < queries.length; i++) {
+		const q = queries[i]!;
+		if (!isLazyQuery(q)) {
+			out[i] = q as HttpStatement;
+			continue;
+		}
+		const { sql, params, options } = q.toSQL() as {
+			sql: string;
+			params: readonly unknown[];
+			options: LazyStatementOptions;
+		};
+		if (options.timeout != null || options.signal !== undefined || options.authToken !== undefined) {
+			throw new Error(
+				`${entry}: query ${i} of ${method}() sets timeout, signal or authToken, which apply to the whole request: pass them to ${method}(queries, options)`,
+			);
+		}
+		out[i] = {
+			sql,
+			params,
+			paramTypes: options.paramTypes,
+			mode: options.mode as HttpResultMode,
+			shape: options.shape,
+		};
+	}
+	return out;
+}
+
+/** Settles each lazy query of `queries` with its result in `results`, as a lazy query passed to a wire entry's batch
+ *  is: awaited after the call, it gives that result, and doesn't run again. */
+export function adoptResults<T>(
+	queries: readonly object[],
+	results: Promise<readonly T[]>,
+	pick: (result: T) => unknown = (r) => r,
+): void {
+	for (let i = 0; i < queries.length; i++) {
+		const q = queries[i]!;
+		if (isLazyQuery(q)) q.adopt(results.then((rs) => pick(rs[i]!)));
+	}
+}
+
+/** Runs `prepare` for each statement of a set before anything is sent: one that fails names its index, as one that
+ *  fails on the server does (`failedQueryIndex`), and as the wire entries' batch reports it. */
+export function prepareEach<S, T>(statements: readonly S[], prepare: (statement: S) => T): T[] {
+	return statements.map((s, i) => {
+		try {
+			return prepare(s);
+		} catch (e) {
+			if (e !== null && typeof e === 'object') (e as { failedQueryIndex?: number }).failedQueryIndex = i;
+			throw e;
+		}
+	});
+}
 
 // SAVEPOINT / RELEASE / ROLLBACK TO and SET TRANSACTION are not listed: they are legit inside a transaction these
 // clients run, and outside one the server rejects them itself. Best-effort lexical check: a leading comment evades it.
@@ -14,35 +114,6 @@ const TX_SQL = /^\s*(begin|start\s+transaction|commit|end|rollback(?!\s+to\b)|ab
 export function transactionKeyword(sql: string): string | undefined {
 	const m = TX_SQL.exec(sql);
 	return m ? m[1]!.toUpperCase() : undefined;
-}
-
-/** Runs a request (`run`: the fetch and the reading of its body) under a per-query `timeout` combined with the
- *  caller's `signal`. The expiry aborts with the wire driver's error, tagged QUERY_TIMEOUT, so callers can tell it from
- *  their own abort. Once the request settles, the timer is cleared and the listener on the caller's signal removed, as
- *  the wire driver does: a pending timer keeps the process alive until it fires, and a listener left on a long-lived
- *  signal keeps every request's controller with it. Not AbortSignal.any (Node 20.3+; the package supports Node 18),
- *  nor AbortSignal.timeout (its DOMException TimeoutError isn't the wire driver's error). */
-export async function withTimeout<T>(
-	o: { timeout?: number; signal?: AbortSignal },
-	run: (signal: AbortSignal | undefined) => Promise<T>,
-): Promise<T> {
-	if (o.timeout == null) return run(o.signal);
-	const ac = new AbortController();
-	const sig = o.signal;
-	const onAbort = () => ac.abort(sig!.reason);
-	if (sig?.aborted) ac.abort(sig.reason);
-	else sig?.addEventListener('abort', onAbort, { once: true });
-	const timeout = o.timeout;
-	const timer = setTimeout(
-		() => ac.abort(Object.assign(new Error(`query timed out after ${timeout}ms`), { code: 'QUERY_TIMEOUT' })),
-		timeout,
-	);
-	try {
-		return await run(ac.signal);
-	} finally {
-		clearTimeout(timer);
-		sig?.removeEventListener('abort', onAbort);
-	}
 }
 
 /** A result's row mapper (null in buffer/raw mode) and column names */

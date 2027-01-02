@@ -1,10 +1,11 @@
-import { index, integer, pgEnum, pgTable, text, varchar } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { check, index, integer, pgEnum, pgTable, text, varchar } from 'drizzle-orm/pg-core';
 import { readFileSync } from 'fs';
 import { normalizeDDL } from 'src/dialects/ddl-canonical';
 import { type PostgresSchemaState, validateSnapshot } from 'src/dialects/postgres/snapshot';
 import { latestVersion } from 'src/dialects/postgres/versions';
 import { generateDrizzleJson, generateMigration, reconstruct, up } from 'src/ext/api-postgres';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { ORIGIN } from '../other/check-fixtures';
 import {
 	columnRow,
@@ -86,6 +87,36 @@ test('generateMigration gives the up and the down SQL for a state that was saved
 
 	expect((await generateMigration(before, after)).sqlStatements).toStrictEqual(addEmail);
 	expect((await generateMigration(after, before)).sqlStatements).toStrictEqual(dropEmail);
+});
+
+test('generateMigration returns a text that does not parse in `parseWarnings` and prints nothing', async () => {
+	const withCheck = (condition: string) => ({
+		users: pgTable('users', { id: integer() }, () => [check('id_check', sql.raw(condition))]),
+	});
+	const before = await generateDrizzleJson(withCheck('id > 1'));
+	const log = vi.spyOn(console, 'log');
+
+	const { sqlStatements, parseWarnings } = await generateMigration(
+		before,
+		await generateDrizzleJson(withCheck('(id > 2')),
+	);
+
+	expect(sqlStatements).toStrictEqual([
+		'ALTER TABLE "users" DROP CONSTRAINT "id_check", ADD CONSTRAINT "id_check" CHECK ((id > 2);',
+	]);
+	expect(parseWarnings).toStrictEqual([{
+		entityType: 'checks',
+		schema: 'public',
+		table: 'users',
+		name: 'id_check',
+		field: 'value',
+		text: '(id > 2',
+		message: 'syntax error at end of input',
+		offset: 7,
+	}]);
+	expect((await generateMigration(before, before)).parseWarnings).toStrictEqual([]);
+	expect(log).not.toHaveBeenCalled();
+	log.mockRestore();
 });
 
 test('generateMigration ignores the id, the parents and the type of its arguments', async () => {

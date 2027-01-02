@@ -814,7 +814,7 @@ test('push: the indexes of a dropped column and of a dropped table take no hint'
 	await returnPGlite(client);
 });
 
-test('an index with a changed where: generate takes a recreate hint, while push keeps the index and takes none', async () => {
+test('an index with a changed where takes a recreate hint in generate and in push', async () => {
 	const from = {
 		users: pgTable('users', { id: integer(), email: varchar() }, (t) => [
 			index('users_email_idx').on(t.email).where(sql`email is not null`),
@@ -850,7 +850,7 @@ test('an index with a changed where: generate takes a recreate hint, while push 
 			{ table: '__drizzle_migrations', schema: 'drizzle' },
 			new HintsHandler(),
 		));
-	expect(pushed).toStrictEqual({ status: 'no_changes', dialect: 'postgresql' });
+	expect(pushed).toStrictEqual(generated);
 
 	await returnPGlite(client);
 });
@@ -1412,7 +1412,7 @@ describe('diff and push', () => {
 		expect(noTransaction).toBe(true);
 	});
 
-	test('recreate index for a changed where: CONCURRENTLY in generate, while push keeps the index', async () => {
+	test('recreate index for a changed where: CONCURRENTLY in generate and in push', async () => {
 		const from = {
 			users: pgTable('users', { id: integer(), email: varchar() }, (t) => [
 				index().on(t.email).where(sql`email is not null`),
@@ -1434,11 +1434,11 @@ describe('diff and push', () => {
 			'DROP INDEX CONCURRENTLY "users_email_index";',
 			`CREATE INDEX CONCURRENTLY "users_email_index" ON "users" ("email") WHERE email <> '';`,
 		]);
-		expect(pst).toStrictEqual([]);
+		expect(pst).toStrictEqual(st);
 		expect(noTransaction).toBe(true);
 	});
 
-	test('recreate index for changed columns: CONCURRENTLY in generate, while push keeps the index', async () => {
+	test('recreate index for changed columns: CONCURRENTLY in generate and in push', async () => {
 		const from = {
 			users: pgTable('users', { id: integer(), email: varchar(), name: varchar() }, (t) => [
 				index('users_name_index').on(t.email),
@@ -1460,7 +1460,7 @@ describe('diff and push', () => {
 			'DROP INDEX CONCURRENTLY "users_name_index";',
 			'CREATE INDEX CONCURRENTLY "users_name_index" ON "users" ("name");',
 		]);
-		expect(pst).toStrictEqual([]);
+		expect(pst).toStrictEqual(st);
 		expect(noTransaction).toBe(true);
 	});
 

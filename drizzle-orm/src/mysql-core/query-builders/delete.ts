@@ -124,7 +124,7 @@ export class MySqlDeleteBase<
 	protected config: MySqlDeleteConfig;
 
 	constructor(
-		private table: TTable,
+		table: TTable,
 		protected session: MySqlSession,
 		protected dialect: MySqlDialect,
 		withList?: Subquery[],

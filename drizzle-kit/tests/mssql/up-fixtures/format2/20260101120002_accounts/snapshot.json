@@ -1,0 +1,208 @@
+{
+  "version": "2",
+  "dialect": "mssql",
+  "id": "ff8a94da-b928-44bb-aed3-7962ad39f955",
+  "prevIds": [
+    "f91c5f66-8a8e-46b0-a258-b9a0c8c3e73f"
+  ],
+  "ddl": [
+    {
+      "name": "archive",
+      "entityType": "schemas"
+    },
+    {
+      "schema": "dbo",
+      "name": "posts",
+      "entityType": "tables"
+    },
+    {
+      "schema": "dbo",
+      "name": "accounts",
+      "entityType": "tables"
+    },
+    {
+      "schema": "dbo",
+      "table": "posts",
+      "name": "id",
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": {
+        "seed": 1,
+        "increment": 1
+      },
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "posts",
+      "name": "authorId",
+      "type": "int",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "posts",
+      "name": "rank",
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "posts",
+      "name": "body",
+      "type": "text",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "id",
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "code",
+      "type": "int",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "full_name",
+      "type": "text",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "age",
+      "type": "int",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "posts",
+      "name": "posts_pk",
+      "nameExplicit": true,
+      "columns": [
+        "id"
+      ],
+      "entityType": "pks"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "users_pkey",
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "entityType": "pks"
+    },
+    {
+      "schema": "dbo",
+      "table": "posts",
+      "name": "posts_authorId_users_id_fk",
+      "columns": [
+        "authorId"
+      ],
+      "nameExplicit": false,
+      "schemaTo": "dbo",
+      "tableTo": "accounts",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "users_age_idx",
+      "columns": [
+        {
+          "value": "age",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "entityType": "indexes"
+    },
+    {
+      "schema": "dbo",
+      "table": "posts",
+      "name": "posts_rank_key",
+      "nameExplicit": true,
+      "columns": [
+        "rank"
+      ],
+      "entityType": "uniques"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "users_code_key",
+      "nameExplicit": false,
+      "columns": [
+        "code"
+      ],
+      "entityType": "uniques"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "users_age_check",
+      "value": "[accounts].[age] > 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "dbo",
+      "table": "accounts",
+      "name": "users_name_default",
+      "column": "full_name",
+      "nameExplicit": false,
+      "default": "('anonymous')",
+      "entityType": "defaults"
+    },
+    {
+      "schema": "dbo",
+      "name": "active_users",
+      "definition": "select 1 as [id]",
+      "encryption": false,
+      "schemaBinding": false,
+      "viewMetadata": false,
+      "checkOption": false,
+      "entityType": "views"
+    }
+  ],
+  "renames": [
+    "dbo.users->dbo.accounts",
+    "dbo.accounts.name->dbo.accounts.full_name"
+  ]
+}

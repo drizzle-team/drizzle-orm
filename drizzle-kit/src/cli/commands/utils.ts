@@ -101,7 +101,6 @@ export type CheckConfig = {
 	out: string;
 	dialect: Dialect;
 	schema?: string | string[];
-	ignoreConflicts: boolean | undefined;
 };
 
 type AnySchemaSource = { load(): Promise<unknown> };
@@ -116,7 +115,6 @@ export type GenerateConfig<S extends AnySchemaSource = AnySchemaSource> = {
 	custom: boolean;
 	bundle: boolean;
 	driver?: Driver;
-	ignoreConflicts?: boolean;
 	fixConflicts?: boolean;
 	explain: boolean;
 	hints: HintsHandler;
@@ -139,7 +137,6 @@ export const prepareGenerateConfig = async (
 		name?: string;
 		dialect?: Dialect;
 		driver?: Driver;
-		ignoreConflicts?: boolean;
 		fixConflicts?: boolean;
 		explain?: boolean;
 		// `string` arrives only from the CLI `--hints` flag; the SDK passes a raw `Hint[]`.
@@ -180,7 +177,6 @@ export const prepareGenerateConfig = async (
 		out: out || 'drizzle',
 		bundle: driver === 'expo' || driver === 'durable-sqlite',
 		driver,
-		ignoreConflicts: options.ignoreConflicts !== undefined && options.ignoreConflicts,
 		fixConflicts: options.fixConflicts !== undefined && options.fixConflicts,
 		explain: options.explain ?? false,
 		hints,

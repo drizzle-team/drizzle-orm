@@ -1,0 +1,62 @@
+{
+  "version": "2",
+  "dialect": "mssql",
+  "id": "f6fd1d6e-eb1f-483e-a65a-bff3f814a112",
+  "prevIds": [
+    "aeff32ba-b15b-4181-bc2a-aac01a42ccef",
+    "7de9f2b8-ca38-4e36-8c79-b00a31a008c5"
+  ],
+  "ddl": [
+    {
+      "schema": "dbo",
+      "name": "likes",
+      "entityType": "tables"
+    },
+    {
+      "schema": "dbo",
+      "name": "users",
+      "entityType": "tables"
+    },
+    {
+      "schema": "dbo",
+      "table": "likes",
+      "name": "value",
+      "type": "int",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "id",
+      "type": "int",
+      "notNull": true,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "name",
+      "type": "text",
+      "notNull": false,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "dbo",
+      "table": "users",
+      "name": "users_pkey",
+      "nameExplicit": false,
+      "columns": [
+        "id"
+      ],
+      "entityType": "pks"
+    }
+  ],
+  "renames": []
+}

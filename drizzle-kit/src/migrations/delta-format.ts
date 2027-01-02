@@ -5,7 +5,7 @@
 import type { Footprint } from '../commutativity/engine';
 import { type Def, type Delta, parseEntityKey, type Row } from '../dialects/dialect';
 import type { ConcurrentlyResolver } from '../dialects/postgres/diff';
-import type { SchemaSource } from '../dialects/postgres/drizzle';
+import type { SqlParseWarning } from '../dialects/postgres/parse-warnings';
 import { array, validator } from '../dialects/simpleValidator';
 import type { SchemaMetadata } from '../dialects/utils';
 import type { Dialect } from '../utils/schemaValidator';
@@ -49,11 +49,15 @@ type Grouped<TStatement> = { jsonStatement: TStatement; sqlStatements: string[] 
 export type DeltaFormat<TState extends State = any, TStatement = any> = {
 	dialect: Dialect;
 	// The `dialect` and the `version` fields of a snapshot.
-	snapshotDialect: 'postgres' | 'cockroach';
+	snapshotDialect: 'postgres' | 'cockroach' | 'mysql' | 'sqlite' | 'mssql';
 	version: string;
+	// The schema that the rename prompts leave out of a name. It is `public` when it is not set.
+	defaultSchema?: 'dbo';
 	fromEntities: (entities: Row[]) => TState;
 	validate: (snapshot: object) => ValidationResult;
 	footprintsOf: (grouped: Grouped<TStatement>) => Footprint[];
+	// Gives an error text for each statement of the diff that generate must refuse. `to` is the new state.
+	statementErrors?: (statements: TStatement[], to: TState) => string[];
 	// Runs the diff of the dialect. `keepGeneratedNames` and `concurrentlyResolver` are the options of the same name
 	// of a diff that has them. `noTransaction` is true when the statements can't run inside a transaction.
 	diff: (
@@ -67,12 +71,17 @@ export type DeltaFormat<TState extends State = any, TStatement = any> = {
 		statements: TStatement[];
 		deltas: Delta[];
 		noTransaction?: boolean;
+		// What the user must know about the SQL, for example that a table is recreated.
+		warnings?: string[];
+		// The texts that the parser cannot read, for the JSON output. `warnings` has them as text.
+		parseWarnings?: SqlParseWarning[];
 	}>;
 	// Converts the schema files to a state, with the errors and the warnings as text. A dialect that reads
-	// `schemaSource` loads it in place of the files. Cockroach ignores `schemaSource`, because the config holds the
-	// postgres source for it. `ddl` is null when `stage` failed.
-	loadSchema: (filenames: string[], schemaSource?: SchemaSource) => Promise<
-		{ stage: string; ddl: TState | null; metadata: SchemaMetadata; errors: string[]; warnings: string[] }
+	// `schemaSource` loads it in place of the files. The config holds the sqlite source for sqlite and turso, and
+	// the postgres source for every other dialect, so cockroach, mysql and mssql ignore `schemaSource`. `ddl` is null when
+	// `stage` failed.
+	loadSchema: (filenames: string[], schemaSource?: { load(): Promise<any> }) => Promise<
+		{ stage: string; ddl: TState | null; metadata?: SchemaMetadata; errors: string[]; warnings: string[] }
 	>;
 	// The conversion of the last format that stores the full state in `ddl`.
 	up: {

@@ -361,28 +361,77 @@ runCommonEffectPgTests({
 				]);
 			}));
 
-		it.effect('parallel inside a transaction runs on the transaction', () =>
+		// https://github.com/drizzle-team/drizzle-orm/issues/6709
+		it.effect('batch inside a transaction runs in a savepoint: a failure rolls back only the batch', () =>
 			Effect.gen(function*() {
 				const db = yield* PostgresDrizzle.makeWithDefaults();
 				yield* createBulkUsers(db);
 
-				const rolledBack = yield* Effect.result(db.transaction((tx) =>
+				yield* db.transaction((tx) =>
 					Effect.gen(function*() {
 						yield* tx.insert(bulkUsers).values({ id: 1, name: 'John' });
-						const [rows, inserted] = yield* db.parallel([
-							db.select({ id: bulkUsers.id }).from(bulkUsers),
-							db.insert(bulkUsers).values({ id: 2, name: 'Jane' }).returning({ id: bulkUsers.id }),
+						const [inserted, selected] = yield* tx.batch([
+							tx.insert(bulkUsers).values({ id: 2, name: 'Jane' }).returning({ id: bulkUsers.id }),
+							tx.select({ id: bulkUsers.id }).from(bulkUsers).orderBy(bulkUsers.id),
 						]);
-						// sees the transaction's uncommitted row
-						expect(rows).toStrictEqual(Result.succeed([{ id: 1 }]));
-						expect(inserted).toStrictEqual(Result.succeed([{ id: 2 }]));
-						return yield* tx.rollback();
-					})
-				));
-				assert(Result.isFailure(rolledBack));
+						expectTypeOf(selected).toEqualTypeOf<{ id: number }[]>();
+						expect(inserted).toStrictEqual([{ id: 2 }]);
+						expect(selected).toStrictEqual([{ id: 1 }, { id: 2 }]);
 
-				// rolled back with the transaction
-				expect(yield* db.select({ id: bulkUsers.id }).from(bulkUsers)).toStrictEqual([]);
+						// db.batch runs on the transaction too
+						const failing = db.insert(bulkUsers).values({ id: 1, name: 'Duplicate' });
+						const error = yield* Effect.flip(db.batch([
+							db.insert(bulkUsers).values({ id: 3, name: 'Doomed' }),
+							failing,
+							// runs in the aborted savepoint and fails too - must not be the one reported
+							db.select().from(bulkUsers),
+						]));
+						assert(Predicate.isTagged(error, 'EffectDrizzleQueryError'));
+						expect(error.query).toBe(failing.toSQL().sql);
+
+						// the transaction goes on
+						yield* tx.insert(bulkUsers).values({ id: 4, name: 'After' });
+					})
+				);
+				expect(yield* db.select({ id: bulkUsers.id }).from(bulkUsers).orderBy(bulkUsers.id)).toStrictEqual([
+					{ id: 1 },
+					{ id: 2 },
+					{ id: 4 },
+				]);
+			}));
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/6709
+		it.effect('batch inside a transaction takes no options', () =>
+			Effect.gen(function*() {
+				const db = yield* PostgresDrizzle.makeWithDefaults();
+				yield* createBulkUsers(db);
+
+				const exit = yield* Effect.exit(
+					db.transaction(() => db.batch([db.select().from(bulkUsers)], { isolation: 'serializable' })),
+				);
+				assert(Exit.isFailure(exit));
+				expect(Cause.hasDies(exit.cause)).toBe(true);
+				expect(String(Cause.squash(exit.cause))).toContain('`batch` inside a transaction runs in a savepoint');
+			}));
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/6709
+		it.effect('pipeline and parallel inside a transaction die: their queries need connections of their own', () =>
+			Effect.gen(function*() {
+				const db = yield* PostgresDrizzle.makeWithDefaults();
+				yield* createBulkUsers(db);
+
+				for (const method of ['pipeline', 'parallel'] as const) {
+					const exit = yield* Effect.exit(db.transaction((tx) => {
+						expect(method in tx).toBe(false);
+						return db[method]([db.select().from(bulkUsers)]);
+					}));
+					assert(Exit.isFailure(exit));
+					expect(Cause.hasDies(exit.cause)).toBe(true);
+					expect(String(Cause.squash(exit.cause))).toContain(
+						`\`${method}\``,
+					);
+					expect(String(Cause.squash(exit.cause))).toContain('is not available in transactions');
+				}
 			}));
 
 		// The Effect form of common-prepared-names.ts. In a transaction, so the statements and the

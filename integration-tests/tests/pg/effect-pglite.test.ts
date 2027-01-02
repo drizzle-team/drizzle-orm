@@ -104,6 +104,8 @@ runCommonEffectPgTests({
 			arrtimestamp: null,
 			arrtimestampstr: null,
 			arrtimestampTzstr: null,
+			// PGlite's protocol reader drops a leading BOM from top-level text values, before the driver gets them
+			textbom: 'TEXT STRING',
 		});
 
 		// https://github.com/drizzle-team/drizzle-orm/issues/661

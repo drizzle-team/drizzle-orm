@@ -20,7 +20,15 @@ import {
 	type RawParams,
 	setTransactionSnapshotSql,
 } from './encode.ts';
-import { markConnectionLost, parseErrorFields, PgError } from './errors.ts';
+import {
+	ConnectTimeoutError,
+	isConnectionLost,
+	markConnectFailed,
+	markConnectionLost,
+	markRollbackFailed,
+	parseErrorFields,
+	PgError,
+} from './errors.ts';
 import { isEvalAvailable, jitByDefault, type RowMapper, RowMappers, type ShapePlan } from './mapper.ts';
 import {
 	type ParamsEncoder,
@@ -38,57 +46,73 @@ import {
 	Writer,
 	writeSync,
 } from './protocol.ts';
-import {
-	type ParamType,
-	paramTypeOid,
-	type PgType,
-	shapeCols,
-	type ShapeEntries,
-	type ShapeOf,
-	type ShapeSpec,
-} from './spec.ts';
+import { paramTypeOid, type PgType, shapeCols } from './spec.ts';
 import type {
+	AnyQueryOptions,
+	AnyQueryResult,
+	ArrayQueryOptions,
+	BatchMetrics,
 	BatchOptions,
+	BatchQuery,
+	BatchResult,
+	BatchResults,
+	BatchRunOptions,
+	BatchSettings,
+	BufferQueryOptions,
+	CallCancel,
+	CallCancelOptions,
 	CancelOptions,
 	ConnectConfig,
+	ConnectionStreamOptions,
 	ConnectionTypeConfig,
+	DecodedQueryOptions,
 	Decoder,
 	Field,
+	ObjectQueryOptions,
+	OnServer,
+	OutsideTransaction,
 	PostgresSocket,
+	QueryArgs,
+	QueryArgsWith,
+	QueryCancelOptions,
 	QueryDebug,
 	QueryOptions,
+	QueryParams,
 	QueryResult,
+	RawQueryOptions,
 	ResultMode,
+	SettledResults,
+	ShapeQueryOptions,
+	SnapshotOption,
 	StreamOptions,
 	Transport,
 	TxOptions,
+	TxSettings,
+	WireQueryOptions,
 } from './types.ts';
 import { envVar, hostPortOf, requireTlsForBinding, resolveUrl, targetOf } from './url.ts';
 
 import { Cursor, type CursorOptions } from './cursor.ts';
+import { LazyQuery, runElement, runIndexed } from './lazy-query.ts';
 import type { Plugin, QueryInfo, QueryMetrics } from './plugin.ts';
-import { checkIsolation, declaredParamOids, paramsNotArrayError, resultMode, shiftQueryArgs } from './query-args.ts';
+import {
+	abortReason,
+	cancelTimeoutOf,
+	declaredParamOids,
+	hasSettings,
+	paramsNotArrayError,
+	resultMode,
+	splitArgs,
+	transactionModes,
+	withTimeout,
+} from './query-args.ts';
 import { checkShapeWidth, ShapeWidthError } from './shape-compat.ts';
-import type { ShapeMapper } from './shape.ts';
 
 type ConnState = 'idle' | 'connecting' | 'ready' | 'reconnecting' | 'closed';
 
-// The node:net/tls transport is registered here by the Node entry (@drizzle-team/postgres/node) so the core never
-// statically imports node:net/tls (which don't exist on workerd). A config.transport or config.socket
-// takes precedence over it: the cf and Deno entries and the Effect entry point dial that way.
-type TransportFactory = (cfg: NormalizedConfig, signal: AbortSignal) => Promise<Duplex>;
-type CancelFn = NonNullable<Transport['cancel']>;
-let defaultTransport: TransportFactory | null = null;
-let defaultCancel: CancelFn | null = null;
-export function registerDefaultTransport(transport: TransportFactory, cancel: CancelFn): void {
-	defaultTransport = transport;
-	defaultCancel = cancel;
-}
-/** The transport that the runtime entry registered, or null under ./core. Replication dials with it. */
-export function getDefaultTransport(): TransportFactory | null {
-	return defaultTransport;
-}
-
+// The connection dials through config.socket or config.transport. The runtime entries (@drizzle-team/postgres, /node,
+// /cf, /deno) put their own transport in the config of what they create, so the core never imports node:net/tls (which
+// don't exist on workerd), and no entry's transport reaches what another entry, or the core, creates.
 export interface NormalizedConfig {
 	host: string;
 	port: number;
@@ -98,6 +122,7 @@ export interface NormalizedConfig {
 	ssl: Exclude<NonNullable<ConnectConfig['ssl']>, 'disable'>; // 'disable' normalized to false
 	applicationName: string;
 	connectTimeout: number;
+	cancelTimeout: number;
 	decoders: Map<number, Decoder>;
 	options?: string; // startup-packet command-line options ('-c key=val …'); RESET ALL restores these
 	statementTimeout?: number;
@@ -341,7 +366,7 @@ function mergeResults<Row>(rs: QueryResult<Row>[]): QueryResult<Row> {
  *  rolling back to one also ends every savepoint made after it. So the nested transactions that are opened
  *  directly in one level run one at a time, in call order: each waits on `tail` for the one before it. A nested
  *  transaction opened inside another one's callback belongs to that one's level and doesn't wait for it. */
-export interface TransactionLevel {
+interface TransactionLevel {
 	readonly conn: object;
 	open: boolean;
 	tail: Promise<unknown> | undefined;
@@ -351,37 +376,26 @@ export interface TransactionLevel {
 // transaction from its sibling, as both call begin() on the same connection. Created with the first transaction.
 let transactionLevels: AsyncLocalStorage<TransactionLevel> | undefined;
 
-/** The transaction or savepoint whose callback the calling code runs in. */
-export const transactionLevel = (): TransactionLevel | undefined => transactionLevels?.getStore();
-
-/** Runs `fn` as code of `level`: a nested transaction that `fn` opens belongs to it. For a caller whose async
- *  context doesn't follow its control flow, as an Effect fiber's doesn't. */
-export const inTransactionLevel = <T>(level: TransactionLevel, fn: () => T): T =>
-	(transactionLevels ??= new AsyncLocalStorage()).run(level, fn);
-
 const ignore = () => {};
 
-/** The callback run inside begin()/transaction(), given the transaction-scoped connection. */
+/** The connection a `transaction()` / `begin()` callback is given: a `Connection` whose types leave out what needs a
+ *  transaction of its own - `pipeline()`, transaction settings and batch options (a nested transaction or batch runs in
+ *  a savepoint), `snapshot` and `atomic: false`. It runs on the same connection, and takes the place of a `Connection`;
+ *  a connection outside a transaction doesn't take the place of a `TransactionConnection`. Once the callback has
+ *  settled, its calls reject: a statement can't run after the transaction or savepoint has ended. */
+export type TransactionConnection<Config extends ConnectionTypeConfig = ConnectionTypeConfig> = Connection<
+	Config & { transaction: true }
+>;
+
+/** The callback run inside begin()/transaction(), given the transaction's connection. */
 export type TxFn<T, Config extends ConnectionTypeConfig = ConnectionTypeConfig> = (
-	tx: Connection<Config>,
+	tx: TransactionConnection<Config>,
 ) => T | Promise<T>;
 
-// Build the `BEGIN …` statement from TxOptions. String form is sanitized (letters/spaces only) like
-// postgres.js; the object form composes the standard clauses, its isolation level checked against the four.
+// The `BEGIN …` statement for `o`
 function beginClause(o: TxOptions | undefined): string {
-	if (o == null) return 'begin';
-	if (typeof o === 'string') {
-		const s = o.replace(/[^a-zA-Z ]/g, '').trim();
-		return s ? 'begin ' + s : 'begin';
-	}
-	const parts: string[] = [];
-	if (o.isolation) {
-		checkIsolation(o.isolation, '@drizzle/postgres');
-		parts.push('isolation level ' + o.isolation);
-	}
-	if (o.readOnly != null) parts.push(o.readOnly ? 'read only' : 'read write');
-	if (o.deferrable != null) parts.push(o.deferrable ? 'deferrable' : 'not deferrable');
-	return parts.length ? 'begin ' + parts.join(' ') : 'begin';
+	const modes = o == null ? '' : transactionModes(o, '@drizzle/postgres');
+	return modes ? 'begin ' + modes : 'begin';
 }
 
 // Detect a transaction-mode pooler, which gives a client connection a backend per transaction (ADR 0019). It
@@ -569,19 +583,55 @@ interface TaskPerf {
 	metrics?: QueryMetrics;
 }
 
-/** Shared marker of the statements of one pipelinedTransaction(). A member that never reaches the wire
- *  (client-side encode failure, pre-aborted signal, …) can't abort the server-side transaction, so it
- *  flips `failed` and the group's trailing COMMIT is serialized as ROLLBACK instead — the batch stays atomic. */
+/** Shared marker of the statements of one pipelined batch (pipelinedTransaction(), or a batch's savepoint). A
+ *  member that never reaches the wire (client-side encode failure, pre-aborted signal, …) can't abort anything
+ *  server-side, so it flips `failed` and the group's trailing statement (COMMIT, or RELEASE SAVEPOINT) is
+ *  serialized as `rollback` instead — the batch stays atomic.
+ *  With `oneSync`, the members share the trailing statement's Sync: a member ends at its CommandComplete, and after
+ *  an error the server skips the rest up to that Sync, so its ReadyForQuery ends the skipped ones too. */
 interface BatchGroup {
 	failed: boolean;
+	rollback: string;
+	oneSync: boolean;
+	/** Sent after a skipped COMMIT, which leaves the transaction open and failed: `rollback` of a transaction. A
+	 *  savepoint's caller rolls back to it itself. */
+	recover?: string;
+	/** The recovery's run, which the batch waits for before it rejects */
+	recovery?: Promise<unknown>;
+	tasks: Task[];
+	tail?: Task;
+	sent: boolean; // a member is on the wire
+	stopped: boolean; // a member ended with 57014: a cancel stopped the batch
+	canceled: boolean; // the batch was aborted
+	cancelAtHead: boolean; // aborted while statements ahead of it ran: cancel it once it reaches the head
+	cancelTimeout: number | undefined; // the batch's `cancelTimeout`
+}
+
+/** A `batch()` run of pipelinedGroup(): its `signal`, and the group and trailing statement it issued */
+interface GroupRun {
+	signal?: AbortSignal | undefined;
+	cancel?: boolean | undefined; // false: no CancelRequest when `signal` fires
+	cancelTimeout?: number | undefined;
+	group?: BatchGroup;
+	tail?: Promise<unknown>;
 }
 
 const NO_STATEMENTS: Promise<never>[] = []; // shared empty body for a batch whose issue() threw
+const SYNC_BYTES = 5; // a Sync message: its type byte and its length
+
+// A statement of a batch that the server skipped: one ahead of it failed, and the batch's statements share one Sync
+const skippedError = (): PgError =>
+	new PgError({
+		severity: 'ERROR',
+		code: '25P02',
+		message: 'not run: an earlier statement of the batch failed',
+	});
 
 interface Task {
 	sql: string;
 	group?: BatchGroup | null; // the pipelinedTransaction() this statement belongs to (null: none)
 	groupEnd?: boolean; // this is the group's trailing COMMIT
+	sharesSync?: boolean; // written without a Sync: a member of a `oneSync` group ahead of its trailing statement
 	explicit?: boolean; // issued by an explicit pipelining call (batch, pool.pipeline): not held to pipelineDepth
 	params: readonly unknown[];
 	name?: string | undefined;
@@ -630,6 +680,11 @@ interface Task {
 	timer?: ReturnType<typeof setTimeout>;
 	graceTimer?: ReturnType<typeof setTimeout>;
 	settled?: boolean; // caller already resolved/rejected (by timeout/abort) — don't settle again
+	// Aborted after it was sent, with a cancel: it settles with the server's answer, rejecting with this reason if the
+	// cancel stopped it
+	abortReason?: Error;
+	cancelAtHead?: boolean; // aborted while statements ahead of it ran: cancel it once it reaches the head
+	cancelTimeout?: number; // QueryOptions.cancelTimeout
 	signalCleanup?: () => void;
 	onRow?: (row: unknown) => void;
 	copyOut?: boolean; // copyTo(): COPY … TO STDOUT — simple 'Q', solo-gated via stream, payload via onCopyData
@@ -706,6 +761,13 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		return this.queue.length + this.inflight.length;
 	}
 
+	/** @internal Send queries queued from now on only after the ones queued or in flight now: the pool checks out a
+	 *  connection still running other callers' queries for a call that can be canceled, whose CancelRequest must stop
+	 *  none of theirs, and whose abort before then must leave it unsent. `false` lifts it once the call is done. */
+	_afterCurrent(hold: boolean): void {
+		this.ahead = hold && this._load > 0 ? new Set([...this.queue, ...this.inflight]) : null;
+	}
+
 	/** Live scheduler snapshot: how many queries are queued, in flight now, the max ever in flight at once (above 1
 	 *  confirms pipelining engaged), the pipeline depth in effect, and the socket writes so far. */
 	get stats(): { queued: number; inflight: number; maxInflight: number; pipelineDepth: number; writes: number } {
@@ -757,8 +819,14 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	private socket: Duplex | null = null;
 	private parser = new Parser();
 	private queue: Task[] = [];
-	private batchGroup: BatchGroup | null = null; // set while pipelinedTransaction() issues its statements: query() tags each task with it
-	private batchTail = false; // set while pipelinedTransaction() issues its trailing COMMIT
+	private batchGroup: BatchGroup | null = null; // set while a pipelined batch issues its statements: query() tags each task with it
+	private batchTail = false; // set while a pipelined batch issues its trailing COMMIT (or RELEASE SAVEPOINT)
+	// A `oneSync` transaction whose COMMIT is on the wire: nothing else goes out until its ReadyForQuery, as a statement
+	// that failed in it leaves the transaction failed for whatever follows, until it is rolled back
+	private syncHold: BatchGroup | null = null;
+	// What was queued or in flight when the pool checked this connection out (see _afterCurrent): queries queued
+	// later go out only once none of it is in flight
+	private ahead: Set<Task> | null = null;
 	private explicitPipeline = false; // set while a batch or pool.pipeline() issues its statements: query() tags them `explicit`
 	private inflight: Task[] = []; // in-flight FIFO (oldest→newest); the backend replies in this order, so the
 	// head (inflight[0]) is the task currently receiving results. length ≤ pipelineDepth
@@ -827,8 +895,10 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	private ended = false;
 	private everConnected = false;
 	private instrumented = false; // plugins present -> capture per-query timings + fire hooks
+	private session = false; // connected, and not closed for good: its onDisconnect is still due
+	private sessionPid: number | undefined; // the backend of the last attempt that connected, for the plugins' hooks
 
-	/** @param decode - @internal a pool's decode state, shared by all of its connections */
+	/** @param decode - a pool's decode state, shared by all of its connections: for the pool's use, not the app's */
 	constructor(config: ConnectConfig = {}, decode?: DecodeState) {
 		config = resolveUrl(config); // fold a `url` connection string into defaults (explicit fields still win)
 		requireTlsForBinding(config);
@@ -844,6 +914,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			ssl: config.ssl && config.ssl !== 'disable' ? config.ssl : false, // 'disable'/falsy -> no TLS
 			applicationName: config.applicationName || 'drizzle-postgres',
 			connectTimeout: config.connectTimeout ?? 30000,
+			cancelTimeout: cancelTimeoutOf(config.cancelTimeout) ?? 5000,
 			// NUL-checked HERE so a bad value throws synchronously at connect() — the startup packet is
 			// written inside a socket callback, where a late guardNul throw can't reach the caller's promise.
 			options: ((o) => {
@@ -1031,21 +1102,20 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			this.parser = new Parser();
 			this.scramState = undefined; // fresh per attempt
 			this.connTimer = setTimeout(
-				() => this.failAttempt(new Error(`connect timeout after ${this.cfg.connectTimeout}ms`)),
+				() => this.failAttempt(new ConnectTimeoutError(this.cfg.connectTimeout)),
 				this.cfg.connectTimeout,
 			);
-			// One transport path for all runtimes: config.socket (WS/unix/custom), config.transport (CF/Deno/Effect)
-			// or the node:net/tls transport the Node entry registered. Each returns a connected, TLS-negotiated duplex.
+			// One transport path for all runtimes: config.socket (WS/unix/custom), or config.transport (node:net/tls, CF,
+			// Deno, Effect). Each returns a connected, TLS-negotiated duplex.
 			const ac = new AbortController();
 			this.connectAbort = ac; // failAttempt() aborts -> transport destroys its pending socket
 			const transport = this.cfg.transport;
-			const connect = transport ? transport.connect.bind(transport) : defaultTransport;
-			const factory = this.cfg.socket ?? (connect ? () => connect(this.cfg, ac.signal) : null);
+			const factory = this.cfg.socket ?? (transport ? () => transport.connect(this.cfg, ac.signal) : null);
 			if (!factory) {
 				return this.failAttempt(
 					Object.assign(
 						new Error(
-							'no transport: import from @drizzle-team/postgres/node (net/tls), or pass config.transport or config.socket',
+							'no transport: connect with @drizzle-team/postgres (or its /node, /cf or /deno entry), or pass config.transport or config.socket',
 						),
 						{ fatal: true },
 					),
@@ -1254,12 +1324,17 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 				if (this.current && wire === undefined) {
 					parseCommandComplete(body, this.current);
 				}
+				if (this.current?.sharesSync) this.finishTask(); // its ReadyForQuery comes once, at the batch's end
+				return;
+			case 'I': // EmptyQueryResponse
+				if (this.current?.sharesSync) this.finishTask();
 				return;
 			case 'E': {
 				const err = new PgError(parseErrorFields(body));
 				if (this.connecting) return this.failAttempt(err);
 				// a shape found too wide or narrow at the Describe keeps its error over the Bind's that follows
 				if (this.current && !(this.current.error instanceof ShapeWidthError)) this.current.error = err;
+				if (err.code === '57014' && this.current?.group) this.current.group.stopped = true;
 				return;
 			}
 			case 'N':
@@ -1339,14 +1414,17 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		this.txStatus = body.length ? String.fromCharCode(body[0]!) : 'I'; // 'I' idle | 'T' in tx | 'E' failed tx
 		if (this.connecting) {
 			this.connecting = false;
+			const first = !this.everConnected;
 			this.everConnected = true;
 			this.state = 'ready';
 			clearTimeout(this.connTimer);
 			this.connectAbort = undefined; // connected: the socket is live, don't abort it
-			if (this.instrumented) {
+			if (first) this.session = true;
+			this.sessionPid = this.backendKey?.pid;
+			if (first && this.instrumented) {
 				for (const pl of this.cfg.plugins) {
 					try {
-						pl.onConnect?.({ database: this.cfg.database, host: this.cfg.host, backendPid: this.backendKey?.pid });
+						pl.onConnect?.({ database: this.cfg.database, host: this.cfg.host, backendPid: this.sessionPid });
 					} catch { /* */ }
 				}
 			}
@@ -1355,6 +1433,22 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			r?.();
 			this.processQueue(); // queued tasks (incl. ones enqueued while reconnecting) now run
 		} else {
+			// A batch's statements share its trailing Sync: after an error the server skipped the rest of them, so
+			// this ReadyForQuery ends each one still waiting, the failed one first
+			const group = this.inflight[0]?.sharesSync ? this.inflight[0].group! : undefined;
+			while (this.inflight[0]?.sharesSync) {
+				this.inflight[0].error ??= skippedError();
+				this.finishTask();
+			}
+			if (group === undefined) return this.finishTask();
+			const tail = this.inflight[0];
+			if (tail !== undefined && tail === group.tail) tail.error ??= skippedError();
+			// A skipped COMMIT leaves the transaction open and failed: roll it back ahead of everything queued
+			if (group.recover !== undefined && this.txStatus === 'E') {
+				const queued = this.queue.length;
+				group.recovery = this.execute(group.recover).catch(() => {}); // a connection that fails it is lost
+				if (this.queue.length > queued) this.queue.unshift(this.queue.pop()!);
+			}
 			this.finishTask();
 		}
 	}
@@ -1488,7 +1582,14 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	// pipelined query behind it, so a stream runs SOLO — nothing else in flight while it runs, and it
 	// waits for the pipeline to drain before starting. (FIFO: we never dispatch past a queued stream.)
 	private canStartNext(): boolean {
-		if (this.pendingCancel) return false;
+		// the rest of a batch already on the wire goes out after it: the server waits for its Sync
+		const group = this.queue[0]!.group;
+		if (group?.oneSync && group.sent) return true;
+		if (this.syncHold !== null || this.pendingCancel) return false;
+		if (this.ahead !== null && !this.ahead.has(this.queue[0]!)) {
+			if (this.inflight.some((t) => this.ahead!.has(t))) return false;
+			this.ahead = null;
+		}
 		if (this.inflight.length === 0) return true;
 		const head = this.inflight[0]!;
 		if (head.stream || head.copySource) return false; // a stream/COPY owns the connection until it ends
@@ -1646,7 +1747,8 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		const w = this.outbuf;
 		const mark = w.mark();
 		// Serialized after every sibling (FIFO), so by now each of them has either hit the wire or failed to.
-		if (t.groupEnd && t.group!.failed) t.sql = 'rollback'; // a sibling never went out: don't commit the rest
+		if (t.groupEnd && t.group!.failed) t.sql = t.group!.rollback; // a sibling never went out: don't commit the rest
+		t.sharesSync = t.group?.oneSync === true && !t.groupEnd;
 		let parsedName: string | undefined // this task wrote a NAMED Parse (recorded in parseInflight only once the whole task serialized)
 		;
 		let parseSkipped = false; // named, and an identical Parse is already queued ahead in this pipeline
@@ -1779,17 +1881,19 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 				if (t.raw) {
 					writeBindRaw(w, '', name, t.raw.formats, t.raw.values, rf);
 					writeExecute(w, '', 0);
-					writeSync(w);
+					if (!t.sharesSync) writeSync(w);
 				} // pre-encoded: verbatim into Bind
 				else {
 					const jitEnc = (this.jitEncode && planOids !== undefined && t.params.length === planOids.length)
 						? this.jitFor(enc, name, planOids, rf)
 						: null;
-					if (jitEnc) jitEnc(w, t.params); // whole Bind+Execute+Sync from the compiled encoder (one row body, looped for VALUES chunks)
-					else {
+					if (jitEnc) {
+						jitEnc(w, t.params); // whole Bind+Execute+Sync from the compiled encoder (one row body, looped for VALUES chunks)
+						if (t.sharesSync) w.rewind(w.mark() - SYNC_BYTES);
+					} else {
 						writeBindWith(w, '', name, t.params, enc, rf);
 						writeExecute(w, '', 0);
-						writeSync(w);
+						if (!t.sharesSync) writeSync(w);
 					}
 				}
 				if (parsedName) this.parseInflight.set(parsedName, parseKey(t));
@@ -1803,6 +1907,10 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			return;
 		}
 		this.inflight.push(t);
+		if (t.group) {
+			t.group.sent = true;
+			if (t.groupEnd && t.group.oneSync && t.group.recover !== undefined) this.syncHold = t.group;
+		}
 		if (this.inflight.length > this._maxInflight) this._maxInflight = this.inflight.length;
 		this.unflushed++;
 		if (t.timeout != null) {
@@ -1837,11 +1945,10 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			this.rejectTask(task, r);
 		};
 		if (sig.aborted) {
-			settle((sig.reason as Error) ?? Object.assign(new Error('query aborted'), { name: 'AbortError' }));
+			settle(abortReason(sig));
 			return true;
 		}
-		const onAbort = () =>
-			this.cancelTask(task, (sig.reason as Error) ?? Object.assign(new Error('query aborted'), { name: 'AbortError' }));
+		const onAbort = () => this.cancelTask(task, abortReason(sig));
 		sig.addEventListener('abort', onAbort, { once: true });
 		task.signalCleanup = () => sig.removeEventListener('abort', onAbort);
 		return false;
@@ -1856,43 +1963,85 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		return this.isPooled || (opts.timeout == null && opts.signal === undefined) || opts.cancel === false;
 	}
 
-	// Cancel a task: settle the caller immediately, and if it's in flight, send an
-	// out-of-band CancelRequest and keep draining to ReadyForQuery (hard fallback: destroy).
+	// Cancel a task. One not sent yet is rejected now. One on the wire may have run already: with a cancel, it
+	// settles with the server's answer (see finishTask), else the caller is rejected now and its result dropped.
 	private cancelTask(task: Task, reason: Error): void {
-		if (task.settled) return;
-		task.settled = true;
+		if (task.settled || task.abortReason) return;
 		if (task.timer) clearTimeout(task.timer);
 		const idx = this.inflight.indexOf(task);
 		if (idx >= 0) {
-			// Already on the wire: settle the caller now; its result still streams back and finishTask discards
-			// it (it's settled). An out-of-band CancelRequest cancels whatever the backend is CURRENTLY running —
-			// accurate only for the head (idx 0); for a query queued behind the head in the pipeline we just let
-			// it run and drop the result (cancelling would hit the wrong query). A task with `cancel: false` is
-			// never canceled on the server, as it may share the connection with other callers' queries.
-			this.fireEnd(task, reason);
-			this.rejectTask(task, reason);
-			if (idx === 0 && task.cancel !== false) {
-				// CopyFail ends a COPY FROM STDIN, and the server holds back a CancelRequest while it reads COPY data.
-				if (!task.copySource) this.sendCancelRequest(task);
-				task.graceTimer = setTimeout(() => {
-					try {
-						this.socket?.destroy();
-					} catch { /* */ }
-				}, 5000); // dead-network fallback
+			// A CancelRequest stops whatever the backend is running, so a statement behind the head is canceled once
+			// it reaches the head. A task with `cancel: false` is never canceled on the server, and a stream's
+			// consumer has stopped reading.
+			const isAnswered = task.cancel !== false && !task.stream;
+			if (isAnswered) task.abortReason = reason;
+			else {
+				task.settled = true;
+				this.fireEnd(task, reason);
+				this.rejectTask(task, reason);
 			}
+			if (task.copySource && isAnswered) { // CopyFail ends a COPY FROM STDIN, unless its CopyDone went out
+				task.cancelled = true;
+				task.stopCopy?.();
+			}
+			if (task.group?.oneSync) this.cancelGroup(task.group, reason, task.cancel !== false);
+			else if (task.cancel === false) return;
+			else if (idx === 0) this.cancelHead(task);
+			else if (isAnswered) task.cancelAtHead = true;
 		} else {
+			task.settled = true;
 			const i = this.queue.indexOf(task);
 			if (i >= 0) this.queue.splice(i, 1);
 			task.signalCleanup?.();
 			this.rejectTask(task, reason);
+			if (task.group?.oneSync) this.cancelGroup(task.group, reason, task.cancel !== false);
+			else if (task.group) task.group.failed = true; // its batch must not commit without it
 		}
 	}
 
-	// Out-of-band CancelRequest through the transport's cancel, or the registered one when no transport is set.
-	// Without either, the grace timer's socket.destroy() is the fallback.
+	// Send a CancelRequest for the head. A batch sharing one Sync ends as a whole, so its trailing statement holds
+	// the fallback timer.
+	private cancelHead(head: Task): void {
+		// CopyFail ends a COPY FROM STDIN, and the server holds back a CancelRequest while it reads COPY data.
+		if (!head.copySource) this.sendCancelRequest(head);
+		const last = head.group?.oneSync ? head.group.tail ?? head : head;
+		last.graceTimer = setTimeout(() => {
+			try {
+				this.socket?.destroy();
+			} catch { /* */ }
+		}, head.group?.cancelTimeout ?? head.cancelTimeout ?? this.cfg.cancelTimeout); // no answer: a dead network
+	}
+
+	// Abort a batch sharing one Sync: it can't commit any more. None of it on the wire: drop it all. Else a
+	// CancelRequest stops whichever of its statements runs, and the server skips the rest; ahead of it are other
+	// statements, which the cancel would stop instead, so it waits for the batch to reach the head.
+	private cancelGroup(group: BatchGroup, reason: Error, serverCancel: boolean): void {
+		group.failed = true; // a trailing statement not yet written rolls back
+		if (group.canceled) return;
+		group.canceled = true;
+		if (!group.sent) {
+			for (const t of group.tasks) {
+				const i = this.queue.indexOf(t);
+				if (i < 0) continue;
+				this.queue.splice(i, 1);
+				t.signalCleanup?.();
+				if (!t.settled) {
+					t.settled = true;
+					this.rejectTask(t, reason);
+				}
+			}
+			return;
+		}
+		if (!serverCancel || !this.isPooled) return;
+		if (this.inflight[0]?.group === group) this.cancelHead(this.inflight[0]);
+		else group.cancelAtHead = true;
+	}
+
+	// Out-of-band CancelRequest through the transport's cancel. Without one, the grace timer's socket.destroy() is the
+	// fallback.
 	private sendCancelRequest(head: Task): void {
 		const key = this.backendKey;
-		const cancel = this.cfg.transport ? this.cfg.transport.cancel?.bind(this.cfg.transport) : defaultCancel;
+		const cancel = this.cfg.transport?.cancel?.bind(this.cfg.transport);
 		if (!key || !cancel) return;
 		// Two cancels in flight cannot be told apart, so the connection is not reused after the second one.
 		if (this.pendingCancel) this.isRetiring = true;
@@ -1964,7 +2113,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	private endCanceledHead(t: Task): void {
 		const pending = this.pendingCancel!;
 		pending.head = null;
-		const isStopped = (t.error as PgError | undefined)?.code === '57014';
+		const isStopped = (t.error as PgError | undefined)?.code === '57014' || t.group?.stopped === true;
 		if (!isStopped && this.inflight.length > 0) this.lateCancel = { pending, suspects: new Set(this.inflight) };
 		if (this.isRetiring) return;
 		if (isStopped) return this.clearPendingCancel();
@@ -2023,8 +2172,21 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			this.processQueue();
 			return;
 		}
+		if (this.syncHold !== null && t === this.syncHold.tail) this.syncHold = null;
 		if (this.lateCancel?.suspects.has(t)) this.checkLateCancel(t);
-		if (t === this.pendingCancel?.head) this.endCanceledHead(t);
+		if (t === this.pendingCancel?.head) {
+			// a cancel stops whichever statement of the batch runs: its outcome is known at the batch's end
+			if (t.sharesSync) this.pendingCancel.head = t.group!.tail ?? null;
+			else this.endCanceledHead(t);
+		}
+		const next = this.inflight[0];
+		if (next?.group?.cancelAtHead) {
+			next.group.cancelAtHead = false;
+			this.cancelHead(next);
+		} else if (next?.cancelAtHead) {
+			next.cancelAtHead = false;
+			this.cancelHead(next);
+		}
 		// This task wrote the burst's Parse but its cycle errored before the Describe response cached the name:
 		// clear the in-flight marker (later first-uses must Parse again) and flag the name stale — if the Parse
 		// itself DID succeed server-side, the next Parse would 42P05 without a Close first (Close of an absent
@@ -2053,7 +2215,8 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 				// also reorder the response behind later pipeline entries. staleStatements above still self-heals
 				// the statement for its next execution.
 				if (
-					!t.settled && !t.stream && (!t._typed || t._plan) && !t.wire && !this.inTransaction && (t._retries ?? 0) < 1
+					!t.settled && !t.abortReason && !t.stream && (!t._typed || t._plan) && !t.wire && !t.group
+					&& !this.inTransaction && (t._retries ?? 0) < 1
 				) {
 					t._retries = (t._retries ?? 0) + 1;
 					(t._retryErrors ??= []).push(code);
@@ -2083,6 +2246,8 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		if (t.timer) clearTimeout(t.timer);
 		if (t.graceTimer) clearTimeout(t.graceTimer);
 		t.signalCleanup?.();
+		// the cancel stopped the statement: it rejects with the abort's reason
+		if (t.abortReason && (t.error as PgError | undefined)?.code === '57014') t.error = t.abortReason;
 		if (!t.settled) { // a timed-out/aborted task was already settled by the caller
 			// wire: a backend ErrorResponse is DATA (the E frame is in the array) — resolve. Anything that is
 			// NOT a PgError has no frame on the wire (client-side failure) and falls through to the reject.
@@ -2125,6 +2290,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		this.unflushed = 0;
 		this.parseInflight.clear(); // any recorded Parse may never have reached the wire
 		this.lateCancel = null;
+		this.syncHold = null;
 		// Reject every in-flight query. Prefer an informative server error already received for one (e.g. a
 		// FATAL 57P01 admin_shutdown that arrives just before the socket closes); the rest take the given error.
 		while (this.inflight.length) {
@@ -2169,7 +2335,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		} catch { /* */ }
 		const rj = this.attemptReject;
 		this.attemptResolve = this.attemptReject = undefined;
-		rj?.(err);
+		rj?.(markConnectFailed(err));
 	}
 
 	// A socket died. During an attempt -> fail the attempt. On a live connection ->
@@ -2185,6 +2351,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		} catch { /* */ }
 		this.outbuf.reset(); // drop any batched-but-unflushed bytes
 		this.unflushed = 0;
+		this.syncHold = null;
 		// Reject every in-flight query (NEVER replay). The head may carry a server error; the rest take `err`.
 		while (this.inflight.length) {
 			const t = this.inflight.shift()!;
@@ -2207,19 +2374,34 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		} else {
 			this.state = 'closed';
 			this.rejectQueue(markConnectionLost(err));
+			this.endSession(err);
+		}
+	}
+
+	// onDisconnect for the plugins, once for the onConnect: when the connection closes for good, with the error that
+	// closed it, if any
+	private endSession(error?: Error): void {
+		if (!this.session) return;
+		this.session = false;
+		if (!this.instrumented) return;
+		for (const pl of this.cfg.plugins) {
+			try {
+				pl.onDisconnect?.({ error, host: this.cfg.host, backendPid: this.sessionPid });
+			} catch { /* */ }
 		}
 	}
 
 	// Single connection's reconnect loop: backoff+jitter until ready, or give up on a fatal error.
 	private async startReconnect(lastErr: Error): Promise<void> {
 		const { base, max, maxRetries } = this.cfg.reconnect;
+		const backendPid = this.sessionPid; // the backend whose connection was lost
 		for (let attempt = 0;; attempt++) {
 			if (this.ended || this.state === 'closed') return;
 			if (maxRetries != null && attempt >= maxRetries) {
 				this.state = 'closed';
-				this.rejectQueue(
-					markConnectionLost(new Error(`reconnect failed after ${attempt} attempts: ${lastErr.message}`)),
-				);
+				const error = markConnectionLost(new Error(`reconnect failed after ${attempt} attempts: ${lastErr.message}`));
+				this.rejectQueue(error);
+				this.endSession(error);
 				return;
 			}
 			await sleep(Math.min(max, base * 2 ** attempt) * (0.5 + Math.random() * 0.5));
@@ -2227,7 +2409,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			if (this.instrumented) {
 				for (const pl of this.cfg.plugins) {
 					try {
-						pl.onReconnect?.({ attempt, error: lastErr });
+						pl.onReconnect?.({ attempt, error: lastErr, host: this.cfg.host, backendPid });
 					} catch { /* */ }
 				}
 			}
@@ -2240,6 +2422,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 				if (isFatalAuth(e)) {
 					this.state = 'closed';
 					this.rejectQueue(e as Error);
+					this.endSession(e as Error);
 					return;
 				}
 			}
@@ -2247,100 +2430,65 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	}
 
 	// ---- public query API ----
-	// a shape (without an explicit non-object mode) decodes to objects — matches the runtime default.
-	// generic over the shape's column names so editors autocomplete each value to the known type list.
-	/** Run one statement with positional `$1…$n` params. Concurrent calls pipeline on this connection (see
-	 *  `pipeline`). Rejects with a PgError when the server refuses the statement. The row type follows `mode`. */
+	// The overloads are the pool's too, with `{ pooled: true }`: declared alike, they keep `Pool | Connection` callable.
+	// A shape (without an explicit non-object mode) decodes to objects — matches the runtime default. The shape overload
+	// is generic over the shape's column names so editors autocomplete each value to the known type list.
+	/** Build a LAZY statement with positional `$1…$n` params, as `pool.query()` does. It does NOT run until awaited,
+	 *  `.execute()`d, or passed to `batch(...)` / `pipeline(...)`; awaited, it runs as `execute(...)` does. The row
+	 *  type follows `mode`. */
 	query<K extends string>(
 		sql: string,
-		params: readonly unknown[],
-		opts: {
-			shape: ShapeOf<K> | ShapeEntries | ShapeMapper;
-			mode?: 'object';
-			name?: string;
-			metrics?: boolean | 'ms' | 'us';
-			debug?: boolean;
-		} & CancelOptions<Config>,
-	): Promise<QueryResult<Record<string, unknown>>>;
+		...args: QueryArgsWith<ShapeQueryOptions<K, Config>, readonly unknown[]>
+	): LazyQuery<QueryResult<Record<string, unknown>>>;
+	// the same, not generic: the overload a `Pool | Connection` union keeps when the generic ones differ
 	query(
 		sql: string,
-		params?: readonly unknown[] | RawParams,
-		opts?: {
-			name?: string;
-			snapshot?: string;
-			paramTypes?: readonly ParamType[];
-			mode?: 'array';
-			metrics?: boolean | 'ms' | 'us';
-			debug?: boolean;
-			trace?: boolean;
-			shape?: ShapeSpec | ShapeMapper;
-			binary?: boolean;
-		} & CancelOptions<Config>,
-	): Promise<QueryResult<unknown[]>>;
+		...args: QueryArgsWith<ShapeQueryOptions<string, Config>, readonly unknown[]>
+	): LazyQuery<QueryResult<Record<string, unknown>>>;
+	query(sql: string, ...args: QueryArgs<ArrayQueryOptions<Config>>): LazyQuery<QueryResult<unknown[]>>;
 	query(
 		sql: string,
-		params: readonly unknown[] | RawParams,
-		opts: {
-			name?: string;
-			snapshot?: string;
-			paramTypes?: readonly ParamType[];
-			mode: 'object';
-			metrics?: boolean | 'ms' | 'us';
-			debug?: boolean;
-			trace?: boolean;
-			shape?: ShapeSpec | ShapeMapper;
-			binary?: boolean;
-		} & CancelOptions<Config>,
-	): Promise<QueryResult<Record<string, unknown>>>;
-	// 'wire': the statement's raw backend messages ({T,D,C,E,I}, framing intact) as CONTIGUOUS RUNS —
-	// concatenate the entries to get the byte stream; entry count scales with socket chunks, not rows.
-	// RESOLVES even when the statement failed (the E frame is data); only connection-level failures reject.
-	query(
-		sql: string,
-		params: readonly unknown[] | RawParams,
-		opts: {
-			name?: string;
-			paramTypes?: readonly ParamType[];
-			mode: 'wire';
-			metrics?: boolean | 'ms' | 'us';
-			trace?: boolean;
-		} & CancelOptions<Config>,
-	): Promise<Uint8Array[]>;
-	query(
-		sql: string,
-		params: readonly unknown[] | RawParams,
-		opts: {
-			name?: string;
-			snapshot?: string;
-			paramTypes?: readonly ParamType[];
-			mode: 'buffer';
-			metrics?: boolean | 'ms' | 'us';
-			debug?: boolean;
-			trace?: boolean;
-			binary?: boolean;
-		} & CancelOptions<Config>,
-	): Promise<QueryResult<(Buffer | null)[]>>;
-	query(
-		sql: string,
-		params: readonly unknown[] | RawParams,
-		opts: {
-			name?: string;
-			snapshot?: string;
-			paramTypes?: readonly ParamType[];
-			mode: 'raw';
-			metrics?: boolean | 'ms' | 'us';
-			debug?: boolean;
-			trace?: boolean;
-			binary?: boolean;
-		} & CancelOptions<Config>,
-	): Promise<QueryResult<Buffer>>;
+		...args: QueryArgsWith<ObjectQueryOptions<Config>>
+	): LazyQuery<QueryResult<Record<string, unknown>>>;
+	query(sql: string, ...args: QueryArgsWith<WireQueryOptions<Config>>): LazyQuery<Uint8Array[]>;
+	query(sql: string, ...args: QueryArgsWith<BufferQueryOptions<Config>>): LazyQuery<QueryResult<(Buffer | null)[]>>;
+	query(sql: string, ...args: QueryArgsWith<RawQueryOptions<Config>>): LazyQuery<QueryResult<Buffer>>;
+	query(sql: string, ...args: QueryArgs<DecodedQueryOptions<Config>>): LazyQuery<QueryResult<unknown>>;
+	query(sql: string, ...args: QueryArgs<AnyQueryOptions<Config>>): LazyQuery<AnyQueryResult>;
 	// impl return is `any` ONLY to satisfy every overload (QueryResult<T> shapes + wire's Uint8Array[]);
 	// all callers go through the typed overloads above.
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	query(sql: string, params: readonly unknown[] | RawParams = [], opts: QueryOptions = {}): Promise<any> {
-		// query(sql, opts) arg-shift for untyped callers: a non-array second argument whose keys are
-		// all KNOWN options (and no third argument) is an options object, not a params mistake.
-		[params, opts] = shiftQueryArgs(params, opts) as [readonly unknown[] | RawParams, QueryOptions];
+	query(sql: string, params?: QueryParams | QueryOptions, opts?: QueryOptions): LazyQuery<any> {
+		return new LazyQuery<any, QueryOptions>(this, sql, ...splitArgs(params, opts));
+	}
+
+	/** Run one statement NOW with positional `$1…$n` params — the eager sibling of `query()`: `conn.execute(...)` ≡
+	 *  `conn.query(...).execute()`. Concurrent calls pipeline on this connection (see `pipeline`). Rejects with a
+	 *  PgError when the server refuses the statement. The row type follows `mode`. */
+	execute<K extends string>(
+		sql: string,
+		...args: QueryArgsWith<ShapeQueryOptions<K, Config>, readonly unknown[]>
+	): Promise<QueryResult<Record<string, unknown>>>;
+	// the same, not generic: the overload a `Pool | Connection` union keeps when the generic ones differ
+	execute(
+		sql: string,
+		...args: QueryArgsWith<ShapeQueryOptions<string, Config>, readonly unknown[]>
+	): Promise<QueryResult<Record<string, unknown>>>;
+	execute(sql: string, ...args: QueryArgs<ArrayQueryOptions<Config>>): Promise<QueryResult<unknown[]>>;
+	execute(
+		sql: string,
+		...args: QueryArgsWith<ObjectQueryOptions<Config>>
+	): Promise<QueryResult<Record<string, unknown>>>;
+	execute(sql: string, ...args: QueryArgsWith<WireQueryOptions<Config>>): Promise<Uint8Array[]>;
+	execute(sql: string, ...args: QueryArgsWith<BufferQueryOptions<Config>>): Promise<QueryResult<(Buffer | null)[]>>;
+	execute(sql: string, ...args: QueryArgsWith<RawQueryOptions<Config>>): Promise<QueryResult<Buffer>>;
+	execute(sql: string, ...args: QueryArgs<DecodedQueryOptions<Config>>): Promise<QueryResult<unknown>>;
+	execute(sql: string, ...args: QueryArgs<AnyQueryOptions<Config>>): Promise<AnyQueryResult>;
+	// impl return is `any` ONLY to satisfy every overload (QueryResult<T> shapes + wire's Uint8Array[]);
+	// all callers go through the typed overloads above.
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	execute(sql: string, paramsOrOptions?: QueryParams | QueryOptions, options?: QueryOptions): Promise<any> {
+		let [params, opts] = splitArgs(paramsOrOptions, options);
 		if (opts.snapshot) {
 			if (!this.canCancel(opts)) return Promise.reject(cancelNeedsPoolError());
 			// snapshot-pinned one-shot: BEGIN + SET SNAPSHOT + query + COMMIT fired back-to-back so
@@ -2351,10 +2499,10 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			}
 			const { snapshot, ...rest } = opts;
 			const parts = [
-				this.query('begin isolation level repeatable read read only'),
-				this.query(setTransactionSnapshotSql(snapshot)),
-				this.query(sql, params, rest as never) as Promise<QueryResult<never>>,
-				this.query('commit'),
+				this.execute('begin isolation level repeatable read read only'),
+				this.execute(setTransactionSnapshotSql(snapshot)),
+				this.execute(sql, params, rest as never) as Promise<QueryResult<never>>,
+				this.execute('commit'),
 			] as const;
 			return Promise.allSettled(parts).then((r) => {
 				for (const s of r) if (s.status === 'rejected') throw s.reason; // first failure wins (SET before its 25P02 fallout)
@@ -2366,7 +2514,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			if (typeof sql !== 'string') {
 				return reject(
 					new TypeError(
-						'@drizzle/postgres: sql must be a string — the builder-chunks array form was removed; join your fragments into one $1/$2-parameterized string',
+						'@drizzle/postgres: sql must be a string',
 					),
 				);
 			}
@@ -2393,6 +2541,10 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 				groupEnd: this.batchTail,
 				explicit: this.explicitPipeline,
 			};
+			if (task.group) {
+				task.group.tasks.push(task);
+				if (task.groupEnd) task.group.tail = task;
+			}
 			try {
 				this.applyQueryOptions(task, opts, raw ? raw.values.length : (params as unknown[]).length);
 			} catch (e) {
@@ -2412,15 +2564,11 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	private applyQueryOptions(task: Task, opts: QueryOptions, nParams: number): void {
 		task.name = this.cfg.prepare ? opts.name : undefined; // pooler-safe: never a server-side named prepared statement
 		task.cancel = opts.cancel === false && (opts.signal !== undefined || opts.timeout != null) ? false : undefined;
+		task.cancelTimeout = cancelTimeoutOf(opts.cancelTimeout);
 		task.debug = opts.debug;
 		task.paramTypes = declaredParamOids(opts.paramTypes, nParams);
 		const mode = task.mode;
 		if (mode === 'wire') {
-			if (opts.shape || opts.binary) {
-				throw new Error(
-					"@drizzle/postgres: mode:'wire' returns undecoded backend frames — shape/binary decode options don't apply (and binary would make the frames lie about their format)",
-				);
-			}
 			task.wire = []; // frames collect in handle(); resultFormat stays TEXT — remote clients decode by the T frame, which always claims text
 		} else if (opts.shape) {
 			// declared column shape: decode with the SAME cached jit/interpreted mapper as any query, and
@@ -2460,7 +2608,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			metrics?: boolean | 'ms' | 'us';
 			debug?: boolean;
 			trace?: boolean;
-		} & CancelOptions<Config> = {},
+		} & QueryCancelOptions<Config> = {},
 	): Promise<QueryResult<unknown>> {
 		const p = new Promise<QueryResult<never>>((resolve, reject) => {
 			if (this.state === 'closed') return reject(markConnectionLost(new Error('connection is closed')));
@@ -2476,6 +2624,8 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 				reject,
 				timeout: opts.timeout,
 				signal: opts.signal,
+				cancel: opts.cancel === false && (opts.signal !== undefined || opts.timeout != null) ? false : undefined,
+				cancelTimeout: cancelTimeoutOf(opts.cancelTimeout),
 				debug: opts.debug,
 				mapper: this.rowMappers.planMapper(plan, mode),
 				resultFormat: plan.resultFormat,
@@ -2531,7 +2681,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			onConflict?: BulkOnConflict;
 			name?: string;
 			chunk?: number;
-			atomic?: boolean;
+			atomic?: OutsideTransaction<Config, boolean, true>;
 			defaults?: boolean;
 			metrics?: boolean | 'ms' | 'us';
 			onProgress?: (p: BulkProgress) => void;
@@ -2681,7 +2831,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			returning?: string;
 			name?: string;
 			chunk?: number;
-			atomic?: boolean;
+			atomic?: OutsideTransaction<Config, boolean, true>;
 			metrics?: boolean | 'ms' | 'us';
 			onProgress?: (p: BulkProgress) => void;
 		} & CancelOptions<Config>,
@@ -2741,6 +2891,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			metrics?: boolean | 'ms' | 'us';
 			timeout?: number;
 			signal?: AbortSignal;
+			cancelTimeout?: number;
 			onProgress?: (p: BulkProgress) => void;
 		},
 		errProp: 'insertedRows' | 'updatedRows',
@@ -2785,11 +2936,12 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			metrics: boolean | 'ms' | 'us' | undefined,
 		): Promise<QueryResult<never>> => {
 			const c = makeChunk(start, end);
-			const p = (this as Connection).query(c.sql, c.params, {
+			const p = (this as Connection).execute(c.sql, c.params, {
 				name: c.name,
 				paramTypes: c.oids,
 				timeout: opts.timeout,
 				signal: opts.signal,
+				cancelTimeout: opts.cancelTimeout,
 				metrics,
 			}) as Promise<QueryResult<never>>;
 			const statement = c.statement;
@@ -2869,7 +3021,13 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	 *  COPY-format payload (text/csv/binary, matching the SQL) as strings or bytes — chunk
 	 *  boundaries need not align with rows, and Node Readable streams / generators work as-is.
 	 *  Runs SOLO on the connection (pipelined queries wait for it). Resolves with the server's
-	 *  `COPY n` row count. For a rows-in-memory one-liner see copyMany(). */
+	 *  `COPY n` row count. For a rows-in-memory one-liner see copyMany(). Not on an in-process PGlite, which takes
+	 *  no COPY data over its wire protocol. */
+	copyFrom(
+		sql: OnServer<Config, string>,
+		source: CopySource,
+		opts?: { metrics?: boolean | 'ms' | 'us' } & CancelOptions<Config>,
+	): Promise<QueryResult<unknown>>;
 	copyFrom(
 		sql: string,
 		source: CopySource,
@@ -2886,6 +3044,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 				reject,
 				timeout: opts.timeout,
 				signal: opts.signal,
+				cancelTimeout: cancelTimeoutOf(opts.cancelTimeout),
 				copySource: source,
 				group: this.batchGroup, // inside a pipelinedTransaction (chunked copyMany), as query() tags its tasks
 			};
@@ -2904,7 +3063,20 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	 *  `chunk` splits huge loads into one COPY statement per chunk (default: one COPY, which is
 	 *  fastest); with `atomic: false` each chunk COMMITS on its own — the WAL-friendly mode for
 	 *  very large loads (incremental WAL flushes, short transactions; a failure keeps prior
-	 *  chunks and the error carries `insertedRows`), otherwise chunks share one transaction. */
+	 *  chunks and the error carries `insertedRows`), otherwise chunks share one transaction. Not on an in-process
+	 *  PGlite, which takes no COPY data over its wire protocol. */
+	copyMany(
+		table: OnServer<Config, string>,
+		columns: Readonly<Record<string, PgType>>,
+		rows: readonly (readonly unknown[] | Readonly<Record<string, unknown>>)[],
+		opts?: {
+			format?: 'binary' | 'text';
+			chunk?: number;
+			atomic?: OutsideTransaction<Config, boolean, true>;
+			metrics?: boolean | 'ms' | 'us';
+			onProgress?: (p: BulkProgress) => void;
+		} & CancelOptions<Config>,
+	): Promise<QueryResult<unknown>>;
 	copyMany(
 		table: string,
 		columns: Readonly<Record<string, PgType>>,
@@ -2912,7 +3084,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		opts: {
 			format?: 'binary' | 'text';
 			chunk?: number;
-			atomic?: boolean;
+			atomic?: OutsideTransaction<Config, boolean, true>;
 			metrics?: boolean | 'ms' | 'us';
 			onProgress?: (p: BulkProgress) => void;
 		} & CancelOptions<Config> = {},
@@ -2934,7 +3106,12 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			format === 'binary' ? copyRowsBinary(oids, names, part) : copyRowsText(names, part);
 		const t0 = performance.now();
 		const onProgress = opts.onProgress;
-		const cOpts = { metrics: onProgress ? ('us' as const) : opts.metrics, timeout: opts.timeout, signal: opts.signal };
+		const cOpts = {
+			metrics: onProgress ? ('us' as const) : opts.metrics,
+			timeout: opts.timeout,
+			signal: opts.signal,
+			cancelTimeout: opts.cancelTimeout,
+		};
 		const track = onProgress ? { rows: 0, bytes: 0, chunk: 0 } : null;
 		const report = (chunkRows: number, r: QueryResult<unknown>, chunks: number): void => {
 			if (!track || !onProgress) return;
@@ -3017,29 +3194,155 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 
 	/** Server-side cursor over a SELECT on THIS connection — created synchronously, opened
 	 *  lazily on the first next(). Owns the connection's transaction while open (like begin()):
-	 *  don't interleave other transactional work until it's closed/drained. For a dedicated
-	 *  connection per cursor, use pool.cursor(). */
-	cursor<Row = Record<string, unknown>>(opts: CursorOptions): Cursor<Row> {
+	 *  don't interleave other transactional work until it's closed/drained. Inside a transaction
+	 *  of the connection it runs in a savepoint: closing it releases the savepoint, a failure rolls
+	 *  back to it, and the transaction stays the caller's to commit. For a dedicated connection
+	 *  per cursor, use pool.cursor(). */
+	cursor<Row = Record<string, unknown>>(opts: Omit<CursorOptions, 'snapshot'> & SnapshotOption<Config>): Cursor<Row> {
 		return new Cursor<Row>(async () => ({ conn: this, release: () => {} }), opts);
 	}
 
 	/** Run `fn` inside a transaction on THIS connection. Sends BEGIN (with optional isolation/mode options),
-	 *  runs the callback with the transaction-scoped connection (`tx === this`), then COMMITs and resolves
-	 *  with the callback's return value — or ROLLBACKs and rethrows if it throws. A begin() while already in
-	 *  a transaction nests via SAVEPOINT (partial rollback). `transaction()` is an alias. Queries issued
-	 *  concurrently inside (e.g. Promise.all) pipeline on this one connection. */
+	 *  runs the callback with the transaction's connection (`tx`, whose calls reject once the callback has settled),
+	 *  then COMMITs and resolves with the callback's return value — or ROLLBACKs and rethrows if it throws. A begin()
+	 *  while already in a transaction nests via SAVEPOINT (partial rollback), which takes no transaction settings: it
+	 *  rejects any. `transaction()` is an alias. Queries issued concurrently inside (e.g. Promise.all) pipeline on this
+	 *  one connection. */
 	begin<T>(fn: TxFn<T, Config>): Promise<T>;
-	begin<T>(options: TxOptions, fn: TxFn<T, Config>): Promise<T>;
+	begin<T>(options: OutsideTransaction<Config, TxSettings<Config>>, fn: TxFn<T, Config>): Promise<T>;
 	begin<T>(a: TxOptions | TxFn<T, Config>, b?: TxFn<T, Config>): Promise<T> {
 		return typeof a === 'function' ? this.runTx(undefined, a) : this.runTx(a, b!);
 	}
 	transaction<T>(fn: TxFn<T, Config>): Promise<T>;
-	transaction<T>(options: TxOptions, fn: TxFn<T, Config>): Promise<T>;
+	transaction<T>(options: OutsideTransaction<Config, TxSettings<Config>>, fn: TxFn<T, Config>): Promise<T>;
 	transaction<T>(a: TxOptions | TxFn<T, Config>, b?: TxFn<T, Config>): Promise<T> {
 		return typeof a === 'function' ? this.runTx(undefined, a) : this.runTx(a, b!);
 	}
 
-	/** @internal The engine behind `pool.batch`: a whole transaction in ONE round trip. BEGIN (built from
+	/** Run a set of lazy queries (`query(...)` of this connection or of a pool) and statements in object form
+	 *  (`{ sql, params, ...options }`, which cost no lazy query) as ONE ATOMIC transaction, in ONE round
+	 *  trip: BEGIN, the queries and COMMIT are pipelined back-to-back in a single socket write, ended by one Sync — or
+	 *  the transaction rolls back and the call rejects if ANY fails (all-or-nothing). Results in input order. As
+	 *  `pool.batch`, on this connection: `options` configure the transaction (isolation, readOnly, deferrable,
+	 *  snapshot), with `metrics` on the results carry the batch's telemetry as `results.metrics`, and `timeout` and
+	 *  `signal` abort it, as a query's do (see CallCancel). A query's own error carries `failedQueryIndex` (its
+	 *  position in `queries`); an error from the snapshot import or COMMIT has none. Inside a transaction of this
+	 *  connection, the batch runs in a savepoint, pipelined the same way: a failure rolls back only the batch, and the
+	 *  transaction goes on. A savepoint takes no transaction settings or `metrics`. */
+	batch<const Q extends readonly BatchQuery[]>(
+		queries: Q,
+		options: OutsideTransaction<
+			Config,
+			CallCancelOptions<Config, BatchSettings<Config> & { metrics: true | 'ms' | 'us' }>
+		>,
+	): Promise<BatchResults<Q> & { metrics: BatchMetrics }>;
+	batch<const Q extends readonly BatchQuery[]>(
+		queries: Q,
+		options?: OutsideTransaction<
+			Config,
+			CallCancelOptions<Config, BatchSettings<Config>>,
+			CallCancelOptions<Config>
+		>,
+	): Promise<BatchResults<Q> & { metrics?: BatchMetrics }>;
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- `any`: no array relates to the overloads' mapped results
+	batch(queries: readonly BatchQuery[], options?: BatchRunOptions): Promise<any> {
+		return this._batch(queries, options, options?.metrics ? performance.now() : 0);
+	}
+
+	/** @internal `batch`, with `t0` the time the call started: `pool.batch` starts it before it acquires the
+	 *  connection, so the acquire is part of the batch's telemetry. */
+	async _batch(queries: readonly BatchQuery[], options: BatchRunOptions | undefined, t0: number): Promise<BatchResult> {
+		const { timeout, signal: callSignal, cancel, cancelTimeout, ...settings } = options ?? {};
+		const call = { timeout, signal: callSignal, cancel };
+		if (!this.canCancel(call)) throw cancelNeedsPoolError();
+		if (this.inTransaction) {
+			if (hasSettings(settings)) {
+				throw new Error(
+					'batch inside a transaction runs in a savepoint, which takes no transaction settings or `metrics`: pass no options',
+				);
+			}
+			// One at a time per level, as a nested transaction: the savepoint goes out with this call when none is before it
+			return withTimeout(
+				call,
+				(signal) =>
+					this.nested(() =>
+						this.pipelinedSavepoint((c) => queries.map((q, i) => runIndexed(q, c, i)), {
+							signal,
+							cancel,
+							cancelTimeout,
+						})
+					),
+			);
+		}
+		const metrics = options?.metrics;
+		if (!metrics) {
+			return withTimeout(
+				call,
+				(signal) =>
+					this.pipelinedTransaction(settings, (c) => queries.map((q, i) => runIndexed(q, c, i)), {
+						signal,
+						cancel,
+						cancelTimeout,
+					}),
+			);
+		}
+		const acquired = performance.now();
+		const before = this._wireCounters; // the batch holds this connection, so the difference is its own
+		const results: BatchResult = await withTimeout(call, (signal) =>
+			this.pipelinedTransaction(
+				settings,
+				(c) => queries.map((q, i) => runIndexed(q, c, i, metrics)),
+				{ signal, cancel, cancelTimeout },
+			));
+		const after = this._wireCounters;
+		results.metrics = batchMetrics(metrics, t0, acquired, performance.now(), results, {
+			statements: queries.length + (options.snapshot == null ? 2 : 3),
+			writes: after.writes - before.writes,
+			roundTrips: after.roundTrips - before.roundTrips,
+			backendPid: this.backendKey?.pid,
+		});
+		return results;
+	}
+
+	/** Pipeline a set of lazy queries (`query(...)` of this connection or of a pool) and statements in object form, as
+	 *  `batch()` takes them, on this connection with NO
+	 *  transaction: sent back-to-back (~1 round trip), each its OWN autocommit — a failure does NOT roll back the
+	 *  others. Use `batch()` when you need all-or-nothing atomicity. Never rejects for a query error: waits for every
+	 *  query and resolves with one `Promise.allSettled`-style entry per query, in input order. Pipelines even with
+	 *  `pipeline: false`, which only covers independent queries. Behind a transaction pooler it sends one query per
+	 *  round trip, since each is its own transaction. Not available inside a transaction, where the queries can't
+	 *  commit on their own: it rejects there. `timeout` and `signal` abort each query, as a query's do (see
+	 *  CallCancel): the entry of one that the cancel stopped, or that wasn't sent, rejects with the abort's reason. */
+	pipeline<const Q extends readonly BatchQuery[]>(
+		queries: OutsideTransaction<Config, Q>,
+		options?: CallCancelOptions<Config>,
+	): Promise<SettledResults<Q>>;
+	pipeline(
+		queries: readonly BatchQuery[],
+		options?: CallCancel,
+	): Promise<PromiseSettledResult<QueryResult<unknown>>[]> {
+		if (this.inTransaction) {
+			return Promise.reject(
+				new Error(
+					"pipeline is not available in transactions: it runs each query in its own autocommit, which a transaction can't do",
+				),
+			);
+		}
+		if (options !== undefined && !this.canCancel(options)) return Promise.reject(cancelNeedsPoolError());
+		const { timeout, signal: callSignal, cancel, cancelTimeout } = options ?? {};
+		return withTimeout({ timeout, signal: callSignal }, (signal) => {
+			if (signal?.aborted) return Promise.reject(abortReason(signal)); // nothing was sent
+			// each query takes the call's signal: one not sent yet is dropped, and one sent is canceled
+			const defaults = signal === undefined ? undefined : { signal, cancel, cancelTimeout };
+			return Promise.allSettled(
+				this._pipelined(() =>
+					queries.map((q) => runElement(q, this, undefined, defaults) as Promise<QueryResult<unknown>>)
+				),
+			);
+		});
+	}
+
+	/** @internal The engine behind `batch`: a whole transaction in ONE round trip. BEGIN (built from
 	 *  `options`, plus `set transaction snapshot` when one is given), every statement `issue` enqueues, and
 	 *  COMMIT are dispatched back-to-back in the SAME tick, so under pipelining they leave in a single socket
 	 *  write and settle on a single round trip — where begin() pays three (await BEGIN, run the body, await
@@ -3053,16 +3356,19 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	 *  a statement issued after an `await` lands behind COMMIT, outside the transaction. The statements
 	 *  pipeline at any depth, including `pipeline: false` and behind a transaction pooler (one transaction
 	 *  keeps one backend).
+	 *  Given `batch`, as `batch()` gives it, the statements share COMMIT's Sync, so a proxy that waits at each Sync
+	 *  waits once: a failing statement makes the server skip the rest, COMMIT included, and a ROLLBACK goes out ahead
+	 *  of anything queued. Its `signal` aborts the transaction, with a CancelRequest unless `cancel` is false.
 	 *  Allocation-lean by design (batches are hot): no Promise.allSettled records or intermediate arrays — one
 	 *  results array, one shared rejection handler, and one `then` per statement. */
 	pipelinedTransaction<T>(
 		options: BatchOptions | undefined,
 		issue: (conn: Connection<Config>) => Promise<T>[],
+		batch?: { signal?: AbortSignal | undefined; cancel?: boolean | undefined; cancelTimeout?: number | undefined },
 	): Promise<T[]> {
 		if (this.inTransaction) {
 			return Promise.reject(new Error('batch needs a fresh transaction — the connection is already inside one'));
 		}
-		const group: BatchGroup = { failed: false };
 		// One transaction, so its statements pipeline at any depth, even behind a transaction pooler: the
 		// pooler keeps the same backend from BEGIN to COMMIT.
 		let beginSql: string;
@@ -3072,16 +3378,81 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			return Promise.reject(e);
 		}
 		const snapSql = options?.snapshot != null ? setTransactionSnapshotSql(options.snapshot) : null;
+		return this.pipelinedGroup(beginSql, snapSql, issue, 'commit', 'rollback', batch);
+	}
+
+	/** A batch inside a transaction: SAVEPOINT, every statement `issue` enqueues and RELEASE SAVEPOINT dispatched
+	 *  back-to-back as pipelinedTransaction() does, in ONE round trip — where a nested begin() pays three (await
+	 *  SAVEPOINT, run the body, await RELEASE). On a failure, the RELEASE fails along with the statements behind the
+	 *  error (25P02), and one more round trip rolls back to the savepoint and releases it: the transaction goes on,
+	 *  as after a nested begin() that threw. */
+	private async pipelinedSavepoint<T>(
+		issue: (conn: Connection<Config>) => Promise<T>[],
+		batch: GroupRun,
+	): Promise<T[]> {
+		const sp = `postgres_sp_${++this.spCounter}`;
+		try {
+			return await this.pipelinedGroup(
+				`savepoint ${sp}`,
+				null,
+				issue,
+				`release savepoint ${sp}`,
+				`rollback to savepoint ${sp}`,
+				batch,
+			);
+		} catch (e) {
+			// Nothing of the batch may have reached the server, or all of it ran there
+			const { group, tail } = batch;
+			if (group === undefined || !group.sent) throw e;
+			if (await tail!.then(() => group.tail?.sql === `release savepoint ${sp}`, () => false)) throw e;
+			const live = this.state === 'ready' && !isConnectionLost(e);
+			try {
+				await this.execute(`rollback to savepoint ${sp}`);
+				await this.execute(`release savepoint ${sp}`);
+			} catch (rollbackError) {
+				// `e` stays the error thrown; the failed rollback goes with it (see `rollbackError`)
+				if (live) markRollbackFailed(e, rollbackError);
+			}
+			throw e;
+		}
+	}
+
+	// `head` (and `snapSql`, when given), every statement `issue` enqueues and `tail` in the same tick: see
+	// pipelinedTransaction(). `rollback` replaces `tail` when a statement never reached the wire. Given `batch`, they
+	// share the tail's Sync.
+	private pipelinedGroup<T>(
+		head: string,
+		snapSql: string | null,
+		issue: (conn: Connection<Config>) => Promise<T>[],
+		tailSql: string,
+		rollback: string,
+		batch?: GroupRun,
+	): Promise<T[]> {
+		const signal = batch?.signal;
+		if (signal?.aborted) return Promise.reject(abortReason(signal));
+		const group: BatchGroup = {
+			failed: false,
+			rollback,
+			oneSync: batch !== undefined,
+			// a skipped RELEASE SAVEPOINT leaves the transaction failed too, and pipelinedSavepoint rolls back to it
+			recover: batch !== undefined && tailSql === 'commit' ? 'rollback' : undefined,
+			tasks: [],
+			sent: false,
+			stopped: false,
+			canceled: false,
+			cancelAtHead: false,
+			cancelTimeout: cancelTimeoutOf(batch?.cancelTimeout),
+		};
 		const wasExplicit = this.explicitPipeline;
 		this.explicitPipeline = true;
-		const begin = this.query(beginSql) as Promise<unknown>;
-		const snap = snapSql !== null ? this.query(snapSql) as Promise<unknown> : null;
+		this.batchGroup = group; // query() tags every task issued from here on with the group …
+		const begin = this.execute(head) as Promise<unknown>;
+		const snap = snapSql !== null ? this.execute(snapSql) as Promise<unknown> : null;
 		// Statements rejected before they are even queued (closed connection, bad params, pre-aborted signal)
 		// leave no task behind to flip the group, so count what issue() actually got onto the queue.
 		const before = this.queue.length + this.inflight.length;
 		let body: Promise<T>[];
 		let failed = false, firstError: unknown;
-		this.batchGroup = group; // query() tags every task issued from here on with the group …
 		try {
 			body = issue(this);
 		} catch (e) {
@@ -3090,8 +3461,12 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 			firstError = e;
 		}
 		if (failed || this.queue.length + this.inflight.length - before !== body.length) group.failed = true;
-		this.batchTail = true; // … and the next one as its trailing COMMIT
-		const tail = this.query('commit') as Promise<unknown>;
+		this.batchTail = true; // … and the next one as its trailing COMMIT (or RELEASE SAVEPOINT)
+		const tail = this.execute(tailSql) as Promise<unknown>;
+		if (batch !== undefined) {
+			batch.group = group;
+			batch.tail = tail;
+		}
 		this.batchGroup = null;
 		this.batchTail = false;
 		this.explicitPipeline = wasExplicit;
@@ -3099,10 +3474,31 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		const results = new Array<T>(body.length);
 		return new Promise<T[]>((resolve, reject) => {
 			let pending = body.length + (snap ? 3 : 2);
+			let tailFailed = false, tailError: unknown;
+			// Aborted once on the wire, with a cancel: the batch settles with the server's answer, rejecting with this
+			// reason if the cancel stopped it
+			let aborted: Error | undefined;
+			const onAbort = (): void => {
+				const reason = abortReason(signal!);
+				const isAnswered = group.sent && batch!.cancel !== false;
+				this.cancelGroup(group, reason, batch!.cancel !== false);
+				if (isAnswered) aborted = reason;
+				else reject(reason);
+			};
+			signal?.addEventListener('abort', onAbort, { once: true });
 			const done = (): void => {
 				if (--pending !== 0) return;
-				if (failed) reject(firstError);
-				else resolve(results);
+				signal?.removeEventListener('abort', onAbort);
+				// a trailing statement written after the abort rolls back
+				if (aborted !== undefined && (group.stopped || group.tail?.sql === group.rollback)) {
+					failed = true;
+					firstError = aborted;
+				}
+				const error = failed ? firstError : tailFailed ? tailError : undefined;
+				if (!failed && !tailFailed) resolve(results);
+				// the batch's ROLLBACK goes first, so that the connection is out of the transaction once this rejects
+				else if (group.recovery) void group.recovery.then(() => reject(error));
+				else reject(error);
 			};
 			const onError = (e: unknown): void => {
 				if (!failed) { // first to fire = earliest in wire order (an already-rejected statement fires first, as it should)
@@ -3119,7 +3515,14 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 					done();
 				}, onError);
 			}
-			tail.then(done, onError);
+			// The tail's error counts only when nothing before it failed: a RELEASE SAVEPOINT behind a failed statement
+			// fails too (25P02), and it may fire before that statement's error, which callers' wrappers (the
+			// `failedQueryIndex` tag) settle a hop later.
+			tail.then(done, (e: unknown) => {
+				tailFailed = true;
+				tailError = e;
+				done();
+			});
 		});
 	}
 
@@ -3127,44 +3530,74 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	private async runLevel<T>(fn: TxFn<T, Config>, root: boolean): Promise<T> {
 		const level: TransactionLevel = { conn: this, open: true, tail: undefined };
 		if (root) this.txRoot = level;
+		// The callback's `tx`: this connection, whose calls fail once the callback has settled, as the connection then
+		// runs other work. `query` and `cursor` run through `tx` when they run, so they fail then.
+		const tx: TransactionConnection<Config> = new Proxy(this, {
+			get: (conn, key) => {
+				const value: unknown = Reflect.get(conn, key, conn);
+				if (typeof value !== 'function') return value;
+				if (key === 'query' || key === 'cursor') return (...args: unknown[]) => value.apply(tx, args);
+				return (...args: unknown[]) => {
+					if (level.open) return value.apply(conn, args);
+					const error = new Error('@drizzle/postgres: the transaction has ended: `tx` runs no more statements');
+					if (key === 'stream' || key === 'copyTo') throw error;
+					return Promise.reject(error);
+				};
+			},
+		});
 		try {
-			return await inTransactionLevel(level, () => fn(this));
+			// a nested transaction that `fn` opens belongs to this level
+			return await (transactionLevels ??= new AsyncLocalStorage()).run(level, () => fn(tx));
 		} finally {
 			level.open = false;
 			if (root) this.txRoot = undefined;
 		}
 	}
 
-	// nested: a SAVEPOINT (options don't apply — the outermost BEGIN already set the tx's isolation/mode)
+	// nested: a SAVEPOINT, which takes no options (runTx rejects them): the outermost BEGIN set the tx's isolation and mode
 	private async runSavepoint<T>(fn: TxFn<T, Config>): Promise<T> {
 		const sp = `postgres_sp_${++this.spCounter}`;
-		await this.query(`savepoint ${sp}`);
+		await this.execute(`savepoint ${sp}`);
 		try {
 			const r = await this.runLevel(fn, false);
-			await this.query(`release savepoint ${sp}`);
+			await this.execute(`release savepoint ${sp}`);
 			return r;
 		} catch (e) {
 			// roll back to the savepoint (clears any aborted state) and release it; the outer tx continues.
+			const live = this.state === 'ready' && !isConnectionLost(e);
 			try {
-				await this.query(`rollback to savepoint ${sp}`);
-				await this.query(`release savepoint ${sp}`);
-			} catch { /* connection may be broken */ }
+				await this.execute(`rollback to savepoint ${sp}`);
+				await this.execute(`release savepoint ${sp}`);
+			} catch (rollbackError) {
+				// `e` stays the error thrown; the failed rollback goes with it (see `rollbackError`)
+				if (live) markRollbackFailed(e, rollbackError);
+			}
 			throw e;
 		}
 	}
 
 	private runTx<T>(options: TxOptions | undefined, fn: TxFn<T, Config>): Promise<T> {
 		if (!this.inTransaction) return this.runOuterTx(options, fn);
+		if (hasSettings(options)) {
+			return Promise.reject(
+				new Error(
+					'a nested transaction runs in a savepoint, which takes no transaction settings: pass no options',
+				),
+			);
+		}
+		return this.nested(() => this.runSavepoint(fn));
+	}
+
+	// Runs a savepoint (`run`) in the transaction level the call was made in, after the ones before it there.
+	private nested<T>(run: () => Promise<T>): Promise<T> {
 		// The level this call was made in: the calling code's, or the transaction's own for a caller outside any
 		// callback of this connection (a transaction opened with a plain BEGIN, or a level that has ended).
-		const here = transactionLevel();
+		const here = transactionLevels?.getStore();
 		const level = here !== undefined && here.conn === this && here.open
 			? here
 			: (this.txRoot ??= { conn: this, open: true, tail: undefined });
 		// One at a time per level (see TransactionLevel). With none before it, the savepoint goes out with this call.
-		const result = level.tail === undefined
-			? this.runSavepoint(fn)
-			: level.tail.then(() => this.runSavepoint(fn));
+		const result = level.tail === undefined ? run() : level.tail.then(run);
 		const tail = result.then(ignore, ignore);
 		level.tail = tail;
 		void tail.then(() => {
@@ -3174,21 +3607,26 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	}
 
 	private async runOuterTx<T>(options: TxOptions | undefined, fn: TxFn<T, Config>): Promise<T> {
-		await this.query(beginClause(options));
+		await this.execute(beginClause(options));
 		let result: T;
 		let commit: QueryResult<unknown[]>;
 		try {
 			if (typeof options === 'object' && options.snapshot != null) {
-				await this.query(setTransactionSnapshotSql(options.snapshot));
+				await this.execute(setTransactionSnapshotSql(options.snapshot));
 			}
 			result = await this.runLevel(fn, true);
-			commit = await this.query('commit');
+			commit = await this.execute('commit');
 		} catch (e) {
 			// COMMIT that failed already ended the tx server-side, so this ROLLBACK is a harmless no-op then;
 			// otherwise it undoes the work. Either way rethrow the ORIGINAL error.
+			const live = this.state === 'ready' && !isConnectionLost(e);
 			try {
-				await this.query('rollback');
-			} catch { /* connection may be broken; release()/reconnect handles it */ }
+				await this.execute('rollback');
+			} catch (rollbackError) {
+				// release()/reconnect handles the connection. The failed rollback goes with `e` (see `rollbackError`),
+				// unless the connection was already lost, when it can only fail.
+				if (live) markRollbackFailed(e, rollbackError);
+			}
 			throw e;
 		}
 		// Postgres answers COMMIT of an aborted transaction with the ROLLBACK tag: a statement failed inside and the
@@ -3229,9 +3667,14 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	 *  transaction; otherwise the rest of the result is read and dropped. */
 	stream<Row = unknown[]>(
 		sql: string,
-		params: readonly unknown[] = [],
-		opts: StreamOptions & CancelOptions<Config> = {},
+		...args: QueryArgs<ConnectionStreamOptions<Config>, readonly unknown[]>
+	): AsyncIterableIterator<Row>;
+	stream<Row = unknown[]>(
+		sql: string,
+		paramsOrOptions?: readonly unknown[] | StreamOptions,
+		options?: StreamOptions,
 	): AsyncIterableIterator<Row> {
+		const [params, opts] = splitArgs(paramsOrOptions, options);
 		// oxlint-disable-next-line typescript/no-this-alias -- the iterator's own methods rebind `this`
 		const self = this;
 		const buf: Row[] = [];
@@ -3307,8 +3750,8 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		if (!err) {
 			if (opts.snapshot != null) {
 				before = [
-					this.query('begin isolation level repeatable read read only'),
-					this.query(setTransactionSnapshotSql(opts.snapshot)),
+					this.execute('begin isolation level repeatable read read only'),
+					this.execute(setTransactionSnapshotSql(opts.snapshot)),
 				];
 				for (const b of before) b.catch(() => {}); // reported through the stream
 			}
@@ -3317,7 +3760,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 				this.processQueue();
 			}
 			if (opts.snapshot != null) {
-				after = this.query('commit'); // a ROLLBACK when anything above failed
+				after = this.execute('commit'); // a ROLLBACK when anything above failed
 				after.catch(() => {}); // a failed stream reports its own error
 			}
 		}
@@ -3370,7 +3813,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 	 *  boundary-agnostic); nothing is decoded, so memory stays bounded regardless of table size.
 	 *  Buffered bytes above `highWaterMark` (default 512KB) pause the socket where the transport
 	 *  supports pause/resume (node does); `result` resolves with the final 'COPY n' tag. Runs SOLO
-	 *  on the connection like copyFrom — pool users should check a connection out. On a pooled
+	 *  on the connection like copyFrom — `pool.copyTo` checks a connection out for it. On a pooled
 	 *  connection, break/return() cancels the COPY like timeout/signal do (CancelRequest where the
 	 *  transport has one, else the grace-timer teardown). On a single connection or inside a
 	 *  transaction, it ends without a cancel. The driver drops the remaining frames while the server
@@ -3514,6 +3957,7 @@ export class Connection<Config extends ConnectionTypeConfig = ConnectionTypeConf
 		}
 		this.settlePending(e); // never leave an in-flight or queued query hanging
 		this.clearPendingCancel();
+		this.endSession();
 		// The 1s timer is a SAFETY NET for a socket whose end() callback never fires — it must be cleared on
 		// the normal path, or every closed connection leaves a pending timer (Node lingers up to a second
 		// before exiting; Deno's test sanitizer reports it as a leak).
@@ -3559,4 +4003,36 @@ export function createPooledConnection(config: ConnectConfig, decode?: DecodeSta
 	const conn = new Connection<{ pooled: true }>(config, decode);
 	pooledConnections.add(conn);
 	return conn;
+}
+
+// Assemble a batch's telemetry from its timings, its connection's counters and its queries' own metrics.
+function batchMetrics(
+	unit: true | 'ms' | 'us',
+	t0: number,
+	acquired: number,
+	end: number,
+	results: QueryResult<unknown>[],
+	wire: { statements: number; writes: number; roundTrips: number; backendPid: number | undefined },
+): BatchMetrics {
+	// The same conversion as a query's metrics: 'us' multiplies float ms by 1000, 'ms' rounds, true keeps floats.
+	const c = unit === 'us' ? (x: number) => Math.round(x * 1000) : unit === 'ms' ? Math.round : (x: number) => x;
+	const queries: QueryMetrics[] = new Array(results.length);
+	let parsed = 0, reused = 0, unnamed = 0;
+	for (let i = 0; i < results.length; i++) {
+		const m = results[i]!.metrics!;
+		queries[i] = m;
+		if (m.statementName === undefined) unnamed++;
+		else if (m.prepared) reused++;
+		else parsed++;
+	}
+	return {
+		unit: unit === 'us' ? 'us' : 'ms',
+		acquire: c(acquired - t0),
+		total: c(end - t0),
+		...wire,
+		parsed,
+		reused,
+		unnamed,
+		queries,
+	};
 }

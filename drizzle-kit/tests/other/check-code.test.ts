@@ -1061,7 +1061,6 @@ test('check takes --code and --skip-code', async () => {
 	expect(res.options).toStrictEqual({
 		dialect: 'postgresql',
 		out: 'test',
-		ignoreConflicts: undefined,
 		output: 'text',
 		code: 'src',
 		skipCode: true,

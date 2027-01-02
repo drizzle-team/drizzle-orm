@@ -20,8 +20,10 @@ export async function negotiateSslRequest(readable: unknown, writable: unknown):
 	const reader = (readable as { getReader(): ByteReader }).getReader();
 	const writer = (writable as { getWriter(): ByteWriter }).getWriter();
 	try {
-		await writer.write(W.sslRequest());
-		const { value, done } = await reader.read();
+		// the read is posted before the write: on deployed Workers, a reply buffered before `read()` makes the
+		// first write after `startTls()` fail with "Network connection lost." (cloudflare/workerd#8882)
+		const reply = reader.read();
+		const [{ value, done }] = await Promise.all([reply, writer.write(W.sslRequest())]);
 		if (done || !value || value.byteLength === 0) {
 			throw new Error('@drizzle-team/postgres/cf: connection closed during the SSLRequest exchange');
 		}
@@ -77,7 +79,8 @@ export async function sendCancelRequest(
 // and in Deno / Cloudflare Workers with nodejs_compat).
 import { Duplex } from 'node:stream';
 
-export function duplexFromWeb(readable: unknown, writable: unknown): Duplex {
+/** `close` closes the socket the streams belong to: the duplex calls it when it closes, whichever way. */
+export function duplexFromWeb(readable: unknown, writable: unknown, close: () => unknown): Duplex {
 	// Hand-rolled rather than Duplex.from({ readable, writable }): that overload is Node-only — Deno's
 	// node:stream compat rejects it outright (ERR_INVALID_ARG_TYPE, surfacing as the baffling "Cannot read
 	// properties of undefined (reading 'endsWith')"), which made @drizzle-team/postgres/deno fail on EVERY connect. The
@@ -124,7 +127,9 @@ export function duplexFromWeb(readable: unknown, writable: unknown): Duplex {
 		},
 		destroy(err: Error | null, cb: (err?: Error | null) => void) {
 			reader.cancel?.().catch(() => {/* already closed */});
-			writer.abort?.().catch(() => {/* already closed/closing */});
+			try {
+				void Promise.resolve(close()).catch(() => {/* already closed */});
+			} catch { /* already closed */ }
 			cb(err);
 		},
 	});

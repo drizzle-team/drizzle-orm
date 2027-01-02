@@ -1,7 +1,7 @@
 // replication(): logical replication over the real auth/transport stack (TCP + SCRAM here).
 // Requires the local cluster with wal_level=logical (test/setup-pg.sh cluster, reconfigured).
 import { describe, expect, test } from 'bun:test';
-import { replicate } from '../../src/cdc.ts';
+import { replicate } from '../../src/cdc-node.ts';
 import {
 	batchTransactions,
 	Collect,
@@ -2383,17 +2383,17 @@ describe('replication() reads the connection settings it shares with queries', (
 		const transport: Transport = {
 			connect: (target, signal) => {
 				dialed.push(`${target.host}:${target.port}`);
-				return nodeTransport(target, signal);
+				return nodeTransport.connect(target, signal);
 			},
 		};
 		const seen: string[] = [];
 		const plugin: Plugin = {
 			name: 'seen',
-			onConnect: ({ database }) => void seen.push(`connect ${database}`),
+			onConnect: ({ database, host }) => void seen.push(`connect ${database} ${host}`),
 			onQueryStart: ({ sql }) => void seen.push(`start ${sql}`),
 			onQueryEnd: (_, { sql }, m) => void seen.push(`end ${sql} rows=${m.rowCount}`),
 			onQueryError: (_, { sql }) => void seen.push(`error ${sql}`),
-			onDisconnect: ({ error }) => void seen.push(`disconnect ${error ? 'error' : 'clean'}`),
+			onDisconnect: ({ error, host }) => void seen.push(`disconnect ${error ? 'error' : 'clean'} ${host}`),
 		};
 		const repl = await replication({ ...TEST_CONFIG, transport, plugins: [plugin] } as ReplicationConfig);
 		await repl.identify();
@@ -2401,12 +2401,12 @@ describe('replication() reads the connection settings it shares with queries', (
 		repl.end();
 		expect(dialed).toHaveLength(1);
 		expect(seen).toEqual([
-			`connect ${TEST_DATABASE}`,
+			`connect ${TEST_DATABASE} ${dialed[0]!.split(':')[0]}`,
 			'start IDENTIFY_SYSTEM',
 			'end IDENTIFY_SYSTEM rows=1',
 			'start select nope',
 			'error select nope',
-			'disconnect clean',
+			`disconnect clean ${dialed[0]!.split(':')[0]}`,
 		]);
 	}, TEST_TIMEOUT);
 
@@ -2415,7 +2415,7 @@ describe('replication() reads the connection settings it shares with queries', (
 		const transport: Transport = {
 			connect: (target, signal) => {
 				dials++;
-				return nodeTransport(target, signal);
+				return nodeTransport.connect(target, signal);
 			},
 		};
 		const connects: string[] = [];

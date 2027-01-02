@@ -24,7 +24,7 @@ export class PgRemoteSession<
 	constructor(
 		private client: RemoteCallback,
 		dialect: PgDialect,
-		private relations: TRelations,
+		_relations: TRelations,
 		private options: PgRemoteSessionOptions = {},
 	) {
 		super(dialect);

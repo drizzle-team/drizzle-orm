@@ -9,6 +9,7 @@ import {
 	CollectNullable,
 	type Connection,
 	defineType,
+	isConnectFailed,
 	Json,
 	JsonArray,
 	Jsonb,
@@ -16,6 +17,7 @@ import {
 	Nullable,
 	PgError,
 	type Pool,
+	type QueryResult,
 	rawParams,
 	Shape,
 	type ShapeEntries,
@@ -27,6 +29,7 @@ import { parseErrorFields, PgError as PgErrorClass } from '../../src/errors.ts';
 import { box2d, box3d, geometry } from '../../src/geometry.ts';
 import { client } from '../../src/http.ts';
 import type * as json from '../../src/json.ts';
+import { LazyQuery } from '../../src/lazy-query.ts';
 import type { Plugin } from '../../src/plugin.ts';
 import { parseDataRow, Parser, parseRowDescription, type RawMessage, W } from '../../src/protocol.ts';
 import { ShapeMismatchError } from '../../src/shape-compat.ts';
@@ -60,18 +63,16 @@ function tests(suite: Suite): void {
 			) {
 				expect(mod[absent]).toBeUndefined();
 			}
-			// the http entry's factory is `client`
+			// a stateless entry's client holds no connection or pool: its one factory is `client`
 			expect(typeof (mod.connect ?? mod.client)).toBe('function');
 			expect(typeof mod.PgError).toBe('function');
+			expect(typeof mod.defaultDecoders).toBe('object'); // a Map of decoders
 		});
 
-		test('a wire entry exports connect, createPool, Connection, Pool and the default decoders', () => {
+		test('a wire entry exports Connection and Pool', () => {
 			const mod = driver.entry;
-			expect(typeof mod.connect).toBe('function');
-			expect(typeof mod.createPool).toBe('function');
 			expect(typeof mod.Connection).toBe('function');
 			expect(typeof mod.Pool).toBe('function');
-			expect(typeof mod.defaultDecoders).toBe('object'); // a Map of decoders
 		});
 	});
 
@@ -81,7 +82,11 @@ function tests(suite: Suite): void {
 		const { afterEach, driver, expect, test } = suite;
 
 		type Entry = { connect(config: unknown): Promise<Connection>; createPool(config: unknown): Pool };
-		const entry = () => driver.entry as Entry;
+		// a stateless entry's one factory, `client`, stands for both: its client holds no connection or pool
+		const entry = (): Entry => {
+			const mod = driver.entry as Partial<Entry> & { client?: (config: unknown) => never };
+			return mod.client ? { connect: async (c) => mod.client!(c), createPool: mod.client } : mod as Entry;
+		};
 		/** The driver's url, and the user and database it names */
 		const target = () => {
 			if (driver.url === undefined) throw new Error('the driver has no url: list these tests in its skipTests');
@@ -436,6 +441,60 @@ function tests(suite: Suite): void {
 					expect((await pool.query(`select id from ${t}`)).rows as unknown).toEqual([[1]]);
 				} finally {
 					await pool.query(`drop table if exists ${t}`);
+					await pool.end();
+				}
+			});
+
+			test('`tx` rejects statements once its callback has settled', async () => {
+				const t = name('basics_tx_ended');
+				const pool = testPool({ max: 1 });
+				const ended = /the transaction has ended/;
+				try {
+					await pool.query(`create table ${t} (id int)`);
+					// a statement of a branch that outlives the rollback
+					let late: Promise<unknown> | undefined;
+					await expect(pool.transaction(async (tx) => {
+						late = new Promise((r) => setTimeout(r, 50)).then(() => tx.execute(`insert into ${t} values (1)`));
+						throw new Error('roll back');
+					})).rejects.toThrow('roll back');
+					await expect(late).rejects.toThrow(ended);
+					// `tx` kept past its callback, while another transaction holds the connection
+					let kept: { query(sql: string): PromiseLike<unknown> } | undefined;
+					await pool.transaction(async (tx) => {
+						kept = tx;
+					});
+					await pool.transaction(async (tx) => {
+						await expect(Promise.resolve(kept!.query(`insert into ${t} values (2)`))).rejects.toThrow(ended);
+						await tx.query(`insert into ${t} values (3)`);
+					});
+					// a lazy query built in the callback and run after it, and a nested transaction's `tx`
+					let lazy: PromiseLike<unknown> | undefined;
+					await pool.transaction(async (tx) => {
+						lazy = tx.query(`insert into ${t} values (4)`);
+						let inner: { query(sql: string): PromiseLike<unknown> } | undefined;
+						await tx.transaction(async (sp) => {
+							inner = sp;
+						});
+						await expect(Promise.resolve(inner!.query(`insert into ${t} values (5)`))).rejects.toThrow(ended);
+						await tx.query(`insert into ${t} values (6)`);
+					});
+					await expect(Promise.resolve(lazy)).rejects.toThrow(ended);
+					expect((await pool.query(`select id from ${t} order by id`)).rows as unknown).toEqual([[3], [6]]);
+				} finally {
+					await pool.query(`drop table if exists ${t}`);
+					await pool.end();
+				}
+			});
+
+			test('`tx` streams throw once its callback has settled', async () => {
+				const pool = testPool({ max: 1 });
+				try {
+					let kept: { stream(sql: string): unknown } | undefined;
+					await pool.transaction(async (tx) => {
+						kept = tx;
+					});
+					expect(() => kept!.stream('select 1')).toThrow(/the transaction has ended/);
+				} finally {
 					await pool.end();
 				}
 			});
@@ -1252,6 +1311,7 @@ function tests(suite: Suite): void {
 					await c.query(DDL(`${K}_wtx`));
 					const rows = Array.from({ length: 30 }, (_, i) => mkRow(i));
 					const e = await caught(() =>
+						// @ts-expect-error - a transaction's connection takes no `atomic: false`: the runtime check, for an untyped caller
 						c.begin((tx) => tx.bulkInsert(`${K}_wtx`, COLS, rows, { chunk: 10, atomic: false }))
 					);
 					expect(String((e as Error).message)).toContain('atomic:false inside an open transaction');
@@ -1458,7 +1518,7 @@ function tests(suite: Suite): void {
 			// without limit: 6,000 distinct 64-row statements measured 387 MB of backend memory. The three tests below guard
 			// the rules that keep that from happening (Connection.valuesStatement): a text is named only once it repeats,
 			// and the named ones stay within a memory budget, the least recently used closed on the server.
-			const named = async (c: { query: (sql: string) => Promise<{ rows: unknown[] }> }) => {
+			const named = async (c: { query: (sql: string) => PromiseLike<{ rows: unknown[] }> }) => {
 				const r = await c.query("select count(*)::int4 from pg_prepared_statements where name like '\\_iv%'");
 				return (r.rows[0] as unknown[])[0] as number;
 			};
@@ -1966,7 +2026,7 @@ function tests(suite: Suite): void {
 
 			test('end() while a query is in flight settles the promise (no hung promise)', async () => {
 				const c = await testConnect();
-				const inflight = caught(() => c.query('select pg_sleep(5)'));
+				const inflight = caught(() => c.execute('select pg_sleep(5)'));
 				await c.end();
 				const err = await inflight;
 				expect(err).toBeInstanceOf(Error);
@@ -2134,6 +2194,45 @@ function tests(suite: Suite): void {
 				expect((ok.rows[0] as unknown[])[0]).toBe(1);
 				await c.end();
 			}, 10000);
+
+			test('a canceled query fails its transaction; in a nested transaction it rolls back only that', async () => {
+				const pool = testPool({ max: 1 });
+				const abortIn = (ms: number) => {
+					const ac = new AbortController();
+					setTimeout(() => ac.abort(new Error('stop')), ms);
+					return ac.signal;
+				};
+				const slowInsert = 'insert into tx_abort select 1 from pg_sleep(5)';
+				const committed = async () =>
+					(await pool.query('select n from tx_abort order by n', [], { mode: 'object' })).rows;
+				try {
+					await pool.query('create table if not exists tx_abort (n int)');
+					await pool.query('truncate tx_abort');
+					const failed = await caught(() =>
+						pool.transaction(async (tx) => {
+							await tx.query('insert into tx_abort values (0)');
+							expect(((await caught(() => tx.query(slowInsert, [], { signal: abortIn(100) }))) as Error).message)
+								.toBe('stop');
+							expect(((await caught(() => tx.query('select 1'))) as PgError).code).toBe('25P02');
+						})
+					);
+					expect(failed).toBeInstanceOf(Error);
+					expect(await committed()).toEqual([]);
+
+					await pool.transaction(async (tx) => {
+						await tx.query('insert into tx_abort values (0)');
+						const nested = await caught(() =>
+							tx.transaction((sp) => sp.query(slowInsert, [], { signal: abortIn(100) }))
+						);
+						expect((nested as Error).message).toBe('stop');
+						await tx.query('insert into tx_abort values (2)');
+					});
+					expect(await committed()).toEqual([{ n: 0 }, { n: 2 }]);
+				} finally {
+					await pool.query('drop table if exists tx_abort');
+					await pool.end();
+				}
+			}, 10000);
 		});
 	});
 
@@ -2202,7 +2301,7 @@ function tests(suite: Suite): void {
 				try {
 					await c.query('create temp table cc_ins(id int)');
 					const ps: Promise<unknown>[] = [];
-					for (let i = 0; i < 100; i++) ps.push(c.query('insert into cc_ins values ($1)', [i]));
+					for (let i = 0; i < 100; i++) ps.push(c.execute('insert into cc_ins values ($1)', [i]));
 					await Promise.all(ps);
 					const cnt = await c.query('select count(*)::int from cc_ins');
 					expect(cell0(cnt)).toBe(100);
@@ -2720,11 +2819,12 @@ function tests(suite: Suite): void {
 		// { trace } — run the query through an async wrapper so a rejection carries the awaiting caller's frames
 		// (the raw reject comes from onData with no caller in its stack). See stack-explore.ts for the mechanism.
 		describe('{ trace }: async wrapper surfaces the caller in the error stack', () => {
+			// `execute`: awaiting a lazy `query()` links through its `then`, which drops the caller (see `trace`)
 			async function appQuery(c: Connection) {
-				return await c.query('select bad syntax here', [], { trace: true }); // caller AWAITS -> gets linked
+				return await c.execute('select bad syntax here', [], { trace: true }); // caller AWAITS -> gets linked
 			}
 			async function appQueryNoTrace(c: Connection) {
-				return await c.query('select bad syntax here');
+				return await c.execute('select bad syntax here');
 			}
 
 			test('trace: true -> awaiting caller in the stack; PgError + code preserved; internal cause kept', async () => {
@@ -3060,6 +3160,7 @@ function tests(suite: Suite): void {
 						c.begin((tx) =>
 							tx.copyMany(`${K}_wtx`, COLS, Array.from({ length: 30 }, (_, i) => mkRow(i)), {
 								chunk: 10,
+								// @ts-expect-error - a transaction's connection takes no `atomic: false`: the runtime check
 								atomic: false,
 							})
 						)
@@ -3087,6 +3188,20 @@ function tests(suite: Suite): void {
 		});
 
 		describe('copyTo — COPY … TO STDOUT raw byte relay', () => {
+			test('pool.copyTo checks a connection out for the COPY and releases it after', async () => {
+				const pool = testPool({ max: 1 });
+				try {
+					const it = pool.copyTo('copy (select g from generate_series(1, 3) g) to stdout');
+					const parts: Uint8Array[] = [];
+					for await (const chunk of it) parts.push(chunk);
+					expect(Buffer.concat(parts.map((p) => Buffer.from(p))).toString('utf8')).toBe('1\n2\n3\n');
+					expect(await it.result).toEqual({ command: 'COPY', rowCount: 3 });
+					expect((await pool.execute('select 7::int4 as x', [], { mode: 'object' })).rows[0]).toEqual({ x: 7 });
+				} finally {
+					await pool.end();
+				}
+			}, TEST_TIMEOUT);
+
 			test('text copy: chunks concat to the exact payload; result carries the COPY tag', async () => {
 				const c = await testConnect();
 				try {
@@ -3192,7 +3307,7 @@ function tests(suite: Suite): void {
 
 	suite.describe('cursor', () => {
 		// cursor(): lazy server-side cursors on Pool + Connection with abandonment guards.
-		const { TEST_TIMEOUT, describe, expect, test, testPool, withConn } = suite;
+		const { caught, TEST_TIMEOUT, describe, expect, test, testPool, withConn } = suite;
 
 		const K = `cur_${process.pid}`;
 
@@ -3353,6 +3468,90 @@ function tests(suite: Suite): void {
 				}
 			}, TEST_TIMEOUT);
 		});
+
+		describe('cursor() inside a transaction', () => {
+			// it runs in a savepoint: never commits or rolls back the caller's transaction
+			const count = async (c: Connection, t: string) =>
+				(await c.query(`select count(*)::int4 from ${t}`, [], { mode: 'array' })).rows[0]![0];
+
+			test(
+				'closing it does not commit the transaction: a later failure still rolls back what came before',
+				async () => {
+					await withConn(async (c) => {
+						const t = `${K}_txc`;
+						await c.execute(`create temp table ${t} (x int4)`);
+						const e = await caught(() =>
+							c.transaction(async (tx) => {
+								await tx.execute(`insert into ${t} values (1)`);
+								const rows = await tx.cursor({ sql: 'select g from generate_series(1, 25) g', fetchSize: 10 }).all();
+								expect(rows.length).toBe(25);
+								expect(tx.inTransaction).toBe(true);
+								throw new Error('roll it back');
+							})
+						);
+						expect((e as Error).message).toBe('roll it back');
+						expect(await count(c, t)).toBe(0);
+					});
+				},
+				TEST_TIMEOUT,
+			);
+
+			test('a failed cursor rolls back to its savepoint: the transaction goes on and commits', async () => {
+				await withConn(async (c) => {
+					const t = `${K}_txf`;
+					await c.execute(`create temp table ${t} (x int4)`);
+					await c.transaction(async (tx) => {
+						await tx.execute(`insert into ${t} values (1)`);
+						const e = await caught(() => tx.cursor({ sql: 'select 1/0' }).next());
+						expect(String((e as Error).message)).toMatch(/division by zero/);
+						await tx.execute(`insert into ${t} values (2)`);
+					});
+					expect(await count(c, t)).toBe(2);
+				});
+			}, TEST_TIMEOUT);
+
+			test('closed early, it leaves the transaction open; fullScan puts back its planner setting', async () => {
+				await withConn(async (c) => {
+					await c.transaction(async (tx) => {
+						const before = (await tx.query(`show cursor_tuple_fraction`, [], { mode: 'array' })).rows[0]![0];
+						const cur = tx.cursor({ sql: 'select g from generate_series(1, 100) g', fetchSize: 10, fullScan: true });
+						await cur.next();
+						expect((await tx.query(`show cursor_tuple_fraction`, [], { mode: 'array' })).rows[0]![0]).toBe('1');
+						await cur.close();
+						expect(tx.inTransaction).toBe(true);
+						expect((await tx.query(`show cursor_tuple_fraction`, [], { mode: 'array' })).rows[0]![0]).toBe(before);
+					});
+				});
+			}, TEST_TIMEOUT);
+
+			test('an abandoned cursor rolls back to its savepoint, not the transaction', async () => {
+				await withConn(async (c) => {
+					const t = `${K}_txi`;
+					await c.execute(`create temp table ${t} (x int4)`);
+					await c.transaction(async (tx) => {
+						await tx.execute(`insert into ${t} values (1)`);
+						const cur = tx.cursor({ sql: 'select g from generate_series(1, 100) g', fetchSize: 10, idleTimeoutMs: 50 });
+						await cur.next();
+						await new Promise((r) => setTimeout(r, 200));
+						const e = await caught(() => cur.next());
+						expect(String((e as Error).message)).toMatch(/idle/);
+						expect(tx.inTransaction).toBe(true);
+					});
+					expect(await count(c, t)).toBe(1);
+				});
+			}, TEST_TIMEOUT);
+
+			test('a snapshot cursor rejects: a snapshot needs a fresh transaction', async () => {
+				await withConn(async (c) => {
+					await c.transaction(async (tx) => {
+						// @ts-expect-error - a transaction's connection takes no `snapshot`: the runtime check, for an untyped caller
+						const e = await caught(() => tx.cursor({ sql: 'select 1', snapshot: 'x-y-z' }).next());
+						expect(String((e as Error).message)).toMatch(/fresh transaction/);
+						expect(await tx.execute('select 1').then(() => true)).toBe(true);
+					});
+				});
+			}, TEST_TIMEOUT);
+		});
 	});
 
 	suite.describe('datestyle', () => {
@@ -3365,7 +3564,7 @@ function tests(suite: Suite): void {
 		const NOT_ISO = /cannot decode ".+" as a date or timestamp: it is not ISO text/;
 		const TS = "select '2024-02-03 12:34:56.789+00'::timestamptz as v";
 		const iso = (r: { rows: unknown[] }) => ((r.rows[0] as unknown[])[0] as Date).toISOString();
-		const show = async (c: { query(sql: string): Promise<{ rows: unknown[] }> }, name: string) =>
+		const show = async (c: { query(sql: string): PromiseLike<{ rows: unknown[] }> }, name: string) =>
 			(((await c.query(`show ${name}`)).rows[0]) as string[])[0];
 
 		describe('DateStyle', () => {
@@ -3388,9 +3587,9 @@ function tests(suite: Suite): void {
 					await c.query("set time zone 'UTC'");
 					await c.query("set datestyle = 'German'");
 					expect(c.serverParams.DateStyle).toBe('German, DMY');
-					await expect(c.query(TS)).rejects.toThrow('cannot decode "03.02.2024 12:34:56.789 UTC"');
-					await expect(c.query("select '2024-02-03'::date as v", [], { mode: 'object' })).rejects.toThrow(NOT_ISO);
-					await expect(c.query("select array['2024-02-03 12:00'::timestamp] as v")).rejects.toThrow(NOT_ISO);
+					await expect(c.execute(TS)).rejects.toThrow('cannot decode "03.02.2024 12:34:56.789 UTC"');
+					await expect(c.execute("select '2024-02-03'::date as v", [], { mode: 'object' })).rejects.toThrow(NOT_ISO);
+					await expect(c.execute("select array['2024-02-03 12:00'::timestamp] as v")).rejects.toThrow(NOT_ISO);
 					expect((await c.query("select 1 as n, '2024-02-03'::date::text as d")).rows).toEqual([[1, '03.02.2024']]);
 					await c.query('reset datestyle');
 					expect(c.serverParams.DateStyle).toMatch(/^ISO, /);
@@ -3417,7 +3616,7 @@ function tests(suite: Suite): void {
 				await withConn(async (c) => {
 					await c.transaction(async (tx) => {
 						await tx.query("set local datestyle = 'Postgres'");
-						await expect(tx.query(TS)).rejects.toThrow(NOT_ISO);
+						await expect(tx.execute(TS)).rejects.toThrow(NOT_ISO);
 					});
 					expect(c.serverParams.DateStyle).toMatch(/^ISO, /);
 					expect(iso(await c.query(TS))).toBe('2024-02-03T12:34:56.789Z');
@@ -3429,7 +3628,7 @@ function tests(suite: Suite): void {
 				const s = await testConnect({ options: '-c datestyle=German -c timezone=UTC', temporal: 'string' });
 				try {
 					expect(c.serverParams.DateStyle).toBe('German, DMY');
-					await expect(c.query(TS)).rejects.toThrow(NOT_ISO);
+					await expect(c.execute(TS)).rejects.toThrow(NOT_ISO);
 					expect((await s.query(TS)).rows).toEqual([['03.02.2024 12:34:56.789 UTC']]);
 				} finally {
 					await Promise.all([c.end(), s.end()]);
@@ -3711,7 +3910,7 @@ function tests(suite: Suite): void {
 				await conn.end();
 				let p: Promise<unknown>;
 				expect(() => {
-					p = conn.query('select 1');
+					p = conn.execute('select 1');
 					void p;
 				}).not.toThrow();
 				const e = await caught(() => p!);
@@ -4053,15 +4252,46 @@ function tests(suite: Suite): void {
 		});
 
 		describe('query() arg ergonomics', () => {
-			test('query(sql, opts) arg-shifts a known-options object; a params mistake gets a pointed TypeError', async () => {
+			test('options in the params position take the params as `params`', async () => {
 				const conn = await testConnect();
 				try {
-					// all keys are known QueryOptions -> treated as the options argument
-					const r = await conn.query('select 1 as x', { mode: 'object' } as never);
-					expect(r.rows[0] as unknown).toEqual({ x: 1 });
-					// an unknown-key object is NOT options -> the params error says the fix
-					const err = await caught(() => conn.query('select $1', { id: 5 } as never));
-					expect((err as Error).message).toMatch(/params must be an array — pass options as the THIRD argument/);
+					const lazy = conn.query('select $1::int4 as x', { params: [5], mode: 'object' });
+					const { params, options } = lazy.toSQL(); // the sql is the runner's: aurora's names its params `:pN`
+					expect({ params, options }).toEqual({ params: [5], options: { mode: 'object' } });
+					expect((await lazy).rows).toEqual([{ x: 5 }]);
+					expect((await conn.execute('select $1::int4 as x', { params: [6], mode: 'object' })).rows).toEqual([{
+						x: 6,
+					}]);
+					expect((await conn.execute('select 7::int4 as x', { mode: 'object' })).rows).toEqual([{ x: 7 }]);
+				} finally {
+					await conn.end();
+				}
+			});
+
+			test('an object in the params position with options after it, or a `params` that is not an array, gets a pointed TypeError', async () => {
+				const conn = await testConnect();
+				try {
+					const pointed =
+						/params must be an array — pass options as query\(sql, params, options\) or query\(sql, \{ params, \.\.\.options \}\)/;
+					expect(String(await caught(() => conn.query('select $1', { id: 5 } as never, {})))).toMatch(pointed);
+					expect(String(await caught(() => conn.execute('select $1', { params: { id: 5 } } as never)))).toMatch(
+						pointed,
+					);
+				} finally {
+					await conn.end();
+				}
+			});
+
+			test('stream takes options in the params position, with the params as `params`', async () => {
+				const conn = await testConnect();
+				try {
+					const streamed: unknown[] = [];
+					for await (const row of conn.stream('select $1::int4 as x', { params: [8], mode: 'object' })) {
+						streamed.push(row);
+					}
+					expect(streamed).toEqual([{ x: 8 }]);
+					const mistaken = conn.stream('select $1', { id: 5 } as never, {});
+					expect(String(await caught(() => mistaken.next()))).toMatch(/params must be an array/);
 				} finally {
 					await conn.end();
 				}
@@ -4101,11 +4331,11 @@ function tests(suite: Suite): void {
 				}
 			});
 
-			test('Pool instances expose no sql/listen/notify/subscribe/copy member', async () => {
+			test('Pool instances expose no sql/listen/notify/subscribe member', async () => {
 				const pool = testPool({ max: 1 });
 				try {
 					const inst = pool as unknown as Record<string, unknown>;
-					for (const absent of ['sql', 'listen', 'notify', 'subscribe', 'copyTo']) {
+					for (const absent of ['sql', 'listen', 'notify', 'subscribe']) {
 						expect(inst[absent]).toBeUndefined();
 					}
 				} finally {
@@ -4118,7 +4348,7 @@ function tests(suite: Suite): void {
 				try {
 					const asArr = c as unknown as { query: (...a: unknown[]) => Promise<unknown> };
 					const err = await caught(() => asArr.query(['select ', '::int4 as x'], [1]));
-					expect((err as Error).message).toMatch(/sql must be a string — the builder-chunks array form was removed/);
+					expect((err as Error).message).toMatch(/sql must be a string/);
 					const ok = await c.query('select 1::int4 as x');
 					expect((ok.rows[0] as unknown[])[0]).toBe(1);
 				} finally {
@@ -4906,7 +5136,7 @@ function tests(suite: Suite): void {
 				open.push(c);
 				const sql = 'select * from generate_series(1,200) g';
 				const durations = (
-					m: NonNullable<Awaited<ReturnType<typeof c.query>>['metrics']>,
+					m: NonNullable<QueryResult<unknown>['metrics']>,
 				) => [m.queueWait, m.write, m.ttfb, m.download, m.decode, m.total];
 				const mms = (await c.query(sql, [], { metrics: 'ms' })).metrics!;
 				expect(mms.unit).toBe('ms');
@@ -5210,7 +5440,7 @@ function tests(suite: Suite): void {
 				}
 			}, TEST_TIMEOUT);
 
-			test('outsideTransaction() lifts the ban (survives the lazy PoolQuery)', async () => {
+			test('outsideTransaction() lifts the ban (survives the lazy query)', async () => {
 				const pool = testPool({ max: 5 });
 				try {
 					// resolving is the assertion: a guard misfire would reject and fail the test
@@ -5317,6 +5547,31 @@ function tests(suite: Suite): void {
 					pool.release(held);
 					const again = await pool.acquire(); // the slot is still usable
 					pool.release(again);
+				} finally {
+					await pool.end();
+				}
+			}, TEST_TIMEOUT);
+
+			// https://github.com/drizzle-team/drizzle-orm/issues/6760
+			test('the timeout of an exhausted pool is a connect failure, for exclusive and shared waits alike', async () => {
+				const pool = testPool({ max: 1, acquireTimeoutMillis: 200 });
+				try {
+					const held = await pool.acquire();
+					try {
+						const errors = [
+							await caught(() => pool.acquire()),
+							await caught(() => pool.query('select 1')),
+							await caught(() => pool.transaction((tx) => tx.query('select 1'))),
+							await caught(() => pool.pipeline([pool.query('select 1')])),
+						];
+						// none of them ran, so each can be retried
+						expect(
+							errors.map((e) => [String((e as Error).message).match(/acquire timed out/)?.[0], isConnectFailed(e)]),
+						)
+							.toEqual(errors.map(() => ['acquire timed out', true]));
+					} finally {
+						pool.release(held);
+					}
 				} finally {
 					await pool.end();
 				}
@@ -6093,12 +6348,12 @@ function tests(suite: Suite): void {
 				void pool.end();
 			});
 
-			test('Pool exposes no COPY TO / cursor / native-libpq methods (copyFrom/copyMany ARE supported)', () => {
+			test('Pool exposes the COPY and cursor methods a connection has', () => {
 				const pool = testPool({ applicationName: appName() });
 				const p = pool as unknown as Record<string, unknown>;
 				expect(typeof p.copyFrom).toBe('function');
 				expect(typeof p.copyMany).toBe('function');
-				expect(p.copyTo).toBeUndefined();
+				expect(typeof p.copyTo).toBe('function');
 				expect(typeof p.cursor).toBe('function'); // cursor() shipped 2026-07-10
 				void pool.end();
 			});
@@ -6638,7 +6893,7 @@ function tests(suite: Suite): void {
 			test('any string containing a NUL byte throws the documented client-side error', () => {
 				fc.assert(
 					fc.property(fc.string(), fc.string(), (a, b) => {
-						const withNul = a.replace(/ /g, '') + ' ' + b.replace(/ /g, '');
+						const withNul = a.replaceAll('\0', '') + '\0' + b.replaceAll('\0', '');
 						expect(() => encodeParam(withNul)).toThrow(/NUL byte \(0x00\)/);
 					}),
 					{ seed: SEED, numRuns: 200 },
@@ -7512,6 +7767,7 @@ function tests(suite: Suite): void {
 
 			test('rejects inside an open transaction', async () => {
 				await withConn(async (c) => {
+					// @ts-expect-error - a transaction's connection takes no `snapshot`: the runtime check, for an untyped caller
 					const e = await caught(() => c.begin((tx) => tx.query('select 1', [], { snapshot: 'x-y-z' })));
 					expect(String((e as Error).message)).toMatch(/fresh transaction/);
 				});
@@ -7575,6 +7831,7 @@ function tests(suite: Suite): void {
 
 			test('rejects inside an open transaction', async () => {
 				await withConn(async (c) => {
+					// @ts-expect-error - a transaction's connection takes no `snapshot`: the runtime check, for an untyped caller
 					const e = await caught(() => c.begin((tx) => collect(tx.stream('select 1', [], { snapshot: 'x-y-z' }))));
 					expect(String((e as Error).message)).toMatch(/fresh transaction/);
 				});
@@ -9148,23 +9405,29 @@ function tests(suite: Suite): void {
 				TEST_TIMEOUT,
 			);
 
-			test('connection-level failures still REJECT: timeout, and wire+shape/binary are refused', async () => {
-				const c = await testPooledConnect();
-				try {
-					const err = await caught(() => c.query('select pg_sleep(2)', [], { mode: 'wire', timeout: 60 }));
-					expect(err).toBeInstanceOf(Error);
-					expect(err).not.toBeInstanceOf(PgError); // a timeout is not a backend message
-					const combo = await caught(() =>
-						(c as unknown as { query: (...a: unknown[]) => Promise<unknown> }).query('select 1', [], {
-							mode: 'wire',
-							binary: true,
-						})
-					);
-					expect((combo as Error).message).toMatch(/shape\/binary decode options don't apply/);
-				} finally {
-					await c.end();
-				}
-			}, TEST_TIMEOUT);
+			test(
+				"connection-level failures still REJECT: timeout; shape and binary don't apply, the frames stay text",
+				async () => {
+					const c = await testPooledConnect();
+					try {
+						const err = await caught(() => c.query('select pg_sleep(2)', [], { mode: 'wire', timeout: 60 }));
+						expect(err).toBeInstanceOf(Error);
+						expect(err).not.toBeInstanceOf(PgError); // a timeout is not a backend message
+						const frames = (opts: object) =>
+							(c as unknown as { query: (...a: unknown[]) => Promise<Uint8Array[]> }).query(
+								'select 1::int4 as x',
+								[],
+								{ mode: 'wire', ...opts },
+							).then((fs) => Buffer.concat(fs.map((f) => Buffer.from(f))));
+						const text = await frames({});
+						expect(await frames({ binary: true })).toEqual(text);
+						expect(await frames({ shape: { x: 'int8:bigint' } })).toEqual(text);
+					} finally {
+						await c.end();
+					}
+				},
+				TEST_TIMEOUT,
+			);
 
 			test(
 				'>64KB pipelined burst: boundaries survive the mid-burst flush; every statement stays whole and ordered',
@@ -11382,7 +11645,7 @@ function tests(suite: Suite): void {
 	suite.describe('query/pool-batch', () => {
 		// Domain: "pool lazy query API" — pool.query() is a lazy thenable, pool.execute() is eager, and
 		// pool.batch() runs a set pipelined (one connection) or concurrently (fan-out). Read-only SELECTs.
-		const { caught, describe, expect, test, testPool, withConn } = suite;
+		const { caught, describe, expect, test, testConnect, testPool, withConn } = suite;
 
 		const cell = (r: { rows: unknown[] }, k: string) => (r.rows[0] as Record<string, unknown>)[k];
 
@@ -11426,6 +11689,366 @@ function tests(suite: Suite): void {
 			});
 		});
 
+		describe('connection.query is lazy; connection.batch / pipeline', () => {
+			// The same lazy and eager queries as the pool's, and batch / pipeline on one connection
+
+			test('connection.query() does not run until awaited; execute() runs now', async () => {
+				await withConn(async (c) => {
+					await c.execute('create temp table lazy_conn (n int)');
+					const q = c.query('insert into lazy_conn values (1)');
+					expect(q.toSQL()).toEqual({ sql: 'insert into lazy_conn values (1)', params: [], options: {} });
+					expect(cell(await c.execute('select count(*)::int as n from lazy_conn', [], { mode: 'object' }), 'n')).toBe(
+						0,
+					);
+					const r = await q;
+					expect(await q).toBe(r); // memoized: awaiting again runs it once
+					expect(cell(await c.execute('select count(*)::int as n from lazy_conn', [], { mode: 'object' }), 'n')).toBe(
+						1,
+					);
+				});
+			});
+
+			test('batch runs the set in one transaction on the connection, in input order', async () => {
+				await withConn(async (c) => {
+					const rs = await c.batch([
+						c.query('select txid_current() as x, pg_backend_pid() as pid, $1::int as n', [0], { mode: 'object' }),
+						c.query('select txid_current() as x, pg_backend_pid() as pid, $1::int as n', [1], { mode: 'object' }),
+					]);
+					rs.forEach((r, i) => expect(cell(r, 'n')).toBe(i));
+					expect(cell(rs[0]!, 'x')).toBe(cell(rs[1]!, 'x')); // one transaction
+					expect(c.inTransaction).toBe(false);
+				});
+			});
+
+			test('batch is all-or-nothing: a failing query rolls the set back and names its index', async () => {
+				await withConn(async (c) => {
+					await c.execute('create temp table batch_conn (n int primary key)');
+					const e = await caught(() =>
+						c.batch([
+							c.query('insert into batch_conn values (1)'),
+							c.query('insert into batch_conn values (1)'),
+						])
+					);
+					expect((e as { code?: string }).code).toBe('23505');
+					expect((e as { failedQueryIndex?: number }).failedQueryIndex).toBe(1);
+					expect(cell(await c.execute('select count(*)::int as n from batch_conn', [], { mode: 'object' }), 'n')).toBe(
+						0,
+					);
+				});
+			});
+
+			test('batch takes transaction options and metrics, as pool.batch', async () => {
+				await withConn(async (c) => {
+					const rs = await c.batch([c.query('show transaction_isolation', [], { mode: 'object' })], {
+						isolation: 'serializable',
+						readOnly: true,
+						metrics: true,
+					});
+					expect(cell(rs[0]!, 'transaction_isolation')).toBe('serializable');
+					expect(rs.metrics!.statements).toBe(3);
+					expect(rs.metrics!.queries).toHaveLength(1);
+				});
+			});
+
+			test('inside a transaction, batch runs in a savepoint: a failure rolls back only the batch', async () => {
+				await withConn(async (c) => {
+					await c.execute('create temp table batch_sp (n int primary key)');
+					const counts = await c.transaction(async (tx) => {
+						await tx.execute('insert into batch_sp values (1)');
+						const e = await caught(() =>
+							tx.batch([tx.query('insert into batch_sp values (2)'), tx.query('insert into batch_sp values (1)')])
+						);
+						expect((e as { failedQueryIndex?: number }).failedQueryIndex).toBe(1);
+						await tx.batch([tx.query('insert into batch_sp values (3)')]);
+						return (await tx.execute('select n from batch_sp order by n')).rows;
+					});
+					expect(counts).toEqual([[1], [3]]);
+				});
+			});
+
+			test('inside a transaction, batch sends its savepoint, statements and release in one round trip', async () => {
+				await withConn(async (c) => {
+					await c.transaction(async (tx) => {
+						await tx.execute('select 1');
+						const before = c._wireCounters.roundTrips;
+						const rs = await tx.batch([tx.query('select 1'), tx.query('select 2')]);
+						expect(rs.map((r) => r.rows)).toEqual([[[1]], [[2]]]);
+						expect(c._wireCounters.roundTrips - before).toBe(1);
+					});
+				});
+			});
+
+			test('inside a transaction, a batch statement that never reaches the wire rolls back the savepoint', async () => {
+				await withConn(async (c) => {
+					await c.execute('create temp table batch_sp_enc (s text)');
+					const rows = await c.transaction(async (tx) => {
+						await tx.execute(`insert into batch_sp_enc values ('before')`);
+						const e = await caught(() =>
+							tx.batch([
+								tx.query('insert into batch_sp_enc values ($1)', ['sent']),
+								tx.query('insert into batch_sp_enc values ($1)', ['nul\0byte']), // fails to encode
+							])
+						);
+						expect((e as { failedQueryIndex?: number }).failedQueryIndex).toBe(1);
+						return (await tx.execute('select s from batch_sp_enc')).rows;
+					});
+					expect(rows).toEqual([['before']]); // the sent insert rolled back with the batch; the transaction went on
+				});
+			});
+
+			test('inside a transaction, batch takes no options', async () => {
+				await withConn(async (c) => {
+					await c.transaction(async (tx) => {
+						// the callback's `tx` takes no settings in its types; an untyped caller gets the runtime check
+						// @ts-expect-error - a batch in a transaction runs in a savepoint, which takes no settings
+						const e = await caught(() => tx.batch([tx.query('select 1')], { isolation: 'serializable' }));
+						expect((e as Error).message).toMatch(/takes no transaction settings/);
+					});
+				});
+			});
+
+			test('pipeline settles each query on its own: a failure rolls back nothing else', async () => {
+				await withConn(async (c) => {
+					await c.execute('create temp table pipe_conn (n int primary key)');
+					const rs = await c.pipeline([
+						c.query('insert into pipe_conn values (1)'),
+						c.query('insert into pipe_conn values (1)'),
+						c.query('insert into pipe_conn values (2)'),
+					]);
+					expect(rs.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
+					expect((await c.execute('select n from pipe_conn order by n')).rows).toEqual([[1], [2]]);
+				});
+			});
+
+			test('pipeline is not available in a transaction', async () => {
+				await withConn(async (c) => {
+					await c.transaction(async (tx) => {
+						// @ts-expect-error - a transaction's connection has no pipeline in its types: the runtime check
+						const e = await caught(() => tx.pipeline([tx.query('select 1')]));
+						expect((e as Error).message).toMatch(/pipeline is not available in transactions/);
+					});
+				});
+			});
+
+			test("a lazy query runs on the batch, pipeline or parallel it's passed to", async () => {
+				const pool = testPool({ max: 2 });
+				try {
+					await withConn(async (c) => {
+						await c.execute('select 1'); // past startup: the writes below are the statements' own
+						// a statement that runs on `c` is written to its socket; one that runs on a pool connection is not
+						const ranOnC = async (run: () => Promise<unknown>) => {
+							const before = c.stats.writes;
+							await run();
+							return c.stats.writes > before;
+						};
+						expect(await ranOnC(() => c.batch([pool.query('select 1')]))).toBe(true);
+						expect(await ranOnC(() => c.pipeline([pool.query('select 1')]))).toBe(true);
+						expect(await ranOnC(() => pool.batch([c.query('select 1')]))).toBe(false);
+						expect(await ranOnC(() => pool.pipeline([c.query('select 1')]))).toBe(false);
+						expect(await ranOnC(() => pool.parallel([c.query('select 1')]))).toBe(false);
+					});
+				} finally {
+					await pool.end();
+				}
+			});
+		});
+
+		describe('statements in object form', () => {
+			// batch, pipeline and parallel take `{ sql, params, ...options }` objects, mixed with lazy queries
+
+			test('pool.batch runs objects and lazy queries in order, each decoded by its own mode and shape', async () => {
+				const pool = testPool({ max: 1 });
+				try {
+					const [a, b, c] = await pool.batch([
+						{ sql: 'select $1::int4 as n', params: [1] },
+						pool.query('select 2::int4 as n', [], { mode: 'object' }),
+						{ sql: 'select 3::int8 as n', shape: { n: 'bigint:number' } },
+					]);
+					expect(a.rows).toEqual([[1]]);
+					expect(b.rows).toEqual([{ n: 2 }]);
+					expect(c.rows).toEqual([{ n: 3 }]);
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test('a lazy query passed to a batch runs in it, and awaited after it gives that result without running again', async () => {
+				const pool = testPool({ max: 1 });
+				await pool.execute('create table obj_lazy (x int4)'); // regular table: visible across connections
+				try {
+					const insert = pool.query('insert into obj_lazy values (1) returning x', [], { mode: 'object' });
+					const [inserted, count] = await pool.batch([
+						insert,
+						{ sql: 'select count(*)::int4 as n from obj_lazy', mode: 'object' },
+					]);
+					expect(inserted.rows).toEqual([{ x: 1 }]);
+					expect(count.rows).toEqual([{ n: 1 }]);
+					expect(await insert).toBe(inserted);
+					expect(cell(await pool.execute('select count(*)::int4 as n from obj_lazy', [], { mode: 'object' }), 'n'))
+						.toBe(1);
+				} finally {
+					await pool.execute('drop table if exists obj_lazy');
+					await pool.end();
+				}
+			});
+
+			test('an object that fails names its index, and the batch rolls back', async () => {
+				const pool = testPool({ max: 1 });
+				await pool.execute('create table obj_batch (x int4)');
+				try {
+					const e = await caught(() =>
+						pool.batch([{ sql: 'insert into obj_batch values (1)' }, { sql: 'select 1/0' }])
+					);
+					expect((e as PgError).code).toBe('22012');
+					expect((e as PgError).failedQueryIndex).toBe(1);
+					expect(cell(await pool.execute('select count(*)::int4 as n from obj_batch', [], { mode: 'object' }), 'n'))
+						.toBe(0);
+				} finally {
+					await pool.execute('drop table if exists obj_batch');
+					await pool.end();
+				}
+			});
+
+			test('pool.parallel takes objects too', async () => {
+				const pool = testPool({ max: 2 });
+				try {
+					const settled = await pool.parallel([
+						{ sql: 'select 1::int4 as n' },
+						pool.query('select 2::int4 as n'),
+						{ sql: 'select 1/0' },
+					]);
+					expect(settled[0]).toEqual({ status: 'fulfilled', value: expect.objectContaining({ rows: [[1]] }) });
+					expect(settled[1]).toEqual({ status: 'fulfilled', value: expect.objectContaining({ rows: [[2]] }) });
+					expect(settled[2]!.status).toBe('rejected');
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test('pool.pipeline takes objects too', async () => {
+				const pool = testPool({ max: 1 });
+				try {
+					const [a, b] = await pool.pipeline([{ sql: 'select 4::int4 as n', mode: 'object' }, { sql: 'select 1/0' }]);
+					expect(a).toEqual({ status: 'fulfilled', value: expect.objectContaining({ rows: [{ n: 4 }] }) });
+					expect(b!.status).toBe('rejected');
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test('connection.pipeline takes objects too', async () => {
+				await withConn(async (c) => {
+					const [p] = await c.pipeline([{ sql: 'select 4::int4 as n', mode: 'object' }]);
+					expect(p).toEqual({ status: 'fulfilled', value: expect.objectContaining({ rows: [{ n: 4 }] }) });
+				});
+			});
+
+			test('batch metrics cover objects as they do lazy queries', async () => {
+				const pool = testPool({ max: 1 });
+				try {
+					const r = await pool.batch([{ sql: 'select 1' }, pool.query('select 2')], { metrics: true });
+					expect(r.metrics.queries.length).toBe(2);
+					expect(r[0]!.metrics).toBeDefined();
+					expect(r[1]!.metrics).toBeDefined();
+				} finally {
+					await pool.end();
+				}
+			});
+		});
+
+		describe('the pool takes what a connection takes', () => {
+			// stream, queryTyped and the (sql, options) form, on a connection the pool checks out; a single connection's
+			// abort without a CancelRequest; and a nested transaction, which takes no settings
+
+			test('pool.stream iterates rows on a connection it checks out, and releases it when the loop breaks', async () => {
+				const pool = testPool({ max: 1 });
+				try {
+					const rows: unknown[] = [];
+					for await (const row of pool.stream('select g from generate_series(1, 5) g', [], { mode: 'object' })) {
+						rows.push(row);
+						if (rows.length === 2) break;
+					}
+					expect(rows).toEqual([{ g: 1 }, { g: 2 }]);
+					// the only connection is back: the next call gets it
+					expect(cell(await pool.execute('select 1 as n', [], { mode: 'object' }), 'n')).toBe(1);
+					const all = [];
+					for await (const row of pool.stream('select g from generate_series(1, 3) g')) all.push(row);
+					expect(all).toEqual([[1], [2], [3]]);
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test('pool.queryTyped runs on a connection it checks out', async () => {
+				const pool = testPool({ max: 1 });
+				try {
+					const r = await pool.queryTyped('select 7::int4 as n', [], [{ name: 'n', oid: 23, format: 'text' }], {
+						mode: 'object',
+					});
+					expect(cell(r, 'n')).toBe(7);
+					expect(cell(await pool.execute('select 1 as n', [], { mode: 'object' }), 'n')).toBe(1);
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test('pool.query and pool.execute take options in the params position, with the params as `params`, as a connection does', async () => {
+				const pool = testPool();
+				try {
+					expect((await pool.query('select $1::int4 as n', { params: [1], mode: 'object' })).rows).toEqual([{ n: 1 }]);
+					expect((await pool.execute('select 2::int4 as n', { mode: 'object' })).rows).toEqual([{ n: 2 }]);
+					expect(String(await caught(() => pool.execute('select 3 as n', { mode: 'object' } as never, {})))).toMatch(
+						/params must be an array/,
+					);
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test('pool.stream takes options in the params position, with the params as `params`', async () => {
+				const pool = testPool();
+				try {
+					const streamed: unknown[] = [];
+					for await (const row of pool.stream('select $1::int4 as n', { params: [4], mode: 'object' })) {
+						streamed.push(row);
+					}
+					expect(streamed).toEqual([{ n: 4 }]);
+				} finally {
+					await pool.end();
+				}
+			});
+
+			test('a single connection takes timeout and signal with cancel: false', async () => {
+				await withConn(async (c) => {
+					const r = await c.execute('select 1 as n', [], { mode: 'object', timeout: 5000, cancel: false });
+					expect(cell(r, 'n')).toBe(1);
+					const lazy = await c.query('select 2 as n', [], {
+						mode: 'object',
+						signal: new AbortController().signal,
+						cancel: false,
+					});
+					expect(cell(lazy, 'n')).toBe(2);
+				});
+			});
+
+			test('a nested transaction takes no transaction settings, as a batch in a transaction', async () => {
+				await withConn(async (c) => {
+					await c.transaction(async (tx) => {
+						// the callback's `tx` takes no settings in its types; an untyped caller gets the runtime check
+						// @ts-expect-error - a nested transaction runs in a savepoint, which takes no settings
+						const e = await caught(() => tx.transaction({ isolation: 'serializable' }, async () => 1));
+						expect((e as Error).message).toMatch(/nested transaction runs in a savepoint/);
+						// @ts-expect-error - as above, in the string form
+						const s = await caught(() => tx.transaction('read only', async () => 1));
+						expect((s as Error).message).toMatch(/nested transaction runs in a savepoint/);
+						// settings left undefined set nothing, for a caller that passes them through untyped
+						const unset = { isolation: undefined, readOnly: undefined } as never;
+						expect(await tx.transaction(unset, async () => 2)).toBe(2);
+					});
+				});
+			});
+		});
+
 		describe('pool.batch (atomic transaction) / pipeline (one conn) / parallel (fan-out)', () => {
 			test('batch runs the set on ONE connection, in input order', async () => {
 				const pool = testPool();
@@ -11461,15 +12084,382 @@ function tests(suite: Suite): void {
 					expect(conn.stats.maxInflight).toBeGreaterThanOrEqual(5); // all five were in flight together
 					expect(conn.inTransaction).toBe(false); // COMMIT went out with the set — nothing left open
 
-					// the failing shape is still a single write: the aborted tx turns the trailing COMMIT into a ROLLBACK
+					// failing, the server skips the rest up to the batch's one Sync, COMMIT included: a ROLLBACK follows
+					// it
 					const before = conn.stats.writes;
 					const e = await caught(() => pool.batch([pool.query('select 1'), pool.query('select 1/0')]));
 					expect((e as PgError).code).toBe('22012');
-					expect(conn.stats.writes).toBe(before + 1);
+					expect(conn.stats.writes).toBe(before + 2);
 					expect(conn.inTransaction).toBe(false);
 				} finally {
 					await pool.end();
 				}
+			});
+
+			// https://github.com/drizzle-team/drizzle-orm/issues/6828
+			describe('one Sync per batch', () => {
+				// The frontend messages `c` writes while `fn` runs, by type
+				const sent = async <T>(c: Connection, fn: () => Promise<T>) => {
+					const sock = (c as unknown as { socket: { write: (b: Buffer) => boolean } }).socket;
+					const write = sock.write;
+					const types: string[] = [];
+					sock.write = ((b: Buffer) => {
+						for (let off = 0; off + 5 <= b.length; off += b.readInt32BE(off + 1) + 1) {
+							types.push(String.fromCharCode(b[off]!));
+						}
+						return write.call(sock, b);
+					}) as typeof sock.write;
+					try {
+						return { result: await fn(), types };
+					} finally {
+						sock.write = write;
+					}
+				};
+				const syncs = (types: string[]) => types.filter((t) => t === 'S').length;
+
+				test('BEGIN, the queries and COMMIT share one Sync, at the end', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						const conn = await pool.acquire();
+						await conn.query('select 1');
+						pool.release(conn);
+						const { result, types } = await sent(conn, () =>
+							pool.batch([
+								pool.query('select $1::int as n', [1], { mode: 'object' }),
+								{ sql: 'select $1::int as n', params: [2], mode: 'object' },
+								pool.query('select 3 as n', [], { mode: 'object', name: 'one_sync_named' }),
+							], { isolation: 'serializable' }));
+						expect(result.map((r) => cell(r, 'n'))).toEqual([1, 2, 3]);
+						expect(syncs(types)).toBe(1);
+						expect(types.at(-1)).toBe('S');
+						expect(conn.inTransaction).toBe(false);
+					} finally {
+						await pool.end();
+					}
+				});
+
+				test('a failure rolls the batch back and fails it with its own error, and the connection goes on', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create temp table one_sync_fail (n int)');
+						const e = await caught(() =>
+							pool.batch([
+								pool.query('insert into one_sync_fail values (1)'),
+								pool.query('select 1/0'),
+								pool.query('insert into one_sync_fail values (2)'),
+							])
+						);
+						expect((e as PgError).code).toBe('22012');
+						expect((e as PgError).failedQueryIndex).toBe(1);
+						expect((await pool.query('select count(*)::int as n from one_sync_fail', [], { mode: 'object' })).rows)
+							.toEqual([{ n: 0 }]);
+						// a statement that fails at its Parse, and an empty one, which ends without a CommandComplete
+						const parse = await caught(() => pool.batch([pool.query(''), pool.query('selec 1')]));
+						expect((parse as PgError).code).toBe('42601');
+						const rs = await pool.batch([pool.query(''), pool.query('select 1 as n', [], { mode: 'object' })]);
+						expect(rs[0]!.command).toBeNull();
+						expect(cell(rs[1]!, 'n')).toBe(1);
+					} finally {
+						await pool.end();
+					}
+				});
+
+				test('a query queued behind a failing batch runs after its ROLLBACK, outside the transaction', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						const c = await pool.acquire();
+						const batch = caught(() => c.batch([c.query('select 1/0')], { isolation: 'serializable' }));
+						const after = c.execute("select current_setting('transaction_isolation') as iso", [], { mode: 'object' });
+						expect(((await batch) as PgError).code).toBe('22012');
+						expect((await after).rows).toEqual([{ iso: 'read committed' }]);
+						expect(c.inTransaction).toBe(false);
+						pool.release(c);
+					} finally {
+						await pool.end();
+					}
+				});
+
+				test('in a transaction, SAVEPOINT, the queries and RELEASE share one Sync, and a failure rolls back the batch alone', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.transaction(async (tx) => {
+							await tx.query('create temp table one_sync_sp (n int)');
+							const { types } = await sent(
+								tx,
+								() => tx.batch([tx.query('insert into one_sync_sp values (1)'), tx.query('select 2')]),
+							);
+							expect(syncs(types)).toBe(1);
+							const e = await caught(() =>
+								tx.batch([tx.query('insert into one_sync_sp values (3)'), tx.query('select 1/0')])
+							);
+							expect((e as PgError).code).toBe('22012');
+							expect((await tx.query('select n from one_sync_sp', [], { mode: 'object' })).rows).toEqual([{ n: 1 }]);
+						});
+					} finally {
+						await pool.end();
+					}
+				});
+
+				test('`signal` aborts a running batch: it rejects at once, the server cancels it, and nothing commits', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create table if not exists one_sync_abort (n int)');
+						await pool.query('truncate one_sync_abort');
+						const ac = new AbortController();
+						const started = performance.now();
+						const batch = caught(() =>
+							pool.batch([
+								pool.query('insert into one_sync_abort values (1)'),
+								pool.query('select pg_sleep(10)'),
+							], { signal: ac.signal })
+						);
+						setTimeout(() => ac.abort(new Error('stop')), 100);
+						expect(((await batch) as Error).message).toBe('stop');
+						expect(performance.now() - started).toBeLessThan(2000);
+						expect((await pool.query('select count(*)::int as n from one_sync_abort', [], { mode: 'object' })).rows)
+							.toEqual([{ n: 0 }]);
+						// aborted before it starts, it sends nothing
+						const aborted = AbortSignal.abort(new Error('early'));
+						expect(((await caught(() => pool.batch([pool.query('select 1')], { signal: aborted }))) as Error).message)
+							.toBe('early');
+					} finally {
+						await pool.query('drop table if exists one_sync_abort');
+						await pool.end();
+					}
+				});
+
+				test('`signal` aborts a batch in a transaction: it rolls back to its savepoint, and the transaction goes on', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						const rows = await pool.transaction(async (tx) => {
+							await tx.query('create temp table one_sync_abort_tx (n int)');
+							await tx.query('insert into one_sync_abort_tx values (0)');
+							const ac = new AbortController();
+							const batch = caught(() =>
+								tx.batch([tx.query('insert into one_sync_abort_tx values (1)'), tx.query('select pg_sleep(10)')], {
+									signal: ac.signal,
+								})
+							);
+							setTimeout(() => ac.abort(new Error('stop')), 100);
+							expect(((await batch) as Error).message).toBe('stop');
+							// aborted before it starts, its savepoint never reaches the server
+							const early = await caught(() =>
+								tx.batch([tx.query('select 1')], { signal: AbortSignal.abort(new Error('early')) })
+							);
+							expect((early as Error).message).toBe('early');
+							return (await tx.query('select n from one_sync_abort_tx', [], { mode: 'object' })).rows;
+						});
+						expect(rows).toEqual([{ n: 0 }]);
+					} finally {
+						await pool.end();
+					}
+				});
+			});
+
+			describe('`timeout`, `signal` and `cancel` of batch, pipeline and parallel, as a query takes them', () => {
+				const count = async (pool: ReturnType<typeof testPool>, table: string) =>
+					(await pool.query(`select count(*)::int as n from ${table}`, [], { mode: 'object' })).rows;
+
+				test('a batch `timeout` rejects with QUERY_TIMEOUT at once, the server cancels it, and nothing commits', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create table if not exists call_abort_timeout (n int)');
+						await pool.query('truncate call_abort_timeout');
+						const started = performance.now();
+						const e = await caught(() =>
+							pool.batch([pool.query('insert into call_abort_timeout values (1)'), pool.query('select pg_sleep(10)')], {
+								timeout: 100,
+							})
+						);
+						expect((e as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						expect((e as Error).message).toBe('query timed out after 100ms');
+						// the one connection is free again: the server canceled the sleep
+						expect(await count(pool, 'call_abort_timeout')).toEqual([{ n: 0 }]);
+						expect(performance.now() - started).toBeLessThan(2000);
+					} finally {
+						await pool.query('drop table if exists call_abort_timeout');
+						await pool.end();
+					}
+				});
+
+				test('a batch `signal` with `cancel: false` rejects at once and sends no CancelRequest: what was sent commits', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create table if not exists call_abort_nocancel (n int)');
+						await pool.query('truncate call_abort_nocancel');
+						const ac = new AbortController();
+						const started = performance.now();
+						const batch = caught(() =>
+							pool.batch(
+								[pool.query('insert into call_abort_nocancel values (1)'), pool.query('select pg_sleep(0.5)')],
+								{
+									signal: ac.signal,
+									cancel: false,
+								},
+							)
+						);
+						setTimeout(() => ac.abort(new Error('stop')), 50);
+						expect(((await batch) as Error).message).toBe('stop');
+						expect(performance.now() - started).toBeLessThan(400);
+						// the batch was on the wire, COMMIT included: it runs to the end
+						expect(await count(pool, 'call_abort_nocancel')).toEqual([{ n: 1 }]);
+						expect(performance.now() - started).toBeGreaterThanOrEqual(450);
+					} finally {
+						await pool.query('drop table if exists call_abort_nocancel');
+						await pool.end();
+					}
+				});
+
+				test('a connection from connect() takes `timeout` and `signal` on batch and pipeline only with `cancel: false`', async () => {
+					const c = await testConnect();
+					try {
+						const signal = new AbortController().signal;
+						const batch = await caught(() => c.batch([c.query('select 1')], { signal } as never));
+						expect((batch as { code?: string }).code).toBe('CANCEL_NEEDS_POOL');
+						const pipeline = await caught(() => c.pipeline([c.query('select 1')], { timeout: 1000 } as never));
+						expect((pipeline as { code?: string }).code).toBe('CANCEL_NEEDS_POOL');
+						expect(await c.batch([c.query('select 1 as n', [], { mode: 'object' })], { signal, cancel: false }))
+							.toMatchObject([{ rows: [{ n: 1 }] }]);
+						const [r] = await c.pipeline([c.query('select 1 as n', [], { mode: 'object' })], {
+							timeout: 1000,
+							cancel: false,
+						});
+						expect(r).toMatchObject({ status: 'fulfilled', value: { rows: [{ n: 1 }] } });
+					} finally {
+						await c.end();
+					}
+				});
+
+				test('a pipeline `signal` cancels each query sent, and the pipeline gives what each one did', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create table if not exists call_abort_pipeline (n int)');
+						await pool.query('truncate call_abort_pipeline');
+						const ac = new AbortController();
+						const started = performance.now();
+						const lazy = pool.query('select pg_sleep(10)');
+						const piped = pool.pipeline([
+							pool.query('insert into call_abort_pipeline values (1)'),
+							pool.query('select pg_sleep(10)'),
+							lazy, // canceled once the server runs it
+						], { signal: ac.signal });
+						setTimeout(() => ac.abort(new Error('stop')), 100);
+						const [inserted, slept, queued] = await piped;
+						expect(inserted.status).toBe('fulfilled');
+						expect(slept).toMatchObject({ status: 'rejected', reason: { message: 'stop' } });
+						expect(queued).toMatchObject({ status: 'rejected', reason: { message: 'stop' } });
+						expect(((await caught(() => lazy)) as Error).message).toBe('stop');
+						expect(await count(pool, 'call_abort_pipeline')).toEqual([{ n: 1 }]);
+						expect(performance.now() - started).toBeLessThan(2000);
+						const [timedOut] = await pool.pipeline([pool.query('select pg_sleep(10)')], { timeout: 100 });
+						expect(timedOut).toMatchObject({ status: 'rejected', reason: { code: 'QUERY_TIMEOUT' } });
+						expect(performance.now() - started).toBeLessThan(4000);
+						const early = await caught(() =>
+							pool.pipeline([pool.query('select 1')], { signal: AbortSignal.abort(new Error('early')) })
+						);
+						expect((early as Error).message).toBe('early');
+					} finally {
+						await pool.query('drop table if exists call_abort_pipeline');
+						await pool.end();
+					}
+				});
+
+				test('parallel gives `timeout` and `signal` to each query that sets none, which settles on its own', async () => {
+					const pool = testPool({ max: 3 });
+					try {
+						const started = performance.now();
+						const [slow, own, fast] = await pool.parallel([
+							pool.query('select pg_sleep(10)'),
+							pool.query('select pg_sleep(0.3) as n', [], { mode: 'object', timeout: 5000 }),
+							{ sql: 'select 1 as n', mode: 'object' },
+						], { timeout: 100 });
+						expect(slow).toMatchObject({ status: 'rejected', reason: { code: 'QUERY_TIMEOUT' } });
+						expect(own).toMatchObject({ status: 'fulfilled' }); // its own timeout wins
+						expect(fast).toMatchObject({ status: 'fulfilled', value: { rows: [{ n: 1 }] } });
+						expect(performance.now() - started).toBeLessThan(2000);
+						const ac = new AbortController();
+						const run = pool.parallel([pool.query('select pg_sleep(10)'), pool.query('select pg_sleep(10)')], {
+							signal: ac.signal,
+						});
+						setTimeout(() => ac.abort(new Error('stop')), 50);
+						expect((await run).map((r) => r.status === 'rejected' && (r.reason as Error).message)).toEqual([
+							'stop',
+							'stop',
+						]);
+						expect(performance.now() - started).toBeLessThan(4000);
+					} finally {
+						await pool.end();
+					}
+				});
+
+				test('the wait for a connection counts toward `timeout`, and `signal` leaves it: nothing aborted runs', async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create table if not exists call_abort_wait (n int)');
+						await pool.query('truncate call_abort_wait');
+						const held = await pool.connect();
+						const started = performance.now();
+						const query = await caught(() =>
+							pool.query('insert into call_abort_wait values (1)', [], { timeout: 100 })
+						);
+						expect((query as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						expect((query as Error).message).toBe('query timed out after 100ms');
+						const insert = pool.query('insert into call_abort_wait values (2)');
+						const batch = await caught(() => pool.batch([insert], { timeout: 100 }));
+						expect((batch as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						const ac = new AbortController();
+						const piped = caught(() =>
+							pool.pipeline([pool.query('insert into call_abort_wait values (3)')], { signal: ac.signal })
+						);
+						setTimeout(() => ac.abort(new Error('stop')), 50);
+						expect(((await piped) as Error).message).toBe('stop');
+						expect(performance.now() - started).toBeLessThan(1500);
+						expect(pool.waiting).toBe(0);
+						held.release();
+						expect(await count(pool, 'call_abort_wait')).toEqual([{ n: 0 }]);
+					} finally {
+						await pool.query('drop table if exists call_abort_wait');
+						await pool.end();
+					}
+				});
+
+				test("a connection running other callers' queries runs an abortable call after them: aborted before, it never runs", async () => {
+					const pool = testPool({ max: 1 });
+					try {
+						await pool.query('create table if not exists call_abort_behind (n int)');
+						await pool.query('truncate call_abort_behind');
+						// another caller's query holds the one connection
+						const other = pool.query('select pg_sleep(0.6) as n', [], { mode: 'object' });
+						void other.then(() => {}, () => {});
+						await new Promise((r) => setTimeout(r, 50));
+						const query = await caught(() =>
+							pool.query('insert into call_abort_behind values (1)', [], { timeout: 100 })
+						);
+						expect((query as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						const ac = new AbortController();
+						const batch = caught(() =>
+							pool.batch([pool.query('insert into call_abort_behind values (2)')], { signal: ac.signal })
+						);
+						const piped = caught(() =>
+							pool.pipeline([pool.query('insert into call_abort_behind values (3)')], { signal: ac.signal })
+						);
+						setTimeout(() => ac.abort(new Error('stop')), 50);
+						expect(((await batch) as Error).message).toBe('stop');
+						expect(((await piped) as Error).message).toBe('stop');
+						// no CancelRequest reached the other caller's query
+						expect(await other).toMatchObject({ rows: [{ n: '' }] });
+						expect(await count(pool, 'call_abort_behind')).toEqual([{ n: 0 }]);
+						// once it reaches the server, its timeout cancels only its own query
+						const started = performance.now();
+						const mine = await caught(() => pool.query('select pg_sleep(10)', [], { timeout: 200 }));
+						expect((mine as { code?: string }).code).toBe('QUERY_TIMEOUT');
+						expect(performance.now() - started).toBeLessThan(2000);
+						expect(await count(pool, 'call_abort_behind')).toEqual([{ n: 0 }]);
+					} finally {
+						await pool.query('drop table if exists call_abort_behind');
+						await pool.end();
+					}
+				});
 			});
 
 			test('batch metrics: one round trip, every query measured, and what the server parsed or reused', async () => {
@@ -11561,6 +12551,40 @@ function tests(suite: Suite): void {
 					expect(await cnt()).toBe(2); // 3 and 4 committed despite the failing sibling
 				} finally {
 					await pool.execute('drop table if exists pb_atomic');
+					await pool.end();
+				}
+			});
+
+			test('a batch member that fails before it is sent names its index, and nothing of the batch runs', async () => {
+				const pool = testPool({ max: 1 });
+				await pool.execute('create table pb_unsent(v int4)');
+				try {
+					const e = await caught(() =>
+						pool.batch([{ sql: 'insert into pb_unsent values (1)' }, { sql: 'select 1\0' }])
+					);
+					expect((e as Error).message).toMatch(/NUL byte/);
+					expect((e as PgError).failedQueryIndex).toBe(1);
+					expect(cell(await pool.execute('select count(*)::int4 as n from pb_unsent', [], { mode: 'object' }), 'n'))
+						.toBe(0);
+				} finally {
+					await pool.execute('drop table if exists pb_unsent');
+					await pool.end();
+				}
+			});
+
+			test('a pipeline member that fails before it is sent settles alone: the others run', async () => {
+				const pool = testPool({ max: 1 });
+				try {
+					const [a, b, c] = await pool.pipeline([
+						{ sql: 'select 1::int4 as n' },
+						{ sql: 'select 1\0' },
+						pool.query('select 3::int4 as n'),
+					]);
+					expect(a).toEqual({ status: 'fulfilled', value: expect.objectContaining({ rows: [[1]] }) });
+					expect(b!.status).toBe('rejected');
+					expect(((b as PromiseRejectedResult).reason as Error).message).toMatch(/NUL byte/);
+					expect(c).toEqual({ status: 'fulfilled', value: expect.objectContaining({ rows: [[3]] }) });
+				} finally {
 					await pool.end();
 				}
 			});
@@ -11822,8 +12846,8 @@ function tests(suite: Suite): void {
 			test('runs the statements in one transaction and resolves with their results, in order', async () => {
 				await withConn(async (c) => {
 					const rs = await c.pipelinedTransaction(undefined, (conn) => [
-						conn.query('select txid_current() as x', [], { mode: 'array' }),
-						conn.query('select txid_current() as x', [], { mode: 'array' }),
+						conn.execute('select txid_current() as x', [], { mode: 'array' }),
+						conn.execute('select txid_current() as x', [], { mode: 'array' }),
 					]);
 					expect(rs[0]!.rows).toEqual(rs[1]!.rows); // one transaction
 					expect(c.inTransaction).toBe(false);
@@ -11837,7 +12861,7 @@ function tests(suite: Suite): void {
 						c.begin((tx) =>
 							tx.pipelinedTransaction(undefined, (conn) => {
 								issued = true;
-								return [conn.query('select 1')];
+								return [conn.execute('select 1')];
 							})
 						)
 					);
@@ -12979,12 +14003,16 @@ function tests(suite: Suite): void {
 				});
 			});
 
-			test('query() returns a Promise, not an event-emitter', async () => {
+			test('execute() returns a Promise and query() a lazy query, neither an event-emitter', async () => {
 				await withConn(async (c) => {
-					const p = c.query('select 1');
+					const p = c.execute('select 1');
 					expect(p).toBeInstanceOf(Promise);
 					expect((p as unknown as { on?: unknown }).on).toBeUndefined();
 					await p; // settle it
+					const q = c.query('select 1');
+					expect(q).toBeInstanceOf(LazyQuery);
+					expect((q as unknown as { on?: unknown }).on).toBeUndefined();
+					await q;
 				});
 			});
 
@@ -13444,13 +14472,34 @@ function tests(suite: Suite): void {
 				expect(res2.rows).toEqual([{ v: 'a' }]);
 			});
 		});
+
+		// https://github.com/drizzle-team/drizzle-orm/issues/6712
+		describe('shape width', () => {
+			test('a shape with fewer or more columns than the result throws instead of reading the wrong column', async ({ c }) => {
+				const res1 = await caught(() => c.query('select 1::int4 as a, 2::int4 as b', [], { shape: { a: 'int4' } }));
+				const res2 = await caught(() =>
+					c.query('select 1::int4 as a', [], { shape: { a: 'int4', b: 'int4', extra: 'text' } })
+				);
+
+				expect(res1).toBeInstanceOf(Error);
+				expect((res1 as Error).message).toContain('shape declares 1 column(s) but the statement returned 2 (a, b)');
+				expect(res2).toBeInstanceOf(Error);
+				expect((res2 as Error).message).toContain('shape declares 3 column(s) but the statement returned 1 (a)');
+			});
+
+			test('a shape with as many columns as the result decodes it', async ({ c }) => {
+				const res1 = await c.query('select 1::int4 as a, 2::int4 as b', [], { shape: { a: 'int4', b: 'int4' } });
+
+				expect(res1.rows).toEqual([{ a: 1, b: 2 }]);
+			});
+		});
 	});
 
 	suite.describe('query/query-shape', () => {
 		// query(sql, params, { shape }) — decode a result with a declared column shape (ShapeSpec object or a
 		// Shape() mapper), using the SAME cached jit/interpreted mapper as any query. Runs under both decode
 		// variants (DRIZZLE_POSTGRES_VARIANT) so the interpreted and jit shape mappers are validated against real PG.
-		const { describe, expect, test } = suite;
+		const { caught, describe, expect, test } = suite;
 
 		describe('query({ shape }) — declared shape decode', () => {
 			test('scalar shape spec: typed decode (int8 BigInt, int8:number, bool, float8)', async ({ c }) => {
@@ -13502,10 +14551,11 @@ function tests(suite: Suite): void {
 
 			test('unknown type in a shape spec throws a helpful error', async ({ c }) => {
 				// 'notatype' is ALSO a compile error now (TypeSpec is a typed union) — that's the point; assert the runtime guard too.
-				// @ts-expect-error - not a known PG type alias
-				await expect(c.query('select 1', [], { shape: { x: 'notatype' } })).rejects.toThrow(
-					/unknown type "notatype".*in shape/,
+				const e = await caught(() =>
+					// @ts-expect-error - not a known PG type alias
+					c.query('select 1', [], { shape: { x: 'notatype' } })
 				);
+				expect((e as Error).message).toMatch(/unknown type "notatype".*in shape/);
 			});
 
 			// box is PG's one built-in type whose arrays delimit with ';' (box_out itself writes commas). Declared as
@@ -13846,7 +14896,7 @@ function tests(suite: Suite): void {
 
 			test('end() settles an in-flight query (no hung promise)', async () => {
 				const c = await testConnect();
-				const inflight = caught(() => c.query('select pg_sleep(5)'));
+				const inflight = caught(() => c.execute('select pg_sleep(5)'));
 				await c.end();
 				expect(await inflight).toBeInstanceOf(Error);
 			});
@@ -14667,7 +15717,7 @@ function tests(suite: Suite): void {
 					const raw = await c.query('select 42::int4 as i', [], { binary: true, mode: 'buffer' });
 					expect((raw.rows[0] as (Buffer | null)[])[0]).toEqual(Buffer.from('0000002a', 'hex'));
 					// a type with no binary decoder errors cleanly, and the connection stays usable
-					await expect(c.query('select 1.5::numeric', [], { binary: true })).rejects.toThrow(
+					await expect(c.execute('select 1.5::numeric', [], { binary: true })).rejects.toThrow(
 						/no binary decoder for oid 1700/,
 					);
 					expect((await c.query('select 7::int4')).rows[0]).toEqual([7]);
@@ -14903,7 +15953,7 @@ function tests(suite: Suite): void {
 		const { TEST_TIMEOUT, caught, describe, driver, expect, test, testConnect, testPool, withConn } = suite;
 		/** Runs `fn` with a table of its own, `cols` its columns, dropped afterwards */
 		const withTable = async <T>(
-			c: { query: (s: string) => Promise<unknown> },
+			c: { query: (s: string) => PromiseLike<unknown> },
 			cols: string,
 			fn: (t: string) => Promise<T>,
 		): Promise<T> => {
@@ -14918,7 +15968,7 @@ function tests(suite: Suite): void {
 
 		const cell = (r: { rows: unknown[] }, k: string) => (r.rows[0] as Record<string, unknown>)[k];
 		const count = async (
-			c: { query: (s: string, p: unknown[], o: { mode: 'object' }) => Promise<{ rows: unknown[] }> },
+			c: { query: (s: string, p: unknown[], o: { mode: 'object' }) => PromiseLike<{ rows: unknown[] }> },
 			t: string,
 		) => Number(cell(await c.query(`select count(*)::int as n from ${t}`, [], { mode: 'object' }), 'n'));
 

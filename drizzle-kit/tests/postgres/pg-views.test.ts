@@ -1484,7 +1484,7 @@ test('alter view ".as" value', async () => {
 		`CREATE VIEW "some_view" WITH (check_option = local, security_barrier = true, security_invoker = true) AS (select * from users where id > 101);`,
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // push ignored definition change
+	expect(pst).toStrictEqual(st0);
 });
 
 test('alter view ".as" value with existing flag', async () => {
@@ -1555,7 +1555,7 @@ test('alter materialized view ".as" value', async () => {
 		`CREATE MATERIALIZED VIEW "some_view" WITH (autovacuum_vacuum_cost_limit = 1) AS (SELECT '1234');`,
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]); // we ignore definition changes for push
+	expect(pst).toStrictEqual(st0);
 });
 
 test('alter materialized view ".as" value with existing flag', async () => {
@@ -2105,11 +2105,12 @@ test('push view with same name', async () => {
 	await push({ db, to: schema1 });
 	const { sqlStatements: pst } = await push({ db, to: schema2 });
 
-	expect(st).toStrictEqual([
+	const st0 = [
 		'DROP VIEW "view";',
 		'CREATE VIEW "view" AS (select distinct "id" from "test" where "test"."id" = 1);',
-	]);
-	expect(pst).toStrictEqual([]);
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
 });
 
 test('push materialized view with same name', async () => {
@@ -2131,11 +2132,12 @@ test('push materialized view with same name', async () => {
 	await push({ db, to: schema1 });
 	const { sqlStatements: pst } = await push({ db, to: schema2 });
 
-	expect(st).toStrictEqual([
+	const st0 = [
 		'DROP MATERIALIZED VIEW "view";',
 		'CREATE MATERIALIZED VIEW "view" AS (select distinct "id" from "test" where "test"."id" = 1);',
-	]);
-	expect(pst).toStrictEqual([]);
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/4265
@@ -2304,12 +2306,10 @@ test('drop column referenced by a view', async () => {
 	const uv2 = pgView('users_view').as((q) => q.select().from(users2));
 	const to = { users2, uv2 };
 
-	// push command ignores view definition
 	const res = await diff(from, to, []);
 	await push({ db, to: from });
-	// no view recreate in push so far, with shadow db we can
-	// const resp = await push({ db, to });
-
+	// Push cannot create this view again. The stored query reads a column that the new table does not have, so push
+	// cannot compare the queries and keeps the view.
 	for (const st of res.sqlStatements) {
 		await db.query(st);
 	}
@@ -2335,7 +2335,6 @@ test('rename column referenced in view', async () => {
 	const uv2 = pgView('users_view').as((q) => q.select().from(users2));
 	const to = { users2, uv2 };
 
-	// push command ignores view definition
 	const res = await diff(from, to, ['public.users.name->public.users.name2', 'public.users.id->public.users.id2']);
 	await push({ db, to: from });
 	for (const s of res.sqlStatements) {
@@ -2392,6 +2391,61 @@ test('create 2 dependent materialized views', async () => {
 	const { sqlStatements: pst2 } = await push({ db, to: schema });
 	expect(st2).toStrictEqual([]);
 	expect(pst2).toStrictEqual([]);
+});
+
+test('a view that names another view in plain sql text is created after it', async () => {
+	const table1 = pgTable('table1', { col1: integer() });
+	const first = pgView('a_dependent', { col1: integer() }).as(sql`select col1 from "b_base"`);
+	const second = pgView('b_base').as((qb) => qb.select().from(table1));
+
+	const schema = { table1, first, second };
+	const { sqlStatements: st } = await diff({}, schema, []);
+	const { sqlStatements: pst } = await push({ db, to: schema });
+	const expectedSt = [
+		'CREATE TABLE "table1" (\n\t"col1" integer\n);\n',
+		'CREATE VIEW "b_base" AS (select "col1" from "table1");',
+		'CREATE VIEW "a_dependent" AS (select col1 from "b_base");',
+	];
+	expect(st).toStrictEqual(expectedSt);
+	expect(pst).toStrictEqual(expectedSt);
+});
+
+test('push recreates a view with * after its table gets a column, and then finds no change', async () => {
+	const users1 = pgTable('users', { id: integer(), name: text() });
+	const users2 = pgTable('users', { id: integer(), age: integer(), name: text() });
+	const view = pgView('all_users', { id: integer() }).as(sql`select * from users`);
+
+	await push({ db, to: { users: users1, view } });
+	const { sqlStatements: pst1 } = await push({ db, to: { users: users2, view } });
+	const { sqlStatements: pst2 } = await push({ db, to: { users: users2, view } });
+
+	expect(pst1).toStrictEqual([
+		'DROP VIEW "all_users";',
+		'ALTER TABLE "users" ADD COLUMN "age" integer;',
+		'CREATE VIEW "all_users" AS (select * from users);',
+	]);
+	expect(pst2).toStrictEqual([]);
+});
+
+test('push finds no change in a view that Postgres stores in another form', async () => {
+	const users = pgTable('users', { id: integer(), name: text(), created: timestamp({ withTimezone: true }) });
+	const orders = pgTable('orders', { id: integer(), userId: integer('user_id'), total: integer() });
+	const schema = {
+		users,
+		orders,
+		joined: pgView('joined', { name: text(), total: integer() }).as(
+			sql`select name, total from users join orders on user_id = users.id where total in (1, 2) and created > '2026-01-01'`,
+		),
+		grouped: pgView('grouped', { userId: integer('user_id'), count: integer() }).as(
+			sql`select user_id, count(*) from orders group by 1 order by 2 desc`,
+		),
+		united: pgView('united', { id: integer() }).as(sql`select id from users union all select user_id from orders`),
+	};
+
+	await push({ db, to: schema });
+	const { sqlStatements: pst } = await push({ db, to: schema });
+
+	expect(pst).toStrictEqual([]);
 });
 
 test('create 2 dependent views', async () => {
@@ -2608,18 +2662,16 @@ test('topological sort test. existing view starts reading a new view', async () 
 	await push({ db, to: schema1 });
 	const { sqlStatements: pst1 } = await push({ db, to: schema2 });
 
-	expect(st1).toStrictEqual([
+	const expectedSt1 = [
 		'DROP VIEW "v2";',
 		'CREATE VIEW "v_new" AS (select "id" from "t");',
 		'CREATE VIEW "v2" AS (select "id" from "v_new");',
-	]);
-	// push ignores definition changes
-	expect(pst1).toStrictEqual(['CREATE VIEW "v_new" AS (select "id" from "t");']);
+	];
+	expect(st1).toStrictEqual(expectedSt1);
+	expect(pst1).toStrictEqual(expectedSt1);
 });
 
-// TODO enhancement: dependents of a recreated view are not recreated, DROP VIEW "v1" fails since "v2" depends on it
-// can not know right now the dependency tree of dropped views
-test.skipIf(postponed)(
+test(
 	'topological sort test. recreate view that another view depends on',
 	async () => {
 		const t = pgTable('t', { id: integer() });
@@ -2636,20 +2688,18 @@ test.skipIf(postponed)(
 		await push({ db, to: schema1 });
 		const { sqlStatements: pst1 } = await push({ db, to: schema2 });
 
-		expect(st1).toStrictEqual([
+		const expectedSt1 = [
 			'DROP VIEW "v2";',
 			'DROP VIEW "v1";',
 			'CREATE VIEW "v1" AS (select "id" from "t" where "t"."id" > 0);',
 			'CREATE VIEW "v2" AS (select "id" from "v1");',
-		]);
-		// push ignores definition changes
-		expect(pst1).toStrictEqual([]);
+		];
+		expect(st1).toStrictEqual(expectedSt1);
+		expect(pst1).toStrictEqual(expectedSt1);
 	},
 );
 
-// TODO enhancement: views are dropped in declaration order, DROP VIEW "v1" fails since "v2" depends on it
-// since metadata uses everyting from fromDrizzleSchema(), there is no info about dropped and their deps
-test.skipIf(postponed)('topological sort test. drop 2 dependent views', async () => {
+test('topological sort test. drop 2 dependent views', async () => {
 	const t = pgTable('t', { id: integer() });
 
 	const v1 = pgView('v1').as((qb) => qb.select().from(t));
@@ -2667,6 +2717,157 @@ test.skipIf(postponed)('topological sort test. drop 2 dependent views', async ()
 	];
 	expect(st1).toStrictEqual(expectedSt1);
 	expect(pst1).toStrictEqual(expectedSt1);
+});
+
+// Generate compares two queries that a person wrote, so a changed cast can change the result of the view.
+test.each([
+	['select a / b as x from t', 'select a::numeric / b as x from t'],
+	['select 1 as x', "select '1' as x"],
+])('generate finds a changed cast or literal in a view: %s -> %s', async (before, after) => {
+	const schema = (query: string) => ({
+		t: pgTable('t', { a: integer(), b: integer() }),
+		view: pgView('v', { x: integer() }).as(sql.raw(query)),
+	});
+
+	const { sqlStatements: st } = await diff(schema(before), schema(after), []);
+
+	expect(st).toStrictEqual(['DROP VIEW "v";', `CREATE VIEW "v" AS (${after});`]);
+});
+
+test('generate finds no change in a view query with other white space, quotes and parentheses', async () => {
+	const schema = (query: string) => ({
+		t: pgTable('t', { a: integer() }),
+		view: pgView('v', { a: integer() }).as(sql.raw(query)),
+	});
+
+	const { sqlStatements: st } = await diff(
+		schema('select a from t where a > 0'),
+		schema('SELECT "a"\nFROM "t" WHERE (a > 0) -- positive'),
+		[],
+	);
+
+	expect(st).toStrictEqual([]);
+});
+
+test('a view that is created again because it reads a recreated view gets no ALTER VIEW', async () => {
+	const t = pgTable('t', { id: integer() });
+	const from = {
+		t,
+		v1: pgView('v1', { id: integer() }).as(sql`select id from t`),
+		v2: pgView('v2', { id: integer() }).as(sql`select id from v1`),
+	};
+	const to = {
+		t,
+		v1: pgView('v1', { id: integer() }).as(sql`select id from t where id > 0`),
+		v2: pgView('v2', { id: integer() }).with({ securityBarrier: true }).as(sql`select id from v1`),
+	};
+
+	const { sqlStatements: st } = await diff(from, to, []);
+	await push({ db, to: from });
+	const { sqlStatements: pst } = await push({ db, to });
+
+	const st0 = [
+		'DROP VIEW "v2";',
+		'DROP VIEW "v1";',
+		'CREATE VIEW "v1" AS (select id from t where id > 0);',
+		'CREATE VIEW "v2" WITH (security_barrier = true) AS (select id from v1);',
+	];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+});
+
+// Postgres checks the views that the old definitions read when it drops a view. `before` and `after` have the query of
+// each view by its name.
+test.each([
+	{
+		name: 'a view stops reading a recreated view',
+		before: { v1: 'select id from t', a_w: 'select id from v1' },
+		after: { v1: 'select id from t where id > 0', a_w: 'select id from t' },
+		expected: [
+			'DROP VIEW "a_w";',
+			'DROP VIEW "v1";',
+			'CREATE VIEW "v1" AS (select id from t where id > 0);',
+			'CREATE VIEW "a_w" AS (select id from t);',
+		],
+	},
+	{
+		name: 'two views swap which one reads the other',
+		before: { a: 'select id from b', b: 'select id from t' },
+		after: { a: 'select id from t', b: 'select id from a' },
+		expected: [
+			'DROP VIEW "a";',
+			'DROP VIEW "b";',
+			'CREATE VIEW "a" AS (select id from t);',
+			'CREATE VIEW "b" AS (select id from a);',
+		],
+	},
+	{
+		name: 'a recreated view stops reading a deleted view that reads another deleted view',
+		before: { v0: 'select id from t', v1: 'select id from v0', v2: 'select id from v1', v3: 'select id from t' },
+		after: { v2: 'select id from t' },
+		expected: [
+			'DROP VIEW "v3";',
+			'DROP VIEW "v2";',
+			'DROP VIEW "v1";',
+			'DROP VIEW "v0";',
+			'CREATE VIEW "v2" AS (select id from t);',
+		],
+	},
+	{
+		name: 'a renamed view changes its query, and its reader stops reading it',
+		before: { v1: 'select id from t', a_w: 'select id from v1' },
+		after: { v9: 'select id from t where id > 0', a_w: 'select id from t' },
+		renames: ['public.v1->public.v9'],
+		expected: [
+			'ALTER VIEW "v1" RENAME TO "v9";',
+			'DROP VIEW "a_w";',
+			'DROP VIEW "v9";',
+			'CREATE VIEW "v9" AS (select id from t where id > 0);',
+			'CREATE VIEW "a_w" AS (select id from t);',
+		],
+	},
+])('views are dropped in the order of their old definitions: $name', async ({ before, after, renames, expected }) => {
+	const t = pgTable('t', { id: integer() });
+	const schemaOf = (queries: Record<string, string | undefined>) => ({
+		t,
+		...Object.fromEntries(
+			Object.entries(queries).filter(([, query]) => query !== undefined)
+				.map(([name, query]) => [name, pgView(name, { id: integer() }).as(sql.raw(query!))]),
+		),
+	});
+
+	const { sqlStatements: st } = await diff(schemaOf(before), schemaOf(after), renames ?? []);
+	await push({ db, to: schemaOf(before) });
+	const { sqlStatements: pst } = await push({ db, to: schemaOf(after), renames });
+
+	// The new views of some cases do not read each other, so they can be created in any order.
+	const isDrop = (statement: string) => statement.startsWith('DROP VIEW');
+	for (const statements of [st, pst]) {
+		expect(statements.filter(isDrop)).toStrictEqual(expected.filter(isDrop));
+		expect([...statements].sort()).toStrictEqual([...expected].sort());
+	}
+});
+
+test('a view query that does not parse gives a warning, and push keeps the view', async () => {
+	const schema = (query: string) => ({
+		users: pgTable('users', { id: integer() }),
+		view: pgView('v', { id: integer() }).as(sql.raw(query)),
+	});
+
+	await push({ db, to: schema('select id from users') });
+	const { sqlStatements, warnings } = await push({ db, to: schema('select id from users where') });
+
+	expect(sqlStatements).toStrictEqual([]);
+	expect(warnings).toStrictEqual([{
+		entityType: 'views',
+		schema: 'public',
+		table: null,
+		name: 'v',
+		field: 'definition',
+		text: 'select id from users where',
+		message: 'syntax error at end of input',
+		offset: 26,
+	}]);
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/3309
@@ -2690,6 +2891,7 @@ test('Issue No3309. tablesFilter with views', async () => {
 	expect(pst1).toStrictEqual(expectedSt1);
 });
 
+// https://github.com/drizzle-team/drizzle-orm/issues/6509
 test('move a view with a new name when the new name is in use in the old schema', async () => {
 	const folder = pgSchema('folder');
 	const from = {

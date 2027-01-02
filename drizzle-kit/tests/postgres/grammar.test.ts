@@ -1,4 +1,15 @@
-import { splitSqlType, trimDefaultValueSuffix } from 'src/dialects/postgres/grammar';
+import {
+	Bit,
+	Cidr,
+	Custom,
+	Inet,
+	Numeric,
+	Time,
+	trimDefaultValueSuffix,
+	typeFor,
+	Varchar,
+	Vector,
+} from 'src/dialects/postgres/grammar';
 import { expect, test } from 'vitest';
 
 test.each([
@@ -54,25 +65,39 @@ test.each([
 	],
 	[`'{"1 day 01:00:00","1 day 02:00:00"}'::interval[]`, `'{"1 day 01:00:00","1 day 02:00:00"}'`],
 	[`(predict -> 'predictions'::text)`, `(predict -> 'predictions'::text)`],
+	[`now() + '1 day'::interval`, `now() + '1 day'::interval`],
+	[`10::integer - 3`, `10::integer - 3`],
+	[
+		`CASE WHEN true THEN 'a'::text ELSE 'b'::text END`,
+		`CASE WHEN true THEN 'a'::text ELSE 'b'::text END`,
+	],
 ])('trim default suffix %#: %s', (it, expected) => {
 	expect(trimDefaultValueSuffix(it)).toBe(expected);
 });
 
-test('split sql type', () => {
-	expect.soft(splitSqlType('numeric')).toStrictEqual({ type: 'numeric', options: null });
-	expect.soft(splitSqlType('numeric(10)')).toStrictEqual({ type: 'numeric', options: '10' });
-	expect.soft(splitSqlType('numeric(10,0)')).toStrictEqual({ type: 'numeric', options: '10,0' });
-	expect.soft(splitSqlType('numeric(10,2)')).toStrictEqual({ type: 'numeric', options: '10,2' });
+test.each([
+	['character varying(3)', Varchar],
+	['charge_state', Custom],
+	['varchar_code', Custom],
+	['numeric_range', Custom],
+	['price_decimal', Custom],
+	['serial number', Custom],
+	['inet[][]', Inet],
+	['cidr[][]', Cidr],
+	['bit (3)', Bit],
+	['time (3)', Time],
+	['vector (3)', Vector],
+	['decimal(10, 2)', Numeric],
+])('find the type of %s', (type, expected) => {
+	expect(typeFor(type, false)).toBe(expected);
+});
 
-	expect.soft(splitSqlType('numeric[]')).toStrictEqual({ type: 'numeric', options: null });
-	expect.soft(splitSqlType('numeric(10)[]')).toStrictEqual({ type: 'numeric', options: '10' });
-	expect.soft(splitSqlType('numeric(10,0)[]')).toStrictEqual({ type: 'numeric', options: '10,0' });
-	expect.soft(splitSqlType('numeric(10,2)[]')).toStrictEqual({ type: 'numeric', options: '10,2' });
+test('an array of vectors with a null stays SQL text', () => {
+	expect(Vector.toArrayTs('vector(3)', `'{"[1,2,3]",NULL}'`).default).toBe(`sql\`'{"[1,2,3]",NULL}'\``);
+});
 
-	expect.soft(splitSqlType('numeric[][]')).toStrictEqual({ type: 'numeric', options: null });
-	expect.soft(splitSqlType('numeric(10)[][]')).toStrictEqual({ type: 'numeric', options: '10' });
-	expect.soft(splitSqlType('numeric(10,0)[][]')).toStrictEqual({ type: 'numeric', options: '10,0' });
-	expect.soft(splitSqlType('numeric(10,2)[][]')).toStrictEqual({ type: 'numeric', options: '10,2' });
+test('SQL text of an array default is escaped for a template', () => {
+	expect(Bit.toArrayTs('bit(3)', "'{`}'").default).toBe("sql`'{\\`}'`");
 });
 
 test('to default array', () => {

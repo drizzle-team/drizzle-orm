@@ -151,7 +151,7 @@ test('alter check constraint', async (t) => {
 		'ALTER TABLE "users" DROP CONSTRAINT "some_check_name", ADD CONSTRAINT "some_check_name" CHECK ("age" > 10);',
 	];
 	expect(st).toStrictEqual(st0);
-	expect(pst).toStrictEqual([]);
+	expect(pst).toStrictEqual(st0);
 });
 
 test('rename + alter multiple check constraints', async (t) => {
@@ -248,7 +248,65 @@ test('alter check value', async () => {
 		'ALTER TABLE "test" DROP CONSTRAINT "some_check", ADD CONSTRAINT "some_check" CHECK ("values" > 100);',
 	];
 	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+});
+
+// Generate compares two texts that a person wrote, so a changed cast can change the result of the check.
+test.each([
+	['"a" / 2::numeric > 1', '"a" / 2 > 1'],
+	["v = 'a'", "v::varchar(1) = 'a'"],
+])('generate finds a changed cast in a check: %s -> %s', async (before, after) => {
+	const schema = (condition: string) => ({
+		test: pgTable('test', { a: integer(), v: varchar() }, () => [check('test_check', sql.raw(condition))]),
+	});
+
+	const { sqlStatements: st } = await diff(schema(before), schema(after), []);
+
+	expect(st).toStrictEqual([
+		`ALTER TABLE "test" DROP CONSTRAINT "test_check", ADD CONSTRAINT "test_check" CHECK (${after});`,
+	]);
+});
+
+test('push finds no change in a check with IN on a varchar column', async () => {
+	const schema = {
+		test: pgTable('test', { v: varchar(), w: varchar({ length: 20 }) }, () => [
+			check('v_check', sql`v in ('a','b')`),
+			check('w_check', sql`w not in ('a','b')`),
+		]),
+	};
+
+	await push({ db, to: schema });
+	const { sqlStatements: pst } = await push({ db, to: schema });
+
 	expect(pst).toStrictEqual([]);
+});
+
+test('a check that does not parse gives a warning and the usual statement', async () => {
+	const schema = (condition: string) => ({
+		test: pgTable('test', { age: integer() }, () => [check('age_check', sql.raw(condition))]),
+	});
+
+	const { sqlStatements: st, warnings } = await diff(schema('age > 1'), schema('(age > 2'), []);
+
+	await push({ db, to: schema('age > 1') });
+	// Postgres rejects the text too, so the push only explains the statement.
+	const { sqlStatements: pst, warnings: pushWarnings } = await push({ db, to: schema('(age > 2'), explain: true });
+
+	const st0 = ['ALTER TABLE "test" DROP CONSTRAINT "age_check", ADD CONSTRAINT "age_check" CHECK ((age > 2);'];
+	expect(st).toStrictEqual(st0);
+	expect(pst).toStrictEqual(st0);
+	const warnings0 = [{
+		entityType: 'checks',
+		schema: 'public',
+		table: 'test',
+		name: 'age_check',
+		field: 'value',
+		text: '(age > 2',
+		message: 'syntax error at end of input',
+		offset: 8,
+	}];
+	expect(warnings).toStrictEqual(warnings0);
+	expect(pushWarnings).toStrictEqual(warnings0);
 });
 
 // https://github.com/drizzle-team/drizzle-orm/issues/6010

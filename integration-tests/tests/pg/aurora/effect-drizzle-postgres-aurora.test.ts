@@ -1,7 +1,7 @@
 // drizzle-orm/postgres/effect/aurora over the Data API of a hosted Aurora cluster. The Data API holds no
 // session outside a transaction: every statement is a request of its own, so session settings (`search_path`,
 // `time zone`) do not stick. The tests run in a database of their own, with `public` recreated before each test.
-import { createPool as createAuroraClient } from '@drizzle-team/postgres/aurora';
+import { client as createAuroraClient } from '@drizzle-team/postgres/aurora';
 import { assert, expect, expectTypeOf, it } from '@effect/vitest';
 import {
 	defineRelations,

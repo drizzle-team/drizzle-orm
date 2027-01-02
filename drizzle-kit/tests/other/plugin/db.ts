@@ -6,8 +6,9 @@ import { relations } from './schema';
 
 export const log: Array<{ sql: string; params: unknown[]; name?: string }> = [];
 
+// drizzle's session sends a query with the client's `execute`
 const client = {
-	async query(sql: string, params: unknown[], options?: { name?: string }) {
+	async execute(sql: string, params: unknown[], options?: { name?: string }) {
 		log.push({ sql, params, name: options?.name });
 		// what a database rejects
 		if (params.includes('reject me')) throw new Error('value too long for type character varying(8)');

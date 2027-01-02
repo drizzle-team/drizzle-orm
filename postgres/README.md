@@ -52,6 +52,10 @@ console.log(result.rows)
 await db.end()
 ```
 
+`query()` and `execute()` take the params, then the options: `db.query('select $1::int4 as n', [1], { mode: 'object' })`.
+The options can also come in place of the params, holding them as `params`: `db.query('select now()', { mode: 'object' })`
+or `db.query('select $1::int4 as n', { params: [1], mode: 'object' })`. Every entry takes both forms.
+
 `n8` (bigint) comes back as a native JS `BigInt`, and `amount` (numeric) comes back as a
 string, since both types can exceed the range a JS number can represent without losing
 precision. `int8: 'string'` in the config returns bigint as its exact digits instead (what `pg`
@@ -75,17 +79,42 @@ socket can lead to a proxy or a bastion host. If the query has ended before the 
 nothing is sent. The type of a `pool.transaction()` callback argument is plain `Connection`, so that
 `transaction()` works on a `Pool | Connection` value.
 
+A query not sent yet rejects at once. One already sent settles with the server's answer. It rejects
+with the abort's reason (code `QUERY_TIMEOUT` for `timeout`) if it was canceled, by this cancel,
+`statement_timeout` or `pg_cancel_backend()`, so a write that rejects with that reason didn't run. It
+rejects with its own error if it failed, and resolves if it ended first. If no answer comes within
+`cancelTimeout` (5 seconds by default, set on the pool or per query), the connection closes and the
+query rejects as a lost connection (`isConnectionLost(error)`): then it may have run.
+
 ```js
 import { createPool } from '@drizzle-team/postgres'
 
 const pool = createPool({ host: '127.0.0.1', port: 54329, user: 'postgres', password: 'postgres', database: 'testdb' })
-await pool.query('select pg_sleep(10)', [], { timeout: 1000 }) // rejects with code QUERY_TIMEOUT
+await pool.query('select pg_sleep(10)', { timeout: 1000 }) // rejects with code QUERY_TIMEOUT
 ```
 
-A single connection from `connect()` cannot cancel. Its types do not accept `timeout` or `signal`, and
-a query that passes them anyway rejects before anything is sent, with code `CANCEL_NEEDS_POOL`. An early
-`break` out of `stream()` or `copyTo()` cancels the query on a pooled connection. On a single connection,
-and inside a transaction, the driver reads the rest of the result and drops it.
+With `cancel: false`, an abort sends no cancel: a query not yet sent never runs, and one already sent
+runs to the end on the server while the caller rejects at once, so a write that rejects may have run.
+
+A single connection from `connect()` cannot cancel. Its types accept `timeout` and `signal` only with
+`cancel: false`, and a query that passes them anyway rejects before anything is sent, with code
+`CANCEL_NEEDS_POOL`. An early `break` out of `stream()` or `copyTo()` cancels the query on a pooled
+connection. On a single connection, and inside a transaction, the driver reads the rest of the result
+and drops it.
+
+Inside a transaction, a canceled query fails the transaction like any other error: the next statements
+fail with `25P02`, and COMMIT rolls back. To carry on after an abort, run the abortable work in
+`tx.transaction(...)` or `tx.batch(...)`: those run in a savepoint, so an abort rolls back only their work.
+
+```js
+await pool.transaction(async (tx) => {
+  await tx.query('insert into log values (1)')
+  try {
+    await tx.transaction((sp) => sp.query('select slow_report()', { signal }))
+  } catch {} // rolled back to the savepoint; the transaction goes on
+  await tx.query('insert into log values (2)')
+})
+```
 
 The HTTP clients (`/http`, `/neon-http`, `/aurora`) accept `timeout` and `signal` on every client. They
 stop the client from waiting for the response. The service decides whether the query stops.
@@ -151,7 +180,13 @@ Vercel Edge runtime) fails to resolve the root import at build time. Use
 
 To force a transport, or when a bundler does not apply runtime conditions, import the explicit
 entry: `@drizzle-team/postgres/node`, `/cf` or `/deno`. Each exposes the same API as the root.
-`/core` has no transport at all; pass `config.transport` or `config.socket`.
+`/replication`, `/cdc` and the `/compat-*` entries pick their runtime by the same conditions.
+
+What an entry creates dials with that entry's transport: `connect`, `createPool`, `replication`,
+and `new Connection(...)` / `new Pool(...)`. No import registers a transport for the process, so
+a bundler that drops unused modules keeps it, and loading one entry changes nothing for another.
+`/core` has no transport at all; pass `config.transport` or `config.socket`. `/node` exports
+`nodeTransport`, `/cf` `cfTransport` and `/deno` `denoTransport`.
 
 ## PGlite
 
@@ -181,13 +216,19 @@ PGlite is one Postgres backend with one session, and the entry adapts to that:
 - `pg.query()` and `pg.transaction()` on the same instance stay out of the driver's transactions, and the
   driver's statements stay out of theirs. Calling one from inside the other's transaction waits forever.
 - A running statement can't be interrupted. Canceling a query closes the connection once its turn comes.
+- There is no other session to take a `snapshot` from, and PGlite takes no COPY data over its wire protocol:
+  the pool's types leave out `snapshot`, `copyFrom()` and `copyMany()`, and a `COPY … FROM STDIN` query
+  rejects with `0A000`. `copyTo()` works.
+- PGlite runs no statement timer, and an idle or transaction timeout that fires ends its only backend:
+  `statement_timeout`, `idle_in_transaction_session_timeout` and `transaction_timeout` throw when set in the
+  config or in `options`.
 
 ## Effect
 
 `@drizzle-team/postgres/effect` implements Effect's `SqlClient` on top of the Drizzle Postgres pool, and its layers
 include the transport of each runtime. `/effect/neon-ws` and `/effect/pglite` provide the same client over Neon's
 WebSocket proxy and PGlite, `/effect/aurora` is a `SqlClient` over the Aurora Data API, and `/effect/http` and
-`/effect/neon-http` run statements and one-request transactions over HTTP. See
+`/effect/neon-http` are `SqlClient`s over HTTP, without transactions written as code. See
 [src/effect/README.md](src/effect/README.md) for setup, runtimes and examples.
 
 ## Kysely

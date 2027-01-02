@@ -85,7 +85,7 @@ export class PgSelectBuilder<
 	private dialect: PgDialect;
 	private withList: Subquery[] = [];
 	private distinct: boolean | { on: (PgColumn | SQLWrapper)[] } | undefined;
-	private tagged: boolean | undefined;
+	// private tagged: boolean | undefined; // TODO: bugged, to be remade
 
 	constructor(
 		config: {
