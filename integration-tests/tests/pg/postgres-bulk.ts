@@ -373,6 +373,84 @@ export function bulkTests(test: Test, variant: BulkVariant) {
 			});
 		});
 
+		// The same config as insert().onConflictDoUpdate() / .onConflictDoNothing(), giving the same clause on every
+		// chunk's `values` statement
+		describe('bulkInsert upserts', () => {
+			test.concurrent(
+				'onConflictDoUpdate: excluded, a value and $onUpdateFn in set, over chunks; the last of a repeated key wins',
+				async ({ kit, push, onTestFinished }) => {
+					const items = pgTable(`${p}_ups_update`, {
+						id: integer().primaryKey(),
+						name: text().notNull(),
+						qty: integer().notNull().default(7),
+						note: text().$onUpdateFn(() => 'updated'),
+					});
+					const { db, insertCalls, insertPaths } = await setup({ kit, push, onTestFinished }, { items });
+					await db.insert(items).values([{ id: 1, name: 'old', qty: 1 }, { id: 3, name: 'old', qty: 3 }]);
+
+					const config = { target: items.id, set: { name: sql`excluded.name || ${'!'}`, qty: sql`excluded.qty` } };
+					const res = await db.bulkInsert(items, [
+						{ id: 1, name: 'first' },
+						{ id: 2, name: 'b', qty: 20 },
+						{ id: 3, name: 'c', qty: 30 },
+						{ id: 1, name: 'last', qty: 10 },
+						{ id: 4, name: 'd' },
+					], { chunk: 2, onConflictDoUpdate: config });
+
+					expect(res.rowCount).toBe(4);
+					expect(insertPaths()).toStrictEqual(['values']);
+					// what insert().onConflictDoUpdate() writes after `on conflict`, its params numbered from $1 here (the
+					// `!` and the $onUpdateFn value), as the driver sends them ahead of the rows'
+					const single = db.insert(items).values({ id: 1, name: 'x' }).onConflictDoUpdate(config).toSQL();
+					const clause = single.sql.slice(single.sql.indexOf(' on conflict ') + ' on conflict '.length);
+					expect(insertCalls[0]![3].onConflict).toStrictEqual({
+						sql: clause.replaceAll(/\$(\d+)/g, (_, n) => `$${Number(n) - (single.params.length - 2)}`),
+						params: single.params.slice(-2),
+						key: ['id'],
+					});
+					expect(await db.select().from(items).orderBy(items.id)).toStrictEqual([
+						{ id: 1, name: 'last!', qty: 10, note: 'updated' },
+						// $onUpdateFn fills inserts too (no default), as insert() does
+						{ id: 2, name: 'b', qty: 20, note: 'updated' },
+						{ id: 3, name: 'c!', qty: 30, note: 'updated' },
+						{ id: 4, name: 'd', qty: 7, note: 'updated' }, // its qty left to the default
+					]);
+				},
+			);
+
+			test.concurrent('onConflictDoNothing, with and without a target', async ({ kit, push, onTestFinished }) => {
+				const items = pgTable(`${p}_ups_nothing`, { id: integer().primaryKey(), name: text().notNull() });
+				const { db } = await setup({ kit, push, onTestFinished }, { items });
+				await db.insert(items).values({ id: 1, name: 'old' });
+
+				const any = await db.bulkInsert(items, [{ id: 1, name: 'new' }, { id: 2, name: 'b' }], {
+					onConflictDoNothing: true,
+				});
+				const targeted = await db.bulkInsert(items, [{ id: 2, name: 'again' }, { id: 3, name: 'c' }], {
+					onConflictDoNothing: { target: items.id },
+				});
+
+				expect([any.rowCount, targeted.rowCount]).toStrictEqual([1, 1]);
+				expect(await db.select().from(items).orderBy(items.id)).toStrictEqual([
+					{ id: 1, name: 'old' },
+					{ id: 2, name: 'b' },
+					{ id: 3, name: 'c' },
+				]);
+			});
+
+			test.concurrent('both onConflict options reject', async ({ kit, push, onTestFinished }) => {
+				const items = pgTable(`${p}_ups_both`, { id: integer().primaryKey(), name: text().notNull() });
+				const { db, insertCalls } = await setup({ kit, push, onTestFinished }, { items });
+
+				const e = await rejection(db.bulkInsert(items, [{ id: 1, name: 'a' }], {
+					onConflictDoNothing: true,
+					onConflictDoUpdate: { target: items.id, set: { name: 'b' } },
+				}));
+				expect(e.message).toBe('`bulkInsert`: pass onConflictDoNothing or onConflictDoUpdate, not both');
+				expect(insertCalls).toStrictEqual([]);
+			});
+		});
+
 		describe('bulkUpdate paths', () => {
 			test.concurrent('single chunk', async ({ kit, push, onTestFinished }) => {
 				const users = pgTable(`${p}_upd_single`, {

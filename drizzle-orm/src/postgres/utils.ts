@@ -5,6 +5,12 @@ import { is } from '~/entity.ts';
 import type { PgColumn } from '~/pg-core/columns/common.ts';
 import type { PgDialect } from '~/pg-core/dialect.ts';
 import type { EffectDrizzlePgConfig } from '~/pg-core/effect/utils.ts';
+import {
+	onConflictDoNothingSql,
+	onConflictDoUpdateSql,
+	type PgOnConflictDoNothingConfig,
+	type PgOnConflictDoUpdateConfig,
+} from '~/pg-core/query-builders/insert.ts';
 import { PgBasePreparedQuery, PgBoundQuery } from '~/pg-core/session.ts';
 import { PgTable } from '~/pg-core/table.ts';
 import type { DrizzlePgConfig } from '~/pg-core/utils.ts';
@@ -245,6 +251,40 @@ export function buildBulkInsert(dialect: PgDialect, table: PgTable, rows: readon
 	}
 
 	return { table: bulkTableName('bulkInsert', table), columns, rows: driverRows };
+}
+
+/** The options of a `bulkInsert` that make it an upsert: the same config as `insert().onConflictDoNothing()` and
+ *  `.onConflictDoUpdate()`, which give the same `on conflict` clause */
+export type PostgresBulkOnConflict<TTable extends PgTable> = {
+	onConflictDoNothing?: PgOnConflictDoNothingConfig | true;
+	onConflictDoUpdate?: PgOnConflictDoUpdateConfig<TTable>;
+};
+
+/**
+ * The driver's `onConflict` for a `bulkInsert`, or undefined without one.
+ *
+ * For `do update` it names the conflict target's columns as the key, so the driver sends one row per key, the last:
+ * a statement can't update a row twice. Not when a target column is left to its default in every row (and so out of
+ * the statement): those rows get a new value each, and share no key.
+ *
+ * @internal
+ */
+export function buildBulkOnConflict<TTable extends PgTable>(
+	dialect: PgDialect,
+	table: TTable,
+	options: PostgresBulkOnConflict<TTable>,
+	columns: Readonly<Record<string, unknown>>,
+): { sql: string; params: unknown[]; key?: string[] } | undefined {
+	const { onConflictDoNothing: nothing, onConflictDoUpdate: update } = options;
+	if (nothing && update) throw new Error('`bulkInsert`: pass onConflictDoNothing or onConflictDoUpdate, not both');
+	if (!nothing && !update) return undefined;
+	const clause = update
+		? onConflictDoUpdateSql(dialect, table, update)
+		: onConflictDoNothingSql(dialect, nothing === true ? {} : nothing);
+	const query = dialect.sqlToQuery(clause);
+	if (!update) return { sql: query.sql, params: query.params };
+	const key = (Array.isArray(update.target) ? update.target : [update.target]).map((c) => c.name);
+	return { sql: query.sql, params: query.params, key: key.every((k) => k in columns) ? key : undefined };
 }
 
 /** @internal */

@@ -160,6 +160,22 @@
 		"./payload/*": {
 			"types": "./payload/*.d.ts",
 			"default": "./payload/*.js"
+		},
+		"./vite": {
+			"types": "./vite.d.ts",
+			"default": "./vite.js"
+		},
+		"./esbuild": {
+			"types": "./esbuild.d.ts",
+			"default": "./esbuild.js"
+		},
+		"./webpack": {
+			"types": "./webpack.d.ts",
+			"default": "./webpack.js"
+		},
+		"./plugin/*": {
+			"types": "./plugin/*.d.ts",
+			"default": "./plugin/*.js"
 		}
 	}
 }

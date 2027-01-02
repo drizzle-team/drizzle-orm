@@ -99,7 +99,8 @@ test('check prints the warning in place of the success line in text mode, and th
 	});
 
 	await runWithCliContext({ output: 'text', interactive: false }, async () => {
-		const config = await prepareCheck({ dialect: 'postgresql', out, schema, output: 'text' });
+		// the code scan is check-code.test.ts's: this one is about the schema warning alone
+		const config = await prepareCheck({ dialect: 'postgresql', out, schema, output: 'text', skipCode: true });
 		await checkCommand.handler!(config as never);
 	});
 

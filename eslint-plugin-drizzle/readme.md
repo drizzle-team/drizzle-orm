@@ -169,3 +169,42 @@ const db = drizzle(...)
 // ---> Will be triggered by ESLint Rule
 db.update()
 ```
+
+**no-variable-length-in-array**: Disallow `inArray` and `notInArray` with a list whose length is only known at run time. Their SQL has one placeholder per element (`in ($1, $2, …)`), so every length is a different statement, which the database can't reuse and a build step can't prebuild. Pass the list as one array parameter instead, with `= any(…)` (or `<> all(…)` for `notInArray`): the same rows, from one statement. Part of the `all` config.
+
+```json
+"rules": {
+  "drizzle/no-variable-length-in-array": ["error"]
+}
+```
+
+```ts
+import { inArray, sql } from 'drizzle-orm';
+
+// ---> Will be triggered by ESLint Rule: as many statements as there are lengths of `ids`
+db.select().from(users).where(inArray(users.id, ids));
+
+// ---> Will NOT be triggered by ESLint Rule
+db.select().from(users).where(inArray(users.id, [1, 2, 3])); // a fixed length
+db.select().from(users).where(inArray(users.id, db.select({ id: posts.authorId }).from(posts))); // a subquery
+db.select().from(users).where(sql`${users.id} = any(${sql.param(ids)})`); // one array parameter
+```
+
+**no-number-typed-aggregate**: Disallow `sql<number>` over `count`, `sum` or `avg` with no cast and no mapping. Postgres returns `count` as `bigint`, `avg` as `numeric`, and `sum` as one of the two, and the drivers give those as a string or a BigInt, not a number. The type says `number`, so `count === 0` compiles and is never true. Cast in SQL (`count(*)::int`) or map the value (`.mapWith(Number)`), or use drizzle's `count()`. Part of the `all` config.
+
+```json
+"rules": {
+  "drizzle/no-number-typed-aggregate": ["error"]
+}
+```
+
+```ts
+import { sql } from 'drizzle-orm';
+
+// ---> Will be triggered by ESLint Rule: a string or a BigInt at run time
+db.select({ n: sql<number>`count(*)` }).from(users);
+
+// ---> Will NOT be triggered by ESLint Rule
+db.select({ n: sql<number>`count(*)::int` }).from(users); // cast to int4
+db.select({ n: sql<number>`count(*)`.mapWith(Number) }).from(users); // mapped
+```

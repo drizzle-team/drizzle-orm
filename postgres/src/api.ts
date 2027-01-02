@@ -5,7 +5,7 @@ export { Connection } from './connection.ts';
 export type { TxFn } from './connection.ts';
 export { Cursor } from './cursor.ts';
 export type { CursorOptions } from './cursor.ts';
-export { defaultDecoders } from './decode.ts';
+export { defaultDecoders, type PrecompiledRow, registerPrecompiledMappers } from './decode.ts';
 export { isRawParams, type RawParams, rawParams } from './encode.ts';
 export { PgError } from './errors.ts';
 export { Collect, CollectNullable, Json, JsonArray, Jsonb, JsonbArray, Nullable, Transform } from './json.ts';

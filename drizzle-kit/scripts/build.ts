@@ -47,6 +47,12 @@ const entries = {
 	'payload/mysql': './src/payload/mysql.ts',
 	'payload/sqlite': './src/payload/sqlite.ts',
 	'payload/mssql': './src/payload/mssql.ts',
+	// the bundler plugin; `plugin/runtime` is bundled into the app, `plugin/evaluate` runs while it builds
+	vite: './src/plugin/vite.ts',
+	esbuild: './src/plugin/esbuild.ts',
+	webpack: './src/plugin/webpack.ts',
+	'plugin/runtime': './src/plugin/runtime.ts',
+	'plugin/evaluate': './src/plugin/evaluate.ts',
 };
 
 const commonOptions = {

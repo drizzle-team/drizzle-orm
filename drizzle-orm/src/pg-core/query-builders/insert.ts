@@ -324,14 +324,57 @@ export type PgInsertReturningAll<T extends AnyPgInsert, TDynamic extends boolean
 	>
 	: never;
 
-export interface PgInsertOnConflictDoUpdateConfig<T extends AnyPgInsert> {
+export interface PgOnConflictDoUpdateConfig<TTable extends PgTable> {
 	target: IndexColumn | IndexColumn[];
 	/** @deprecated use either `targetWhere` or `setWhere` */
 	where?: SQL;
 	// TODO: add tests for targetWhere and setWhere
 	targetWhere?: SQL;
 	setWhere?: SQL;
-	set: PgUpdateSetSource<T['_']['table']>;
+	set: PgUpdateSetSource<TTable>;
+}
+
+export interface PgInsertOnConflictDoUpdateConfig<T extends AnyPgInsert>
+	extends PgOnConflictDoUpdateConfig<T['_']['table']>
+{}
+
+export interface PgOnConflictDoNothingConfig {
+	target?: IndexColumn | IndexColumn[];
+	where?: SQL;
+}
+
+const conflictTarget = (dialect: PgDialect, target: IndexColumn | IndexColumn[]) =>
+	sql.raw(
+		Array.isArray(target)
+			? target.map((it) => dialect.escapeName(it.name)).join(',')
+			: dialect.escapeName(target.name),
+	);
+
+/** What follows `on conflict` for `onConflictDoNothing(config)`: shared by insert() and bulkInsert() */
+export function onConflictDoNothingSql(dialect: PgDialect, config: PgOnConflictDoNothingConfig = {}): SQL {
+	if (config.target === undefined) return sql`do nothing`;
+	const whereSql = config.where ? sql` where ${config.where}` : undefined;
+	return sql`(${conflictTarget(dialect, config.target)})${whereSql} do nothing`;
+}
+
+/** What follows `on conflict` for `onConflictDoUpdate(config)`: shared by insert() and bulkInsert() */
+export function onConflictDoUpdateSql<TTable extends PgTable>(
+	dialect: PgDialect,
+	table: TTable,
+	config: PgOnConflictDoUpdateConfig<TTable>,
+): SQL {
+	if (config.where && (config.targetWhere || config.setWhere)) {
+		throw new Error(
+			'You cannot use both "where" and "targetWhere"/"setWhere" at the same time - "where" is deprecated, use "targetWhere" or "setWhere" instead.',
+		);
+	}
+	const whereSql = config.where ? sql` where ${config.where}` : undefined;
+	const targetWhereSql = config.targetWhere ? sql` where ${config.targetWhere}` : undefined;
+	const setWhereSql = config.setWhere ? sql` where ${config.setWhere}` : undefined;
+	const setSql = dialect.buildUpdateSet(table, mapUpdateSet(table, config.set));
+	return sql`(${
+		conflictTarget(dialect, config.target)
+	})${targetWhereSql} do update set ${setSql}${whereSql}${setWhereSql}`;
 }
 
 export type PgInsertDynamic<T extends AnyPgInsert> = PgInsertKind<
@@ -483,19 +526,9 @@ export class PgInsertBase<
 	 * ```
 	 */
 	onConflictDoNothing(
-		config: { target?: IndexColumn | IndexColumn[]; where?: SQL } = {},
+		config: PgOnConflictDoNothingConfig = {},
 	): PgInsertWithout<this, TDynamic, 'onConflictDoNothing' | 'onConflictDoUpdate'> {
-		if (config.target === undefined) {
-			this.config.onConflict = sql`do nothing`;
-		} else {
-			let targetColumn = '';
-			targetColumn = Array.isArray(config.target)
-				? config.target.map((it) => this.dialect.escapeName(it.name)).join(',')
-				: this.dialect.escapeName(config.target.name);
-
-			const whereSql = config.where ? sql` where ${config.where}` : undefined;
-			this.config.onConflict = sql`(${sql.raw(targetColumn)})${whereSql} do nothing`;
-		}
+		this.config.onConflict = onConflictDoNothingSql(this.dialect, config);
 		return this as any;
 	}
 
@@ -531,22 +564,7 @@ export class PgInsertBase<
 	onConflictDoUpdate(
 		config: PgInsertOnConflictDoUpdateConfig<this>,
 	): PgInsertWithout<this, TDynamic, 'onConflictDoNothing' | 'onConflictDoUpdate'> {
-		if (config.where && (config.targetWhere || config.setWhere)) {
-			throw new Error(
-				'You cannot use both "where" and "targetWhere"/"setWhere" at the same time - "where" is deprecated, use "targetWhere" or "setWhere" instead.',
-			);
-		}
-		const whereSql = config.where ? sql` where ${config.where}` : undefined;
-		const targetWhereSql = config.targetWhere ? sql` where ${config.targetWhere}` : undefined;
-		const setWhereSql = config.setWhere ? sql` where ${config.setWhere}` : undefined;
-		const setSql = this.dialect.buildUpdateSet(this.config.table, mapUpdateSet(this.config.table, config.set));
-		let targetColumn = '';
-		targetColumn = Array.isArray(config.target)
-			? config.target.map((it) => this.dialect.escapeName(it.name)).join(',')
-			: this.dialect.escapeName(config.target.name);
-		this.config.onConflict = sql`(${
-			sql.raw(targetColumn)
-		})${targetWhereSql} do update set ${setSql}${whereSql}${setWhereSql}`;
+		this.config.onConflict = onConflictDoUpdateSql(this.dialect, this.config.table, config);
 		return this as any;
 	}
 

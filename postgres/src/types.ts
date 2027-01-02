@@ -134,7 +134,9 @@ export interface TlsOptions extends tls.ConnectionOptions {}
 export interface DecodeConfig {
 	/** Row-decode strategy for 'array'/'object' modes: 'jit' compiles a per-shape mapper with new Function
 	 *  (fastest, needs eval — Node/Bun/Deno); 'interpreted' resolves per-column decoders and loops (no eval —
-	 *  CSP / Cloudflare Workers); 'auto' (default) uses jit where eval is available, else interpreted. */
+	 *  CSP / Cloudflare Workers); 'auto' (default) uses jit where eval is available, else interpreted. In a Bun
+	 *  AOT executable (`bun build --compile --aot`) 'auto' is interpreted: code from new Function runs without a
+	 *  JIT there, ~4x slower than the precompiled interpreted mappers. */
 	decode?: 'auto' | 'jit' | 'interpreted';
 	/** How date/timestamp/timestamptz columns decode by default: 'date' (default) = a JS Date (like
 	 *  pg/postgres.js); 'string' = the exact PG text, lossless (keeps µs, BC eras, 5-digit years, and
@@ -223,7 +225,8 @@ export interface ConnectConfig extends DecodeConfig {
 	/** Param-encode strategy when a binary plan applies (declared `paramTypes` or prepared reuse): 'jit'
 	 *  compiles a per-statement Bind+Execute+Sync encoder with new Function (fastest, needs eval); 'interpreted'
 	 *  uses the generic write-through plan (no eval — CSP / Cloudflare Workers); 'auto' (default) uses jit where
-	 *  eval is available, else interpreted. Byte-identical output either way; this only trades compile for speed. */
+	 *  eval is available (and not in a Bun AOT executable, which interprets code from new Function), else
+	 *  interpreted. Byte-identical output either way; this only trades compile for speed. */
 	encode?: 'auto' | 'jit' | 'interpreted';
 	/** Use server-side NAMED prepared statements for `{ name }` queries and the reused-chunks builder.
 	 *  Set `false` behind a transaction-mode pooler (PgBouncer/Supavisor) where a named statement prepared

@@ -25,14 +25,28 @@ import type { AnyRelations } from '~/relations.ts';
 import type { Query } from '~/sql/sql.ts';
 import type { InferInsertModel } from '~/table.ts';
 import type { Simplify } from '~/utils.ts';
-import { batchItemParams, buildBulkInsert, buildBulkUpdate, buildPoolQueries } from './utils.ts';
+import {
+	batchItemParams,
+	buildBulkInsert,
+	buildBulkOnConflict,
+	buildBulkUpdate,
+	buildPoolQueries,
+	type PostgresBulkOnConflict,
+} from './utils.ts';
 
 export type PostgresClient = Pool | Connection;
 
-export type PostgresBulkInsertOptions = Pick<
-	NonNullable<Parameters<Pool['bulkInsert']>[3]>,
-	'chunk' | 'atomic' | 'onProgress' | 'timeout' | 'signal'
->;
+/**
+ * With `onConflictDoNothing` or `onConflictDoUpdate` (the config `insert()` takes for them) it upserts: every chunk's
+ * statement gets the `on conflict` clause. For `do update`, rows that share the target's values are sent once, the
+ * last of them: one statement can't update a row twice, and upserting them one by one would leave the last.
+ */
+export type PostgresBulkInsertOptions<TTable extends PgTable = PgTable> =
+	& Pick<
+		NonNullable<Parameters<Pool['bulkInsert']>[3]>,
+		'chunk' | 'atomic' | 'onProgress' | 'timeout' | 'signal'
+	>
+	& PostgresBulkOnConflict<TTable>;
 
 export type PostgresBulkUpdateOptions<TBy = PgColumn | readonly [PgColumn, ...PgColumn[]]> =
 	& Pick<
@@ -242,7 +256,14 @@ export class PostgresSession<
 		if (rows.length === 0) return { rows: [], columns: [], rowCount: 0, command: 'INSERT' };
 
 		const bulk = buildBulkInsert(this.dialect, table, rows);
-		return this.client.bulkInsert(bulk.table, bulk.columns, bulk.rows, { ...options, defaults: true });
+		const { onConflictDoNothing, onConflictDoUpdate, ...rest } = options;
+		const onConflict = buildBulkOnConflict(
+			this.dialect,
+			table,
+			{ onConflictDoNothing, onConflictDoUpdate },
+			bulk.columns,
+		);
+		return this.client.bulkInsert(bulk.table, bulk.columns, bulk.rows, { ...rest, onConflict, defaults: true });
 	}
 
 	async bulkUpdate(
@@ -320,9 +341,9 @@ export class PostgresTransaction<
 	async bulkInsert<TTable extends PgTable>(
 		table: TTable,
 		rows: readonly PostgresBulkInsertValue<TTable>[],
-		options?: PostgresBulkInsertOptions,
+		options?: PostgresBulkInsertOptions<TTable>,
 	): Promise<PostgresBulkResult> {
-		return this.session.bulkInsert(table, rows, options);
+		return this.session.bulkInsert(table, rows, options as PostgresBulkInsertOptions);
 	}
 
 	/**

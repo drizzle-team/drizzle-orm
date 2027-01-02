@@ -4,12 +4,15 @@ import all from './configs/all';
 import recommended from './configs/recommended';
 import deleteRule from './enforce-delete-with-where';
 import updateRule from './enforce-update-with-where';
-import type { Options } from './utils/options';
+import numberAggregateRule from './no-number-typed-aggregate';
+import inArrayRule from './no-variable-length-in-array';
 
 export const rules = {
 	'enforce-delete-with-where': deleteRule,
 	'enforce-update-with-where': updateRule,
-} satisfies Record<string, TSESLint.RuleModule<string, Options>>;
+	'no-variable-length-in-array': inArrayRule,
+	'no-number-typed-aggregate': numberAggregateRule,
+} satisfies Record<string, TSESLint.RuleModule<string, readonly unknown[]>>;
 
 export const configs = { all, recommended };
 
